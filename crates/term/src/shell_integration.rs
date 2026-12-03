@@ -12,7 +12,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Bump when a script changes so running Telars never share incompatible copies.
-const VERSION: &str = "1";
+const VERSION: &str = "2";
 const ZSHENV: &str = include_str!("../assets/shell/zshenv.zsh");
 const ZSH: &str = include_str!("../assets/shell/telar.zsh");
 const BASH: &str = include_str!("../assets/shell/telar.bash");
@@ -138,14 +138,19 @@ impl Integration {
                 );
             }
             Shell::Bash => {
-                // `--init-file` is ignored by login shells; the script emulates login.
+                // `--init-file` is ignored by login shells; the script loads the
+                // corresponding startup files before installing the hook instead.
+                let login_flag = |a: &str| matches!(a, "-l" | "--login" | "-il" | "-li");
+                if command.is_none() || configured.iter().any(|a| login_flag(a)) {
+                    launch.env.insert("TELAR_BASH_LOGIN".into(), "1".into());
+                }
                 let init = self.scripts.join("telar.bash");
                 let mut args = vec!["--init-file".into(), init.to_string_lossy().into_owned()];
-                args.extend(
-                    configured
-                        .into_iter()
-                        .filter(|a| a != "-l" && a != "--login"),
-                );
+                args.extend(configured.into_iter().filter_map(|a| match a.as_str() {
+                    "-il" | "-li" => Some("-i".into()),
+                    _ if login_flag(&a) => None,
+                    _ => Some(a),
+                }));
                 launch.program = Some(wrap(args));
             }
             Shell::Fish => {
@@ -260,6 +265,9 @@ mod tests {
         let mut cmd = Command::new(shell);
         cmd.envs(&launch.env)
             .env("HOME", integration_dir)
+            .env("XDG_CONFIG_HOME", integration_dir)
+            .env("XDG_DATA_HOME", integration_dir)
+            .env("XDG_STATE_HOME", integration_dir)
             .env("TELAR_SECRET_VALUE", "s3cr3t");
         match Shell::detect(shell).unwrap() {
             Shell::Zsh => cmd.args(["-i", "-c", script]),
@@ -271,13 +279,7 @@ mod tests {
             Shell::Fish => {
                 let (_, args) = launch.program.clone().unwrap();
                 let init = args.iter().position(|a| a == "--init-command").unwrap();
-                cmd.args([
-                    "--no-config",
-                    "--init-command",
-                    &args[init + 1],
-                    "-c",
-                    script,
-                ])
+                cmd.args(["--init-command", &args[init + 1], "-c", script])
             }
         };
         let out = wait_success(&mut cmd);
@@ -332,6 +334,26 @@ mod tests {
                 continue;
             }
             let dir = tempfile::tempdir().unwrap();
+            let (startup, plugin, definition) = match Shell::detect(shell).unwrap() {
+                Shell::Zsh => (
+                    ".zshrc",
+                    "plugin.zsh",
+                    "alias zz_plugin='git status'\nzz_function() { :; }",
+                ),
+                Shell::Bash => (
+                    ".bash_profile",
+                    "plugin.bash",
+                    "alias zz_plugin='git status'\nzz_function() { :; }",
+                ),
+                Shell::Fish => (
+                    "fish/config.fish",
+                    "plugin.fish",
+                    "alias zz_plugin 'git status'\nfunction zz_function; true; end\nabbr -a zz_abbr 'git checkout'\nabbr -a --regex 'zz.*' --function zz_function zz_dynamic",
+                ),
+            };
+            fs::create_dir_all(dir.path().join(startup).parent().unwrap()).unwrap();
+            fs::write(dir.path().join(plugin), definition).unwrap();
+            fs::write(dir.path().join(startup), format!(". \"$HOME/{plugin}\"\n")).unwrap();
             let integration = Integration::install(dir.path()).unwrap();
             let launch = integration.launch(shell, None, id).unwrap().unwrap();
             // `-c` runs no prompt; call the hook explicitly after changing state.
@@ -345,11 +367,39 @@ mod tests {
             assert!(state.contains("TELAR_SECRET_VALUE"), "{shell}");
             assert!(!state.contains("s3cr3t"), "{shell} leaked a value");
             assert!(state.contains("zz"), "{shell}");
+            assert!(state.contains("zz_plugin"), "{shell}: {state}");
+            assert!(
+                state
+                    .lines()
+                    .any(|line| matches!(line, "zz_function" | "function\tzz_function")),
+                "{shell}: {state}"
+            );
+            if Shell::detect(shell) == Some(Shell::Fish) {
+                assert!(state.contains("abbr\tzz_abbr\tgit checkout\n"), "{state}");
+                assert!(!state.contains("abbr\tzz_dynamic"), "{state}");
+            }
             let mode = fs::metadata(integration.state_file(id))
                 .unwrap()
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn configured_non_login_bash_reads_bashrc_not_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".bash_profile"), "alias zz_login='git log'").unwrap();
+        fs::write(dir.path().join(".bashrc"), "alias zz_rc='git status'").unwrap();
+        let integration = Integration::install(dir.path()).unwrap();
+        let bash = ("/bin/bash".to_string(), vec![]);
+        let launch = integration
+            .launch("/bin/bash", Some(&bash), 1)
+            .unwrap()
+            .unwrap();
+        run_hook(&bash.0, &launch, dir.path(), "_telar_precmd");
+        let state = fs::read_to_string(integration.state_file(1)).unwrap();
+        assert!(state.contains("zz_rc"));
+        assert!(!state.contains("zz_login"));
     }
 }

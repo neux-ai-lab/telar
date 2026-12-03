@@ -3,6 +3,7 @@
 [[ -n "$TELAR_STATE_FILE" ]] || builtin return 0
 typeset -g _telar_state_file="$TELAR_STATE_FILE"
 builtin unset TELAR_STATE_FILE
+builtin zmodload zsh/parameter
 _telar_precmd() {
   local _telar_status=$? _telar_k
   {
@@ -15,6 +16,9 @@ _telar_precmd() {
     done
     for _telar_k in ${(k)aliases}; do
       builtin print -r -- "alias	$_telar_k	${aliases[$_telar_k]//$'\n'/ }"
+    done
+    for _telar_k in ${(k)functions}; do
+      builtin print -r -- "function	$_telar_k"
     done
     builtin print -r -- "end"
   } >| "$_telar_state_file" 2>/dev/null

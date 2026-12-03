@@ -17,6 +17,25 @@ if set -q TELAR_STATE_FILE
             echo aliasdef-begin
             alias
             echo aliasdef-end
+            echo function-begin
+            builtin functions --names
+            echo function-end
+            # Use Fish's own tokenizer. Only literal command-position abbreviations
+            # are portable to the composer; skip regex, callbacks and other options.
+            abbr --show | while read --tokenize --array _telar_def
+                if test "$_telar_def[1]" != abbr; or test "$_telar_def[2]" != -a
+                    continue
+                end
+                set -e _telar_def[1..2]
+                if test "$_telar_def[1]" = --
+                    set -e _telar_def[1]
+                end
+                if test (count $_telar_def) -eq 2
+                    and not string match -qr '^-|[[:space:]]' -- "$_telar_def[1]"
+                    and not string match -qr '[\r\n]' -- "$_telar_def[2]"
+                    printf 'abbr\t%s\t%s\n' "$_telar_def[1]" "$_telar_def[2]"
+                end
+            end
             echo end
         end >$__telar_state_file 2>/dev/null
     end
