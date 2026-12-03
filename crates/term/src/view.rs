@@ -33,6 +33,9 @@ pub enum TerminalEvent {
     Bell,
     Exited,
     Overloaded(u64),
+    /// A key was pressed while input is locked: the app should move typing to its own
+    /// command field, inserting `text` when the key produced plain text.
+    InputRedirect(Option<String>),
 }
 
 /// Look & feel shared by all terminals (from the Ghostty config).
@@ -97,6 +100,9 @@ pub struct TerminalView {
     scroll_px: f32,
     selecting: bool,
     marked_text: Option<String>,
+    /// While locked the PTY gets no keyboard input (the shell is idle at its prompt and
+    /// the app's composer owns typing); copy and scrolling still work.
+    input_locked: bool,
     _events: Task<()>,
 }
 
@@ -136,6 +142,7 @@ impl TerminalView {
             scroll_px: 0.,
             selecting: false,
             marked_text: None,
+            input_locked: false,
             _events: events,
         }
     }
@@ -242,6 +249,51 @@ impl TerminalView {
         !self.exited && self.backend.try_write(s.as_bytes().to_vec())
     }
 
+    /// A program other than the shell owns the terminal (a TUI, an agent, a server…).
+    pub fn program_running(&self) -> bool {
+        self.mode().contains(TermMode::ALT_SCREEN)
+            || self
+                .backend
+                .foreground_pid()
+                .is_some_and(|pid| pid != self.backend.shell_pid)
+    }
+
+    pub fn set_input_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
+        if self.input_locked != locked {
+            self.input_locked = locked;
+            self.marked_text = None;
+            cx.notify();
+        }
+    }
+
+    /// Keys pressed while locked: copy stays local, everything else goes to the app.
+    fn redirect_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        if ks.modifiers.platform {
+            match ks.key.as_str() {
+                "c" => {
+                    if self.copy(cx) {
+                        cx.stop_propagation();
+                    }
+                }
+                "v" => {
+                    let text = cx.read_from_clipboard().and_then(|i| i.text());
+                    cx.emit(TerminalEvent::InputRedirect(text));
+                    cx.stop_propagation();
+                }
+                // App shortcuts (⌘T, ⌘D…) keep bubbling.
+                _ => {}
+            }
+            return;
+        }
+        let text = (!ks.modifiers.control && !ks.modifiers.alt)
+            .then(|| ks.key_char.clone())
+            .flatten()
+            .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
+        cx.emit(TerminalEvent::InputRedirect(text));
+        cx.stop_propagation();
+    }
+
     fn mode(&self) -> TermMode {
         *self.backend.term.lock().mode()
     }
@@ -284,6 +336,10 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        if self.input_locked {
+            self.redirect_key(ev, cx);
+            return;
+        }
         let ks = &ev.keystroke;
         if ks.modifiers.platform {
             match ks.key.as_str() {
@@ -433,6 +489,7 @@ impl Render for TerminalView {
         let palette = self.palette.clone();
         let geom = self.geom.clone();
         let focused = self.focus.is_focused(window);
+        let locked = self.input_locked;
         let font = self.font.clone();
         let font_size = self.font_size;
         let focus = self.focus.clone();
@@ -482,8 +539,19 @@ impl Render for TerminalView {
                         (g, font)
                     },
                     move |bounds, (g, font), window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
-                        paint_grid(&backend2, &palette, g, font, font_size, focused, window, cx);
+                        // No IME/text input reaches the PTY while locked.
+                        if !locked {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, entity),
+                                cx,
+                            );
+                        }
+                        // Idle shell: its live prompt is redundant with the app's composer, so only
+                        // prompts that ran a command (now history) are drawn.
+                        paint_grid(
+                            &backend2, &palette, g, font, font_size, focused, locked, window, cx,
+                        );
                     },
                 )
                 .size_full(),
@@ -499,6 +567,7 @@ fn paint_grid(
     base_font: Font,
     font_size: Pixels,
     focused: bool,
+    hide_prompt: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -513,6 +582,7 @@ fn paint_grid(
         let overrides = content.colors;
         let offset = content.display_offset as i32;
         let selection = content.selection;
+        let prompt_line = hide_prompt.then(|| term.grid().cursor.point.line);
         cursor = content.cursor;
         cursor_color = palette.resolve(
             alacritty_terminal::vte::ansi::Color::Named(
@@ -521,6 +591,9 @@ fn paint_grid(
             overrides,
         );
         for cell in content.display_iter {
+            if prompt_line == Some(cell.point.line) {
+                continue;
+            }
             let row = cell.point.line.0 + offset;
             if row < 0 || row as usize >= rows.len() {
                 continue;
@@ -561,7 +634,7 @@ fn paint_grid(
     let lh = g.line_height;
     let cursor_row = cursor.point.line.0;
     let cursor_col = cursor.point.column.0;
-    let block_cursor = focused && matches!(cursor.shape, CursorShape::Block);
+    let block_cursor = focused && !hide_prompt && matches!(cursor.shape, CursorShape::Block);
 
     for (r, cells) in rows.iter_mut().enumerate() {
         let y = g.origin.y + lh * r as f32;
@@ -673,7 +746,9 @@ fn paint_grid(
 
     // Non-block cursors.
     let visible_row = cursor_row >= 0 && (cursor_row as usize) < grid.rows;
-    if visible_row && !matches!(cursor.shape, CursorShape::Hidden) && !block_cursor {
+    // No cursor at all (focused or hollow) on a hidden prompt.
+    if visible_row && !hide_prompt && !matches!(cursor.shape, CursorShape::Hidden) && !block_cursor
+    {
         let origin = point(
             g.origin.x + cw * cursor_col as f32,
             g.origin.y + lh * cursor_row as f32,

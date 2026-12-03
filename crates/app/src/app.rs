@@ -39,6 +39,7 @@ actions!(
         OpenCommands,
         ToggleSidebar,
         ToggleInspector,
+        OpenInZed,
         Quit,
     ]
 );
@@ -55,6 +56,9 @@ pub struct TermEntry {
     /// Foreground process (None when the shell is idle).
     pub fg: Option<ProcInfo>,
     pub cwd: PathBuf,
+    /// A program (TUI, agent, server…) owns the terminal: it gets the keyboard and the
+    /// composer hides. Otherwise the shell is idle and only the composer takes typing.
+    pub interactive: bool,
     _sub: Subscription,
     hook_token: String,
 }
@@ -108,6 +112,16 @@ pub struct Telar {
     pub show_inspector: bool,
     pub show_commands: bool,
     pub show_workspace_menu: bool,
+    /// Top bar: one tab per workspace (false) or a single grouped selector (true).
+    pub tabs_grouped: bool,
+    pub show_color_menu: bool,
+    /// Sidebar row under the mouse, which shows its detail popover.
+    pub hovered_row: Option<String>,
+    /// Workspace id -> chosen color (absent = default from `WS_COLORS`).
+    pub ws_colors: HashMap<i64, u32>,
+    /// Filter field of the command palette.
+    pub palette_input: Entity<TextInput>,
+    _palette_subs: Vec<Subscription>,
     pub command_input: Entity<TextInput>,
     command_target: Option<i64>,
     _command_sub: Subscription,
@@ -144,6 +158,9 @@ impl HooksStatus {
     pub fn all(self) -> bool {
         self.claude && self.codex && self.opencode
     }
+    pub fn any(self) -> bool {
+        self.claude || self.codex || self.opencode
+    }
 }
 
 impl Telar {
@@ -160,6 +177,16 @@ impl Telar {
             events,
             socket: sock,
         } = startup;
+        let ws_colors: HashMap<i64, u32> = all
+            .iter()
+            .filter_map(|w| {
+                let hex = store.get(&format!("ws_color:{}", w.id))?;
+                Some((
+                    w.id,
+                    u32::from_str_radix(hex.trim_start_matches('#'), 16).ok()?,
+                ))
+            })
+            .collect();
         let (closed, recs): (Vec<_>, Vec<_>) = all.into_iter().partition(|w| w.closed);
         let active_id: Option<i64> = store.get("active_workspace").and_then(|v| v.parse().ok());
         let workspaces: Vec<WorkspaceState> = recs
@@ -182,6 +209,19 @@ impl Telar {
             .unwrap_or_else(|| PathBuf::from("telar-hook"));
 
         let command_input = cx.new(|cx| TextInput::new("Type a command…", "", cx));
+        let palette_input =
+            cx.new(|cx| TextInput::new("Search commands, workspaces, ports…", "", cx));
+        let palette_subs = vec![
+            cx.observe(&palette_input, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &palette_input,
+                window,
+                |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Submit(_) => this.run_first_command(window, cx),
+                    InputEvent::Cancel => this.close_commands(window, cx),
+                },
+            ),
+        ];
         let command_sub = cx.subscribe_in(
             &command_input,
             window,
@@ -214,6 +254,7 @@ impl Telar {
         );
         let show_sidebar = store.get("show_sidebar").as_deref() != Some("false");
         let show_inspector = store.get("show_inspector").as_deref() != Some("false");
+        let tabs_grouped = store.get("tab_mode").as_deref() != Some("all");
         let notifications = notify::Service::new()
             .map_err(|err| eprintln!("telar: notifications unavailable: {err}"))
             .ok();
@@ -237,6 +278,12 @@ impl Telar {
             show_inspector,
             show_commands: false,
             show_workspace_menu: false,
+            tabs_grouped,
+            show_color_menu: false,
+            hovered_row: None,
+            ws_colors,
+            palette_input,
+            _palette_subs: palette_subs,
             command_input,
             command_target: None,
             _command_sub: command_sub,
@@ -247,7 +294,11 @@ impl Telar {
             repo_refresh: None,
             last_repo_refresh: std::time::Instant::now(),
             _quit: None,
-            style: std::sync::Arc::new(TermStyle::from_config(&config)),
+            // Terminals sit directly on the window glass, like the rest of the chrome.
+            style: std::sync::Arc::new(TermStyle {
+                background_opacity: 0.0,
+                ..TermStyle::from_config(&config)
+            }),
             config,
             sock,
             hook_bin,

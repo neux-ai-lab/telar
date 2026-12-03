@@ -63,7 +63,12 @@ impl Telar {
             }
         };
         let style = self.style.clone();
-        let view = cx.new(|cx| TerminalView::from_backend(backend, rx, style, cx));
+        // Shells start idle at their prompt: typing goes through the composer.
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::from_backend(backend, rx, style, cx);
+            view.set_input_locked(true, cx);
+            view
+        });
         let id = rec.id;
         let sub = cx.subscribe_in(
             &view,
@@ -71,7 +76,21 @@ impl Telar {
             move |this, _view, ev: &TerminalEvent, window, cx| match ev {
                 TerminalEvent::Exited => this.close_terminal(id, window, cx),
                 TerminalEvent::TitleChanged | TerminalEvent::Bell => cx.notify(),
-                TerminalEvent::Activity => {}
+                TerminalEvent::Activity => this.refresh_interactive(id, window, cx),
+                TerminalEvent::InputRedirect(text) => {
+                    let text = text.clone();
+                    if this.active_ws().and_then(|ws| ws.active_terminal()) != Some(id) {
+                        this.show_terminal(id, window, cx);
+                    }
+                    this.command_input.update(cx, |input, cx| {
+                        if let Some(text) = &text {
+                            input.insert(text, cx);
+                        }
+                    });
+                    let focus = gpui::Focusable::focus_handle(this.command_input.read(cx), cx);
+                    window.focus(&focus);
+                    cx.notify();
+                }
                 TerminalEvent::Overloaded(count) => {
                     this.banner = Some((
                         true,
@@ -89,6 +108,7 @@ impl Telar {
                 tracker: AgentTracker::default(),
                 fg: None,
                 cwd,
+                interactive: false,
                 _sub: sub,
                 hook_token,
             },
@@ -226,6 +246,7 @@ impl Telar {
         self.show_terminal(id, window, cx);
     }
 
+    /// Keyboard goes to the running program, or to the composer while the shell is idle.
     pub fn focus_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_some() || self.show_commands || self.show_workspace_menu {
             return;
@@ -234,9 +255,41 @@ impl Telar {
             window.focus(&self.focus);
             return;
         };
-        if let Some(e) = self.terms.get(&id) {
-            window.focus(&e.view.focus_handle(cx));
+        match self.terms.get(&id) {
+            Some(e) if e.interactive => window.focus(&e.view.focus_handle(cx)),
+            Some(_) => {
+                let focus = gpui::Focusable::focus_handle(self.command_input.read(cx), cx);
+                window.focus(&focus);
+            }
+            None => {}
         }
+    }
+
+    /// Re-checks whether a program owns terminal `id`; on change, (un)locks its input,
+    /// moves the keyboard if it is the active terminal, and shows/hides the composer.
+    pub fn refresh_interactive(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.terms.get_mut(&id) else {
+            return;
+        };
+        let running = entry.view.read(cx).program_running();
+        if entry.interactive == running {
+            return;
+        }
+        entry.interactive = running;
+        entry
+            .view
+            .update(cx, |view, cx| view.set_input_locked(!running, cx));
+        let composer_focused = self.command_input.read(cx).is_focused(window);
+        let active = self.active_ws().and_then(|ws| ws.active_terminal()) == Some(id);
+        let view_focused = self
+            .terms
+            .get(&id)
+            .is_some_and(|e| e.view.focus_handle(cx).is_focused(window));
+        // Only move focus that is already on this terminal or its composer.
+        if active && (composer_focused || view_focused) {
+            self.focus_active_pane(window, cx);
+        }
+        cx.notify();
     }
 
     /// Terminal whose view currently has keyboard focus.

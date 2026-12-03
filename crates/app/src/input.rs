@@ -51,6 +51,14 @@ impl TextInput {
         self.layout = None;
         cx.notify();
     }
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+    /// Inserts `text` at the cursor (replacing any selection).
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.model.replace(None, text, false, None);
+        cx.notify();
+    }
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.set_text("", cx);
     }
@@ -151,15 +159,8 @@ impl Render for TextInput {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.selecting = false),
             )
+            // Frame, font and size come from the container (composer, palette, modal).
             .w_full()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(theme::surface(0))
-            .border_1()
-            .border_color(c(theme::p().blue))
-            .font_family(theme::mono())
-            .text_sm()
             .overflow_hidden()
             .child(
                 canvas(
