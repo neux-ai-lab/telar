@@ -116,6 +116,7 @@ impl Telar {
             }
         }
         self.publish_processes(cx);
+        self.reorder.keep_live_ports(&result.ports);
         self.ports = result.ports;
         // Fallback for programs that start or stop without producing output.
         let ids: Vec<i64> = self.terms.keys().copied().collect();

@@ -12,6 +12,7 @@ impl Telar {
         if idx >= self.workspaces.len() {
             return;
         }
+        self.workspace_menu = None;
         self.active = idx;
         self.show_workspace_menu = false;
         self.command_input.update(cx, |input, cx| {
@@ -196,6 +197,9 @@ impl Telar {
             self.forget_terminal(*id);
         }
         if delete {
+            self.reorder.forget_workspace(id);
+            self.ws_colors.remove(&id);
+            self.ws_icons.remove(&id);
             self.banner = Some((false, format!("Workspace «{}» deleted", ws.rec.name)));
         } else {
             ws.rec.panes = ws.panes.clone();
@@ -223,12 +227,16 @@ impl Telar {
         let Some(pos) = self.closed.iter().position(|w| w.id == id) else {
             return;
         };
-        if let Err(err) = self.store.set_workspace_closed(id, false) {
-            self.banner = Some((true, format!("Could not reopen workspace: {err}")));
-            cx.notify();
-            return;
-        }
+        let sort = match self.store.reopen_workspace_at_end(id) {
+            Ok(sort) => sort,
+            Err(err) => {
+                self.banner = Some((true, format!("Could not reopen workspace: {err}")));
+                cx.notify();
+                return;
+            }
+        };
         let mut rec = self.closed.remove(pos);
+        rec.sort = sort;
         rec.closed = false;
         self.workspaces.push(WorkspaceState {
             rec,

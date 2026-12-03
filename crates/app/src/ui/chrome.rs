@@ -169,6 +169,7 @@ impl Telar {
     }
 
     pub(super) fn toggle_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace_menu = None;
         self.show_workspace_menu = !self.show_workspace_menu;
         self.show_commands = false;
         if self.show_workspace_menu {
@@ -268,6 +269,7 @@ impl Telar {
                     .gap_1()
                     .min_w_0()
                     .overflow_x_scroll()
+                    .track_scroll(&self.reorder.tabs)
                     .children(tabs)
                     .child(
                         icon_button("toolbar-new-workspace", icons::PLUS, 30.).on_click(
@@ -332,6 +334,7 @@ impl Telar {
                         .w(px(300.))
                         .max_h(px(480.))
                         .overflow_y_scroll()
+                        .track_scroll(&self.reorder.switcher)
                         .p(px(6.))
                         .rounded(px(12.))
                         .bg(c(ui::POPOVER).opacity(0.96))

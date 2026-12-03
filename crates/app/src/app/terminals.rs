@@ -308,7 +308,11 @@ impl Telar {
 
     /// Keyboard goes to the running program, or to the composer while the shell is idle.
     pub fn focus_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal.is_some() || self.show_commands || self.show_workspace_menu {
+        if self.modal.is_some()
+            || self.show_commands
+            || self.show_workspace_menu
+            || self.workspace_menu.is_some()
+        {
             return;
         }
         let Some(id) = self.active_ws().and_then(|w| w.active_terminal()) else {
