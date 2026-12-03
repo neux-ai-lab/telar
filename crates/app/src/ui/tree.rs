@@ -1,157 +1,448 @@
-//! Tree presentation; no process or persistence I/O.
+//! Terminals section: one row per terminal, its repo's worktrees nested below.
+//! No process or persistence I/O.
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use gpui::{anchored, deferred, relative};
+
 use super::*;
 
+/// Shortens a path from the start so its end stays visible: `…/multiapp/apps/api`.
+pub(super) fn tail_path(path: &str, max: usize) -> String {
+    if path.chars().count() <= max {
+        return path.to_string();
+    }
+    let mut out = String::new();
+    for part in path.rsplit('/').filter(|p| !p.is_empty()) {
+        let candidate = if out.is_empty() {
+            part.to_string()
+        } else {
+            format!("{part}/{out}")
+        };
+        if candidate.chars().count() + 2 > max {
+            break;
+        }
+        out = candidate;
+    }
+    if out.is_empty() {
+        // Even the last component is too long: keep its end.
+        let last = path.rsplit('/').find(|p| !p.is_empty()).unwrap_or(path);
+        let skip = last.chars().count().saturating_sub(max.saturating_sub(1));
+        return format!("…{}", last.chars().skip(skip).collect::<String>());
+    }
+    format!("…/{out}")
+}
+
+/// Characters of path that fit beside the icon and tag of a 272px panel.
+const PATH_CHARS: usize = 20;
+
+fn tag(text: &'static str) -> Div {
+    div()
+        .flex_shrink_0()
+        .px_1()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme::glass(0.12))
+        .text_size(px(10.))
+        .text_color(c(ui::MUTED))
+        .child(text)
+}
+
+/// Row actions revealed on hover, drawn over the tag so they cost no width.
+fn hover_actions(group: &'static str) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .right(px(4.))
+        .flex()
+        .items_center()
+        .gap_0p5()
+        .invisible()
+        .group_hover(group, |s| s.visible())
+}
+
+/// Warp-style detail card beside a hovered row. Deferred and anchored, so it draws
+/// over the terminal area instead of being clipped by the sidebar.
+fn row_popover(
+    title: String,
+    subtitle: Option<String>,
+    kind: Option<(&'static str, String)>,
+) -> AnyElement {
+    div()
+        .absolute()
+        .top_0()
+        .left(relative(1.))
+        .child(
+            deferred(
+                anchored().snap_to_window_with_margin(px(8.)).child(
+                    div()
+                        .ml(px(12.))
+                        .min_w(px(220.))
+                        .max_w(px(420.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .px_3()
+                        .py(px(10.))
+                        .rounded(px(10.))
+                        .bg(c(ui::POPOVER).opacity(0.98))
+                        .border_1()
+                        .border_color(theme::glass(0.12))
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(theme::mono())
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(ui::TEXT))
+                                .child(title),
+                        )
+                        .when_some(subtitle, |d, subtitle| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(c(ui::TEXT2))
+                                    .child(subtitle),
+                            )
+                        })
+                        .when_some(kind, |d, (kind_icon, kind)| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(px(11.))
+                                    .text_color(c(ui::MUTED))
+                                    .child(icon(kind_icon, 12., c(ui::MUTED)))
+                                    .child(kind),
+                            )
+                        }),
+                ),
+            )
+            .with_priority(1),
+        )
+        .into_any_element()
+}
+
 impl Telar {
-    pub(super) fn render_terminal_row(
-        &self,
-        id: i64,
-        depth: usize,
-        ws: &WorkspaceState,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn set_hovered_row(&mut self, key: &str, hovered: bool, cx: &mut Context<Self>) {
+        if hovered && self.hovered_row.as_deref() != Some(key) {
+            self.hovered_row = Some(key.to_string());
+            cx.notify();
+        } else if !hovered && self.hovered_row.as_deref() == Some(key) {
+            self.hovered_row = None;
+            cx.notify();
+        }
+    }
+
+    /// Repo and worktree index containing terminal `id`'s cwd.
+    fn locate(&self, id: i64) -> Option<(PathBuf, usize)> {
+        let e = self.terms.get(&id)?;
+        let repo = self.repo_of.get(&e.cwd)?.clone()?;
+        let wi = self
+            .repos
+            .get(&repo)?
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| e.cwd.starts_with(&w.path))
+            .max_by_key(|(_, w)| w.path.as_os_str().len())
+            .map(|(i, _)| i)?;
+        Some((repo, wi))
+    }
+
+    fn is_main_wt(&self, repo: &PathBuf, wi: usize) -> bool {
+        self.repos
+            .get(repo)
+            .and_then(|w| w.get(wi))
+            .is_none_or(|w| w.is_main)
+    }
+
+    fn terminal_row(&self, id: i64, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(e) = self.terms.get(&id) else {
             return div().into_any_element();
         };
-        let name = self.display_name(id, cx);
-        let visible = ws.panes.contains(&id);
-        let focused = ws.active_terminal() == Some(id);
-        let agent = e
+        let (cwd, branch) = self.terminal_context(id);
+        let place = self.locate(id);
+        let in_worktree = place
+            .as_ref()
+            .is_some_and(|(repo, wi)| !self.is_main_wt(repo, *wi));
+        let repo = place.map(|(repo, _)| repo);
+        // A main checkout that has worktrees is the repo's primary.
+        let has_worktrees = repo
+            .as_ref()
+            .and_then(|r| self.repos.get(r))
+            .is_some_and(|wts| wts.iter().any(|w| !w.is_main));
+        let hover_key = format!("t:{id}");
+        let popover = (self.hovered_row.as_deref() == Some(hover_key.as_str())).then(|| {
+            let process = e
+                .agent_name(&self.registry)
+                .map(str::to_string)
+                .or_else(|| e.fg.as_ref().map(|f| f.name.clone()))
+                .unwrap_or_else(|| "shell".into());
+            // Same rule as the row chip: no worktrees, no kind line.
+            let kind = if in_worktree {
+                Some((icons::GIT_FORK, "Worktree"))
+            } else if has_worktrees {
+                Some((icons::GIT_BRANCH, "Primary"))
+            } else {
+                None
+            };
+            let kind = kind.map(|(kind_icon, kind)| {
+                let label = match &branch {
+                    Some(branch) => format!("{kind} · {branch}"),
+                    None => kind.to_string(),
+                };
+                (kind_icon, label)
+            });
+            row_popover(cwd.clone(), Some(process), kind)
+        });
+        let rename_name = e.rec.name.clone().unwrap_or_default();
+        let agent_dot = e
             .tracker
             .agent_id
-            .as_deref()
-            .and_then(|a| self.registry.get(a));
-        let (glyph, gcolor) = match agent {
-            Some(a) => (icon::ROBOT, a.color_u32()),
-            None => (icon::TERMINAL, theme::p().subtext0),
-        };
-        let state = e.tracker.state;
-        let indent = px(12. + depth as f32 * 14.);
-        let rename_name = e.rec.name.clone().unwrap_or_default();
-        let mut col = div().flex().flex_col();
-        col = col.child(
-            div()
-                .id(("term", id as u64))
-                .group("term-row")
-                .flex()
-                .items_center()
-                .gap_2()
-                .pl(indent)
-                .pr_2()
-                .py(px(3.))
-                .mx_1()
-                .rounded_md()
-                .cursor_pointer()
-                .when(focused, |d| d.bg(theme::glass(0.06)))
-                .when(!focused && visible, |d| d.bg(theme::glass(0.03)))
-                .hover(|s| s.bg(theme::glass(0.06)))
-                .child(ico(glyph, gcolor).text_sm())
-                .child(div().flex_1().truncate().text_sm().child(name))
-                .when(agent.is_none() && depth <= 1, |d| {
-                    let home = dirs::home_dir().unwrap_or_default();
-                    let short = e
-                        .cwd
-                        .strip_prefix(&home)
-                        .map(|p| format!("~/{}", p.display()))
-                        .unwrap_or_else(|_| e.cwd.display().to_string());
-                    d.child(
-                        div()
-                            .max_w(px(110.))
-                            .truncate()
-                            .text_xs()
-                            .text_color(c(theme::p().overlay0))
-                            .child(short),
-                    )
-                })
-                .when(agent.is_some(), |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .child(dot(c(state_color(state))))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(c(state_color(state)))
-                                    .child(state.label()),
-                            ),
-                    )
-                })
-                .child(
-                    icon_button(("term-close", id as u64), icon::CLOSE, theme::p().surface2)
-                        .invisible()
-                        .group_hover("term-row", |s| s.visible())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.close_terminal(id, window, cx);
-                        })),
-                )
-                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                    if ev.click_count() >= 2 {
-                        this.open_modal(
-                            ModalKind::RenameTerminal(id),
-                            "Rename terminal",
-                            "name (empty = automatic)",
-                            &rename_name,
-                            window,
-                            cx,
-                        );
-                    } else {
-                        this.show_terminal(id, window, cx);
-                    }
-                })),
-        );
-        if let Some(detail) = e
-            .tracker
-            .detail
-            .clone()
-            .filter(|_| matches!(state, AgentState::Waiting | AgentState::Error))
-        {
-            col = col.child(
+            .is_some()
+            .then(|| glow_dot(c(self.agent_color(e)), 7.));
+        div()
+            .id(("term-row", id as u64))
+            .group("term-row")
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .w_full()
+            .min_h(px(if branch.is_some() { 44. } else { 32. }))
+            .px_2()
+            .py(px(6.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(c(ui::BLUE).opacity(0.16)))
+            .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
+            .child(icon(
+                icons::SQUARE_TERMINAL,
+                15.,
+                c(if selected { ui::BLUE } else { ui::MUTED }),
+            ))
+            .child(
                 div()
-                    .pl(indent + px(22.))
-                    .pr_2()
-                    .text_xs()
-                    .text_color(c(state_color(state)))
-                    .truncate()
-                    .child(detail),
-            );
-        }
-        for s in e.tracker.visible_subagents() {
-            let color = if s.running {
-                theme::p().blue
-            } else {
-                theme::p().overlay0
-            };
-            col = col.child(
-                div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .pl(indent + px(16.))
-                    .pr_2()
-                    .py(px(1.))
-                    .text_xs()
-                    .child(ico(icon::SUBAGENT, color))
+                    .flex_col()
                     .child(
                         div()
-                            .flex_1()
-                            .truncate()
-                            .text_color(c(if s.running {
-                                theme::p().text
-                            } else {
-                                theme::p().overlay0
-                            }))
-                            .child(s.label.clone()),
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .font_family(theme::mono())
+                            .text_size(px(13.))
+                            .text_color(c(if selected { ui::TEXT } else { ui::TEXT2 }))
+                            .child(tail_path(&cwd, PATH_CHARS)),
                     )
-                    .when_some(s.kind.clone(), |d, k| {
-                        d.child(div().text_color(c(theme::p().overlay0)).child(k))
+                    .when_some(branch, |d, branch| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .mt(px(2.))
+                                .font_family(theme::mono())
+                                .text_size(px(11.))
+                                .text_color(c(ui::MUTED))
+                                .child(icon(icons::GIT_BRANCH, 11., c(ui::MUTED)))
+                                .child(div().truncate().child(branch)),
+                        )
+                    }),
+            )
+            .children(agent_dot)
+            // "primary" only means something when the repo has worktrees.
+            .when(in_worktree, |d| d.child(tag("worktree")))
+            .when(!in_worktree && has_worktrees, |d| d.child(tag("primary")))
+            .child(
+                hover_actions("term-row")
+                    .when_some(repo, |d, repo| {
+                        d.child(
+                            icon_button(("wt-add", id as u64), icons::GIT_BRANCH_PLUS, 22.)
+                                .bg(c(ui::POPOVER))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_modal(
+                                        ModalKind::NewWorktree { repo: repo.clone() },
+                                        "New worktree",
+                                        "branch name (e.g. feat/login)",
+                                        "",
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        )
                     })
-                    .child(ico(if s.running { "●" } else { icon::CHECK }, color)),
-            );
-        }
-        col.into_any_element()
+                    .child(
+                        icon_button(("term-close", id as u64), icons::X, 22.)
+                            .bg(c(ui::POPOVER))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.close_terminal(id, window, cx);
+                            })),
+                    ),
+            )
+            .children(popover)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.set_hovered_row(&hover_key, *hovered, cx)
+            }))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() >= 2 {
+                    this.open_modal(
+                        ModalKind::RenameTerminal(id),
+                        "Rename terminal",
+                        "name (empty = automatic)",
+                        &rename_name,
+                        window,
+                        cx,
+                    );
+                } else {
+                    this.show_terminal(id, window, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn worktree_row(
+        &self,
+        repo: &PathBuf,
+        wi: usize,
+        // (index among the siblings, sibling count): draws the tree lines.
+        (k, n): (usize, usize),
+        listed: &[i64],
+        active: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(wt) = self.repos.get(repo).and_then(|w| w.get(wi)) else {
+            return div().into_any_element();
+        };
+        let (first, last) = (k == 0, k + 1 == n);
+        let here: Vec<i64> = listed
+            .iter()
+            .copied()
+            .filter(|id| self.locate(*id).is_some_and(|(r, w)| &r == repo && w == wi))
+            .collect();
+        // One selected row at a time: this one when the focused pane is in this worktree.
+        let selected = active.is_some_and(|id| here.contains(&id));
+        let target = if selected {
+            active
+        } else {
+            here.first().copied()
+        };
+        let dots: Vec<Div> = here
+            .iter()
+            .filter_map(|id| self.terms.get(id))
+            .filter(|e| e.tracker.agent_id.is_some())
+            .map(|e| glow_dot(c(self.agent_color(e)), 7.))
+            .collect();
+        let path = wt.path.clone();
+        let rm_repo = repo.clone();
+        let rm_path = wt.path.clone();
+        let key = ((repo.as_os_str().len() as u64) << 32) | wi as u64;
+        let line = theme::glass(0.14);
+        let hover_key = format!("w:{}", wt.path.display());
+        let popover = (self.hovered_row.as_deref() == Some(hover_key.as_str())).then(|| {
+            let home = dirs::home_dir().unwrap_or_default();
+            let title = wt
+                .path
+                .strip_prefix(&home)
+                .map(|p| format!("~/{}", p.display()))
+                .unwrap_or_else(|_| wt.path.display().to_string());
+            let kind = match here.len() {
+                0 => "Worktree · no terminal yet".to_string(),
+                1 => "Worktree · 1 terminal".to_string(),
+                n => format!("Worktree · {n} terminals"),
+            };
+            row_popover(title, Some(wt.label()), Some((icons::GIT_FORK, kind)))
+        });
+        div()
+            .id(("wt-row", key))
+            .group("wt-row")
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .w_full()
+            .h(px(32.))
+            .pl(px(26.))
+            .pr_2()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(c(ui::BLUE).opacity(0.16)))
+            .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
+            // Tree lines: vertical from the parent icon (ends at the last child) + elbow.
+            .when(first, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(15.))
+                        .top(px(-14.))
+                        .w(px(1.))
+                        .h(px(14.))
+                        .bg(line),
+                )
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(px(15.))
+                    .top_0()
+                    .w(px(1.))
+                    .h(relative(if last { 0.5 } else { 1. }))
+                    .bg(line),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(15.))
+                    .top(relative(0.5))
+                    .w(px(8.))
+                    .h(px(1.))
+                    .bg(line),
+            )
+            .child(icon(
+                icons::GIT_FORK,
+                14.,
+                c(if selected { ui::BLUE } else { ui::MUTED }),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme::mono())
+                    .text_size(px(13.))
+                    .text_color(c(if selected { ui::TEXT } else { ui::TEXT2 }))
+                    .child(wt.label()),
+            )
+            .children(dots)
+            .child(tag("worktree"))
+            .child(
+                hover_actions("wt-row").child(
+                    icon_button(("wt-rm", key), icons::TRASH, 22.)
+                        .bg(c(ui::POPOVER))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.remove_worktree(rm_repo.clone(), rm_path.clone(), window, cx)
+                        })),
+                ),
+            )
+            .children(popover)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.set_hovered_row(&hover_key, *hovered, cx)
+            }))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| match target {
+                    Some(id) => this.show_terminal(id, window, cx),
+                    None => this.new_terminal(Some(path.clone()), window, cx),
+                }),
+            )
+            .into_any_element()
     }
 
     pub(super) fn render_tree(
@@ -159,230 +450,109 @@ impl Telar {
         ws: &WorkspaceState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // Port owners and agents have their own sections, avoiding duplicate rows.
+        let active = ws.active_terminal();
+        // Terminals serving a port live in the Ports section instead.
         let listed: Vec<i64> = ws
             .terminals
             .iter()
             .copied()
-            .filter(|id| {
-                self.ports_of(*id).is_empty()
-                    && self
-                        .terms
-                        .get(id)
-                        .is_some_and(|e| e.tracker.agent_id.is_none())
-            })
+            .filter(|id| self.ports_of(*id).is_empty())
             .collect();
-        let mut placed = std::collections::HashSet::new();
-        let mut rows: Vec<AnyElement> = vec![];
-
-        for (ri, repo) in self.ws_repos(ws).into_iter().enumerate() {
-            let repo_name = repo
-                .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let worktrees = self.repos.get(&repo).cloned().unwrap_or_default();
-            let repo_add = repo.clone();
-            rows.push(
+        let located: HashMap<i64, (PathBuf, usize)> = listed
+            .iter()
+            .filter_map(|id| self.locate(*id).map(|l| (*id, l)))
+            .collect();
+        // Repos with a terminal in their main checkout: worktree terminals nest under it.
+        let anchored: HashSet<PathBuf> = located
+            .values()
+            .filter(|(repo, wi)| self.is_main_wt(repo, *wi))
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        let mut with_children: HashSet<PathBuf> = HashSet::new();
+        let mut groups: Vec<AnyElement> = vec![];
+        for &id in &listed {
+            let place = located.get(&id);
+            let nested = place
+                .is_some_and(|(repo, wi)| !self.is_main_wt(repo, *wi) && anchored.contains(repo));
+            if nested {
+                continue;
+            }
+            let mut group =
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .pt_2()
-                    .pb_0p5()
-                    .child(ico(icon::REPO, theme::p().subtext0).text_sm())
-                    .child(
-                        div()
-                            .flex_1()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(repo_name),
-                    )
-                    .child(
-                        icon_button(("wt-add", ri as u64), icon::PLUS, theme::p().overlay0)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.open_modal(
-                                    ModalKind::NewWorktree {
-                                        repo: repo_add.clone(),
-                                    },
-                                    "New worktree",
-                                    "branch name (e.g. feat/login)",
-                                    "",
-                                    window,
-                                    cx,
-                                )
-                            })),
-                    )
-                    .into_any_element(),
-            );
-            // Terminals of this repo go under the worktree whose path contains their cwd.
-            let wt_of = |id: &i64| -> Option<usize> {
-                let e = self.terms.get(id)?;
-                worktrees
-                    .iter()
+                    .flex_col()
+                    .child(self.terminal_row(id, active == Some(id), cx));
+            // The repo's first primary terminal carries its worktrees.
+            if let Some((repo, wi)) = place
+                && self.is_main_wt(repo, *wi)
+                && with_children.insert(repo.clone())
+            {
+                let worktrees: Vec<usize> = self
+                    .repos
+                    .get(repo)
+                    .into_iter()
+                    .flatten()
                     .enumerate()
-                    .filter(|(_, w)| e.cwd.starts_with(&w.path))
-                    .max_by_key(|(_, w)| w.path.as_os_str().len())
+                    .filter(|(_, w)| !w.is_main)
                     .map(|(i, _)| i)
-            };
-            let in_repo: Vec<i64> = listed
-                .iter()
-                .copied()
-                .filter(|id| {
-                    self.terms
-                        .get(id)
-                        .is_some_and(|e| self.repo_of.get(&e.cwd) == Some(&Some(repo.clone())))
-                })
-                .collect();
-            for (wi, wt) in worktrees.iter().enumerate() {
-                let path = wt.path.clone();
-                let repo2 = repo.clone();
-                let wt_path = wt.path.clone();
-                let row_path = wt.path.clone();
-                let selected = ws
-                    .terminals
-                    .iter()
-                    .copied()
-                    .find(|id| wt_of(id) == Some(wi));
-                let is_main = wt.is_main;
-                let active = ws
-                    .active_terminal()
-                    .and_then(|id| self.terms.get(&id))
-                    .is_some_and(|e| {
-                        worktrees
-                            .iter()
-                            .filter(|w| e.cwd.starts_with(&w.path))
-                            .max_by_key(|w| w.path.as_os_str().len())
-                            .is_some_and(|w| w.path == wt.path)
-                    });
-                let key = (ri * 1000 + wi) as u64;
-                rows.push(
-                    div()
-                        .id(("worktree-row", key))
-                        .group("wt-row")
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::glass(0.05)))
-                        .mx_2()
-                        .rounded_md()
-                        .when(active, |d| d.bg(theme::glass(0.06)))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .pl(px(26.))
-                        .pr_2()
-                        .pt_1()
-                        .pb_0p5()
-                        .child(
-                            ico(
-                                icon::BRANCH,
-                                if is_main {
-                                    theme::p().green
-                                } else {
-                                    theme::p().mauve
-                                },
-                            )
-                            .text_sm(),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_sm()
-                                .text_color(c(theme::p().subtext0))
-                                .child(wt.label()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(9.))
-                                .text_color(c(theme::p().overlay0))
-                                .child(if is_main { "main" } else { "worktree" }),
-                        )
-                        .child(
-                            icon_button(("wt-term", key), icon::TERMINAL, theme::p().overlay0)
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.new_terminal(Some(path.clone()), window, cx);
-                                })),
-                        )
-                        .when(!is_main, |d| {
-                            d.child(
-                                icon_button(("wt-rm", key), icon::CLOSE, theme::p().surface2)
-                                    .invisible()
-                                    .group_hover("wt-row", |s| s.visible())
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, window, cx| {
-                                            cx.stop_propagation();
-                                            this.remove_worktree(
-                                                repo2.clone(),
-                                                wt_path.clone(),
-                                                window,
-                                                cx,
-                                            )
-                                        },
-                                    )),
-                            )
-                        })
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, window, cx| match selected {
-                                Some(id) => this.show_terminal(id, window, cx),
-                                None => this.new_terminal(Some(row_path.clone()), window, cx),
-                            },
-                        ))
-                        .into_any_element(),
-                );
-                for id in in_repo.iter().filter(|id| wt_of(id) == Some(wi)) {
-                    placed.insert(*id);
-                    rows.push(self.render_terminal_row(*id, 2, ws, cx));
+                    .collect();
+                let n = worktrees.len();
+                for (k, wi) in worktrees.into_iter().enumerate() {
+                    group = group.child(self.worktree_row(repo, wi, (k, n), &listed, active, cx));
                 }
             }
-            // In the repo but outside every listed worktree (or worktrees not loaded yet).
-            let rest: Vec<i64> = in_repo
-                .iter()
-                .copied()
-                .filter(|id| !placed.contains(id))
-                .collect();
-            for id in rest {
-                placed.insert(id);
-                rows.push(self.render_terminal_row(id, 1, ws, cx));
-            }
+            groups.push(group.into_any_element());
         }
-
-        let loose: Vec<i64> = listed
-            .iter()
-            .copied()
-            .filter(|id| !placed.contains(id))
-            .collect();
-        if !loose.is_empty() {
-            rows.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .pt_2()
-                    .pb_0p5()
-                    .child(ico(icon::FOLDER, theme::p().subtext0).text_sm())
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(theme::p().subtext0))
-                            .child("Other folders"),
-                    )
-                    .into_any_element(),
-            );
-            for id in loose {
-                rows.push(self.render_terminal_row(id, 1, ws, cx));
-            }
-        }
-
         div()
             .id("tree")
-            .flex_shrink_0()
             .flex()
             .flex_col()
-            .pb_2()
-            .children(rows)
+            .gap(px(6.))
+            .child(
+                section("Terminals").pb(px(6.)).child(
+                    div()
+                        .id("tree-new-terminal")
+                        .px_1()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::glass(0.08)))
+                        .child(kbd("⌘T"))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.new_terminal(None, window, cx)
+                        })),
+                ),
+            )
+            .when(groups.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .py_1p5()
+                        .text_size(px(12.))
+                        .text_color(c(ui::MUTED))
+                        .child("No terminals"),
+                )
+            })
+            .children(groups)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tail_path;
+
+    #[test]
+    fn paths_keep_their_end() {
+        assert_eq!(tail_path("~/dev/api", 20), "~/dev/api");
+        assert_eq!(
+            tail_path("~/dev/neux/multiapp/apps/api", 20),
+            "…/multiapp/apps/api"
+        );
+        assert_eq!(tail_path("~/a/very-long-directory-name", 10), "…tory-name");
+        assert!(
+            tail_path("~/dev/neux/multiapp/apps/api", 20)
+                .chars()
+                .count()
+                <= 20
+        );
     }
 }

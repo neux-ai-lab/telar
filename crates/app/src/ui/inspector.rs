@@ -1,95 +1,136 @@
-//! Live agent cards and session inspector.
+//! Agents section (left) and agent detail panel (right).
 use super::*;
 
+fn sub_dot(running: bool) -> Div {
+    dot(c(if running { ui::PURPLE } else { ui::GREEN }), 6.)
+}
+
 impl Telar {
+    /// Shown in Agents while no agent has hooks installed: hooks feed live status.
+    fn render_hooks_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.hooks_status.any() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p(px(10.))
+                .rounded(px(9.))
+                .border_1()
+                .border_color(c(ui::ORANGE).opacity(0.22))
+                .bg(c(ui::ORANGE).opacity(0.06))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Install agent hooks"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c(ui::TEXT2))
+                        .child("See live status and sub-agents of your coding agents."),
+                )
+                .child(
+                    button("install-hooks", "Install hooks")
+                        .w_full()
+                        .h(px(28.))
+                        .text_size(px(12.))
+                        .text_color(c(ui::TEXT))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.install_hooks(window, cx)
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn render_agents(
         &self,
         ws: &WorkspaceState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let agents: Vec<_> = ws
-            .terminals
-            .iter()
-            .filter_map(|id| {
-                self.terms
-                    .get(id)
-                    .filter(|e| e.tracker.agent_id.is_some())
-                    .map(|e| (*id, e))
-            })
-            .collect();
+        let agents = self.ws_agents(ws);
+        let selected = self.inspected_agent(ws);
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .px_3()
-            .py_3()
-            .child(caption(format!("AGENTS  {}", agents.len())))
-            .when(agents.is_empty(), |d| {
+            .gap(px(6.))
+            .child(section("Agents"))
+            .children(self.render_hooks_banner(cx))
+            .when(agents.is_empty() && self.hooks_status.any(), |d| {
                 d.child(
                     div()
-                        .text_xs()
-                        .text_color(c(theme::p().overlay0))
-                        .child("Run a coding agent in any terminal to see it here."),
+                        .px_2()
+                        .py_1p5()
+                        .text_size(px(12.))
+                        .text_color(c(ui::MUTED))
+                        .child("No active agents"),
                 )
             })
             .children(agents.into_iter().map(|(id, entry)| {
-                let focused = ws.active_terminal() == Some(id);
+                let on = selected == Some(id);
                 let tracker = &entry.tracker;
-                let color = tracker
-                    .agent_id
-                    .as_deref()
-                    .and_then(|a| self.registry.get(a))
-                    .map(|a| a.color_u32())
-                    .unwrap_or(theme::p().blue);
+                let color = c(self.agent_color(entry));
                 let (_, branch) = self.terminal_context(id);
+                let subs = tracker.visible_subagents().count();
+                let purple = c(ui::PURPLE);
                 div()
                     .id(("agent-card", id as u64))
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .rounded_lg()
+                    .gap(px(3.))
+                    .w_full()
+                    .p(px(10.))
+                    .rounded(px(9.))
                     .border_1()
-                    .border_color(if focused {
-                        c(color).opacity(0.40)
+                    .border_color(if on {
+                        purple.opacity(0.35)
                     } else {
-                        theme::glass(0.10)
+                        theme::glass(0.07)
                     })
-                    .bg(if focused {
-                        c(color).opacity(0.07)
+                    .bg(if on {
+                        purple.opacity(0.08)
                     } else {
-                        theme::glass(0.02)
+                        theme::glass(0.025)
                     })
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::glass(0.06)))
+                    .when(!on, |d| d.hover(|s| s.bg(theme::glass(0.06))))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(dot(c(color)))
+                            .child(glow_dot(color, 8.))
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.display_name(id, cx)),
+                                    .child(
+                                        entry
+                                            .agent_name(&self.registry)
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| self.display_name(id, cx)),
+                                    ),
                             )
                             .when_some(tracker.pid, |d, pid| {
                                 d.child(
                                     div()
-                                        .text_size(px(10.))
                                         .font_family(theme::mono())
-                                        .text_color(c(theme::p().overlay0))
+                                        .text_size(px(10.))
+                                        .text_color(c(ui::MUTED))
                                         .child(format!("pid {pid}")),
                                 )
                             }),
                     )
                     .child(
                         div()
-                            .text_xs()
                             .truncate()
-                            .text_color(c(theme::p().subtext0))
+                            .text_size(px(12.))
+                            .text_color(c(ui::TEXT2))
                             .child(
                                 tracker
                                     .detail
@@ -99,14 +140,18 @@ impl Telar {
                     )
                     .child(
                         div()
-                            .text_size(px(10.))
                             .truncate()
                             .font_family(theme::mono())
-                            .text_color(c(theme::p().overlay0))
+                            .text_size(px(11.))
+                            .text_color(c(ui::MUTED))
                             .child(format!(
-                                "{} · {} subagents",
+                                "{} · {}",
                                 branch.unwrap_or_else(|| "no worktree".into()),
-                                tracker.visible_subagents().count()
+                                if subs == 0 {
+                                    "no sub-agents".to_string()
+                                } else {
+                                    format!("{subs} sub-agents")
+                                }
                             )),
                     )
                     .children(tracker.visible_subagents().map(|sub| {
@@ -114,27 +159,44 @@ impl Telar {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .pl_2()
+                            .ml_1()
+                            .py(px(3.))
+                            .pl(px(10.))
                             .border_l_1()
                             .border_color(theme::glass(0.12))
-                            .text_xs()
-                            .child(dot(c(if sub.running {
-                                theme::p().mauve
-                            } else {
-                                theme::p().green
-                            })))
-                            .child(div().flex_1().truncate().child(sub.label.clone()))
+                            .text_size(px(12.))
+                            .child(sub_dot(sub.running))
                             .child(
                                 div()
-                                    .text_size(px(10.))
-                                    .text_color(c(theme::p().overlay0))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(c(ui::TEXT2))
+                                    .child(sub.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(c(ui::MUTED))
                                     .child(if sub.running { "running" } else { "done" }),
                             )
                     }))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.show_terminal(id, window, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_inspector(true, cx);
+                        this.show_terminal(id, window, cx)
+                    }))
             }))
+    }
+
+    /// The agent shown in the right panel: the focused terminal's, else the workspace's first.
+    fn inspected_agent(&self, ws: &WorkspaceState) -> Option<i64> {
+        ws.active_terminal()
+            .filter(|id| {
+                self.terms
+                    .get(id)
+                    .is_some_and(|e| e.tracker.agent_id.is_some())
+            })
+            .or_else(|| self.ws_agents(ws).first().map(|(id, _)| *id))
     }
 
     fn open_in_zed(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
@@ -169,227 +231,236 @@ impl Telar {
         .detach();
     }
 
+    /// Opens the inspected session's folder (agent, else focused terminal) in Zed.
+    pub(super) fn open_active_in_zed(&mut self, cx: &mut Context<Self>) {
+        let path = self
+            .active_ws()
+            .and_then(|ws| self.inspected_agent(ws).or(ws.active_terminal()))
+            .and_then(|id| self.terms.get(&id))
+            .map(|e| e.cwd.clone());
+        match path {
+            Some(path) => self.open_in_zed(path, cx),
+            None => {
+                self.banner = Some((true, "Open a terminal first".into()));
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.active_ws().and_then(|ws| ws.active_terminal());
-        let entry = active.and_then(|id| self.terms.get(&id));
-        let mut panel = div()
-            .w(px(276.))
+        let ws = self.active_ws();
+        let agent = ws
+            .and_then(|ws| self.inspected_agent(ws))
+            .and_then(|id| self.terms.get(&id).map(|e| (id, e)));
+        let has_target = ws.and_then(|ws| ws.active_terminal()).is_some() || agent.is_some();
+        let body = match agent {
+            None => div()
+                .text_color(c(ui::MUTED))
+                .child("No active agents in this workspace."),
+            Some((id, entry)) => {
+                let tracker = &entry.tracker;
+                let subs: Vec<_> = tracker.visible_subagents().collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(section("Agent").px_0())
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(
+                                        entry
+                                            .agent_name(&self.registry)
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| self.display_name(id, cx)),
+                                    ),
+                            )
+                            .child(
+                                div().text_color(c(ui::TEXT2)).child(
+                                    tracker
+                                        .detail
+                                        .clone()
+                                        .unwrap_or_else(|| tracker.state.label().into()),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .font_family(theme::mono())
+                                    .text_size(px(11.))
+                                    .text_color(c(ui::MUTED))
+                                    .child(dot(c(state_color(tracker.state)), 6.))
+                                    .child(format!(
+                                        "{} · {}",
+                                        tracker.state.label(),
+                                        elapsed(tracker.since.elapsed().as_secs())
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme::mono())
+                                    .text_size(px(11.))
+                                    .text_color(c(ui::MUTED))
+                                    .child(if tracker.hooks_active {
+                                        format!(
+                                            "detected by hook {}",
+                                            tracker.last_hook.as_deref().unwrap_or("connected")
+                                        )
+                                    } else {
+                                        "detected by process tree".into()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(section("Sub-agents").px_0())
+                            .when(tracker.omitted_subagents > 0, |d| {
+                                d.child(div().text_size(px(11.)).text_color(c(ui::ORANGE)).child(
+                                    format!(
+                                        "{} more omitted (tracking limit)",
+                                        tracker.omitted_subagents
+                                    ),
+                                ))
+                            })
+                            .when(subs.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .px(px(10.))
+                                        .py_2()
+                                        .rounded(px(8.))
+                                        .bg(theme::glass(0.04))
+                                        .child(dot(c(0x4b5160), 7.))
+                                        .child(div().flex_1().child(if tracker.hooks_active {
+                                            "None active"
+                                        } else {
+                                            "Install hooks to see sub-agents"
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(c(ui::MUTED))
+                                                .child("—"),
+                                        ),
+                                )
+                            })
+                            .children(subs.iter().map(|sub| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px(px(10.))
+                                    .py_2()
+                                    .rounded(px(8.))
+                                    .bg(theme::glass(0.04))
+                                    .child(sub_dot(sub.running))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(sub.label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(c(ui::MUTED))
+                                            .child(if sub.running { "running" } else { "done" }),
+                                    )
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(section("Files touched").px_0())
+                            .when(tracker.touched_files.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(c(ui::MUTED))
+                                        .child("No edits reported yet."),
+                                )
+                            })
+                            .children(tracker.touched_files.iter().map(|path| {
+                                let label = std::path::Path::new(path)
+                                    .strip_prefix(&entry.cwd)
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|_| path.clone());
+                                div()
+                                    .truncate()
+                                    .font_family(theme::mono())
+                                    .text_size(px(11.5))
+                                    .text_color(c(ui::TEXT2))
+                                    .child(label)
+                            })),
+                    )
+            }
+        };
+        div()
+            .id("inspector")
+            .w(px(280.))
             .flex_shrink_0()
             .h_full()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(theme::glass(0.08));
-        let Some(entry) = entry else {
-            return panel.child(
-                div()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(caption("INSPECTOR"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c(theme::p().overlay0))
-                            .child("Select a terminal to inspect its session."),
-                    ),
-            );
-        };
-        let tracker = &entry.tracker;
-        let id = active.unwrap();
-        let (cwd, branch) = self.terminal_context(id);
-        let is_agent = tracker.agent_id.is_some();
-        let title = entry
-            .agent_name(&self.registry)
-            .unwrap_or("Terminal")
-            .to_string();
-        let mut contents = div()
-            .id("inspector-content")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_5()
+            .gap_4()
             .p_4()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(caption(if is_agent { "AGENT" } else { "TERMINAL" }))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(div().text_sm().text_color(c(theme::p().subtext0)).child(
-                        tracker.detail.clone().unwrap_or_else(|| {
-                            if is_agent {
-                                tracker.state.label().into()
-                            } else {
-                                "Interactive terminal session".into()
-                            }
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .font_family(theme::mono())
-                            .text_color(c(theme::p().overlay0))
-                            .child(if tracker.hooks_active {
-                                format!(
-                                    "hook · {}",
-                                    tracker.last_hook.as_deref().unwrap_or("connected")
-                                )
-                            } else if is_agent {
-                                "detected via process / screen".into()
-                            } else {
-                                "live PTY session".into()
-                            }),
-                    ),
-            )
+            .overflow_y_scroll()
+            .bg(c(ui::PANEL).opacity(0.25))
+            .border_l_1()
+            .border_color(ui::divider())
+            .child(body)
+            .child(div().flex_1())
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(caption("SESSION"))
                     .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .font_family(theme::mono())
-                            .text_color(c(theme::p().subtext0))
-                            .child(cwd),
+                        button("open-in-zed", "Open in Zed")
+                            .h(px(36.))
+                            .text_color(c(ui::TEXT))
+                            .when(!has_target, |d| d.opacity(0.5))
+                            .child(kbd("⌘⇧E"))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_active_in_zed(cx))),
                     )
-                    .when_some(branch, |d, branch| {
-                        d.child(
-                            badge(format!("{}  {branch}", icon::BRANCH)).font_family(theme::mono()),
-                        )
-                    })
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .justify_center()
                             .gap_2()
-                            .child(dot(c(state_color(tracker.state))))
-                            .child(div().text_xs().child(if is_agent {
-                                tracker.state.label()
-                            } else {
-                                "connected"
-                            }))
-                            .when(is_agent, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(c(theme::p().overlay0))
-                                        .child(elapsed(tracker.since.elapsed().as_secs())),
-                                )
-                            }),
+                            .h(px(36.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(theme::glass(0.12))
+                            .text_color(c(ui::MUTED))
+                            .child("Review diff in Zed")
+                            .child(
+                                div()
+                                    .px_1()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(theme::glass(0.14))
+                                    .text_size(px(10.))
+                                    .child("phase 2"),
+                            ),
                     ),
-            );
-        if is_agent {
-            contents =
-                contents.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(caption("SUBAGENTS"))
-                        .when(tracker.omitted_subagents > 0, |d| {
-                            d.child(div().text_xs().text_color(c(theme::p().yellow)).child(
-                                format!(
-                                    "{} additional subagents omitted (tracking limit)",
-                                    tracker.omitted_subagents
-                                ),
-                            ))
-                        })
-                        .when(tracker.visible_subagents().count() == 0, |d| {
-                            d.child(div().text_xs().text_color(c(theme::p().overlay0)).child(
-                                if tracker.hooks_active {
-                                    "No subagents reported."
-                                } else {
-                                    "Install hooks to receive subagent events."
-                                },
-                            ))
-                        })
-                        .children(tracker.visible_subagents().map(|sub| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .p_2()
-                                .rounded_md()
-                                .bg(theme::glass(0.04))
-                                .child(dot(c(if sub.running {
-                                    theme::p().mauve
-                                } else {
-                                    theme::p().green
-                                })))
-                                .child(div().flex_1().truncate().text_xs().child(sub.label.clone()))
-                                .child(
-                                    div()
-                                        .text_size(px(10.))
-                                        .text_color(c(theme::p().overlay0))
-                                        .child(if sub.running { "running" } else { "done" }),
-                                )
-                        })),
-                );
-            contents = contents.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(caption("FILES TOUCHED"))
-                    .when(tracker.touched_files.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(c(theme::p().overlay0))
-                                .child("No file edits reported by hooks yet."),
-                        )
-                    })
-                    .children(tracker.touched_files.iter().map(|path| {
-                        let label = std::path::Path::new(path)
-                            .strip_prefix(&entry.cwd)
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|_| path.clone());
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .font_family(theme::mono())
-                            .text_color(c(theme::p().subtext0))
-                            .child(label)
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .text_color(c(theme::p().overlay0))
-                            .child("Observed edit hooks, not a Git diff."),
-                    ),
-            );
-        }
-        let path = entry.cwd.clone();
-        panel = panel.child(contents).child(
-            div()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(button("open-in-zed", "Open in Zed").w_full().on_click(
-                    cx.listener(move |this, _, _, cx| this.open_in_zed(path.clone(), cx)),
-                ))
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .text_center()
-                        .text_color(c(theme::p().overlay0))
-                        .child("Diff review · coming soon"),
-                ),
-        );
-        panel
+            )
     }
 }

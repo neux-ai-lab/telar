@@ -1,82 +1,69 @@
-//! Ports presentation; no process or persistence I/O.
+//! Ports section; no process or persistence I/O.
 use super::*;
 
 impl Telar {
-    pub(super) fn port_row(
+    fn port_row(
         &self,
         p: &PortInfo,
-        owner_label: Option<String>,
+        name: String,
+        selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let port = p.port;
         let owner = p.owner;
         let pinfo = p.clone();
         let key = ((p.port as u64) << 32) | p.pid as u64;
+        let green = c(ui::GREEN);
         div()
             .id(("port", key))
             .group("port-row")
             .flex()
             .items_center()
             .gap_2()
+            .w_full()
+            .min_h(px(42.))
             .px_2()
-            .py(px(3.))
-            .mx_1()
-            .rounded_md()
-            .when(owner.is_some(), |d| {
-                d.cursor_pointer().hover(|s| s.bg(theme::glass(0.06)))
+            .py_1()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if selected {
+                green.opacity(0.35)
+            } else {
+                gpui::transparent_black()
             })
-            .child(
-                ico(
-                    if owner.is_some() {
-                        icon::TERMINAL
-                    } else {
-                        icon::PLUG
-                    },
-                    if owner.is_some() {
-                        theme::p().green
-                    } else {
-                        theme::p().overlay0
-                    },
-                )
-                .text_sm(),
-            )
+            .when(selected, |d| d.bg(green.opacity(0.08)))
+            .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
+            .cursor_pointer()
+            .child(glow_dot(
+                if owner.is_some() { green } else { c(ui::FAINT) },
+                7.,
+            ))
             .child(
                 div()
-                    .text_sm()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(c(theme::p().peach))
+                    .w(px(46.))
+                    .flex_shrink_0()
+                    .font_family(theme::mono())
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(format!(":{port}")),
             )
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .overflow_hidden()
+                    .child(div().truncate().child(name))
                     .child(
                         div()
-                            .text_xs()
                             .truncate()
-                            .child(owner_label.unwrap_or_else(|| "external".into())),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .truncate()
-                            .text_color(c(theme::p().overlay0))
+                            .font_family(theme::mono())
+                            .text_size(px(11.))
+                            .text_color(c(ui::MUTED))
                             .child(p.cmd.clone()),
                     ),
             )
             .child(
-                icon_button(("port-open", key), icon::GLOBE, theme::p().overlay0).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                        cx.stop_propagation();
-                        this.open_in_browser(port, cx);
-                    }),
-                ),
-            )
-            .child(
-                icon_button(("port-kill", key), icon::CLOSE, theme::p().surface2)
+                icon_button(("port-kill", key), icons::X, 20.)
                     .invisible()
                     .group_hover("port-row", |s| s.visible())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -84,11 +71,13 @@ impl Telar {
                         this.kill_port(pinfo.clone(), window, cx);
                     })),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if let Some(id) = owner {
-                    this.show_terminal(id, window, cx);
-                }
-            }))
+            .child(icon(icons::SQUARE_TERMINAL, 14., c(ui::MUTED)))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| match owner {
+                    Some(id) => this.show_terminal(id, window, cx),
+                    None => this.open_in_browser(port, cx),
+                }),
+            )
             .into_any_element()
     }
 
@@ -97,106 +86,71 @@ impl Telar {
         ws: &WorkspaceState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let ws_dirs: Vec<std::path::PathBuf> = self
-            .ws_repos(ws)
-            .into_iter()
-            .flat_map(|r| {
-                let mut v = vec![r.clone()];
-                v.extend(
-                    self.repos
-                        .get(&r)
-                        .into_iter()
-                        .flatten()
-                        .map(|w| w.path.clone()),
-                );
-                v
-            })
-            .collect();
-        let mine: Vec<&PortInfo> = self
-            .ports
-            .iter()
-            .filter(|p| match p.owner {
-                Some(id) => ws.terminals.contains(&id),
-                None => p
-                    .cwd
-                    .as_ref()
-                    .is_some_and(|c| ws_dirs.iter().any(|d| c.starts_with(d))),
-            })
-            .collect();
-        let others: Vec<&PortInfo> = self
-            .ports
-            .iter()
-            .filter(|p| {
-                p.owner.is_none() && !mine.iter().any(|m| m.port == p.port && m.pid == p.pid)
-            })
-            .collect();
+        let (mine, others) = self.ws_ports(ws);
+        let active = ws.active_terminal();
         let rows: Vec<AnyElement> = mine
             .iter()
             .map(|p| {
-                let label = p.owner.map(|id| format!("▸ {}", self.display_name(id, cx)));
-                self.port_row(p, label, cx)
+                let name = p
+                    .owner
+                    .map(|id| self.display_name(id, cx))
+                    .unwrap_or_else(|| "external".into());
+                self.port_row(p, name, p.owner.is_some() && p.owner == active, cx)
             })
             .collect();
         let show_others = self.show_other_ports;
         let other_rows: Vec<AnyElement> = if show_others {
-            others.iter().map(|p| self.port_row(p, None, cx)).collect()
+            others
+                .iter()
+                .map(|p| self.port_row(p, "external".into(), false, cx))
+                .collect()
         } else {
             vec![]
         };
-
+        let count = mine.len();
         div()
             .flex()
             .flex_col()
-            .border_t_1()
-            .border_color(theme::glass(0.08))
-            .pt_2()
-            .pb_1()
-            .max_h(px(300.))
+            .gap_1()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .pb_1()
-                    .child(ico(icon::PLUG, theme::p().peach).text_xs())
-                    .child(caption(format!("PORTS ({})", mine.len())))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("other-ports")
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(c(theme::p().overlay0))
-                            .hover(|s| s.text_color(c(theme::p().text)))
-                            .child(format!(
-                                "{} others {}",
-                                others.len(),
-                                if show_others { "▾" } else { "▸" }
-                            ))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                this.show_other_ports = !this.show_other_ports;
-                                cx.notify();
-                            })),
-                    ),
+                section("Ports").pb_1().child(
+                    div()
+                        .font_family(theme::mono())
+                        .text_color(c(ui::GREEN))
+                        .child(format!("{count} active")),
+                ),
             )
-            .child(
-                div()
-                    .id("ports-list")
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .when(rows.is_empty() && !show_others, |d| {
-                        d.child(
-                            div()
-                                .px_3()
-                                .text_xs()
-                                .text_color(c(theme::p().overlay0))
-                                .child("No active servers in this workspace"),
-                        )
-                    })
-                    .children(rows)
-                    .children(other_rows),
-            )
+            .when(rows.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .py_1p5()
+                        .text_size(px(12.))
+                        .text_color(c(ui::MUTED))
+                        .child("No ports in use"),
+                )
+            })
+            .children(rows)
+            .when(!others.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("other-ports")
+                        .px_2()
+                        .cursor_pointer()
+                        .text_size(px(11.))
+                        .text_color(c(ui::MUTED))
+                        .hover(|s| s.text_color(c(ui::TEXT)))
+                        .child(format!(
+                            "{} other ports on this Mac {}",
+                            others.len(),
+                            if show_others { "▾" } else { "▸" }
+                        ))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                            this.show_other_ports = !this.show_other_ports;
+                            cx.notify();
+                        })),
+                )
+            })
+            .children(other_rows)
     }
 }

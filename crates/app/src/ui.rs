@@ -1,5 +1,6 @@
-//! Rendering: reference-inspired terminal shell with live workspaces and agents.
+//! Rendering: the Telar glass shell (top bar, workspace detail, sessions, agent panel).
 mod overlays;
+mod palette;
 mod panes;
 mod ports;
 mod sidebar;
@@ -11,71 +12,98 @@ mod inspector;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, MouseButton, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    Stateful, Svg, Window, div, prelude::*, px, svg,
 };
 use telarterm_agents::AgentState;
 
 use crate::app::*;
 use crate::monitor::PortInfo;
-use crate::theme::{self, c, icon};
+use crate::theme::{self, c, svg as icons, ui};
 
-fn ico(glyph: &str, color: u32) -> Div {
-    div()
-        .font_family(theme::icon_font())
-        .text_color(c(color))
+/// Stroke icon from the embedded asset set, tinted with `color`.
+fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(path)
+        .size(px(size))
         .flex_shrink_0()
-        .child(glyph.to_string())
+        .text_color(color)
 }
 
-fn icon_button(id: impl Into<ElementId>, glyph: &str, tooltip_color: u32) -> Stateful<Div> {
+/// Square, borderless icon button (toolbar / row actions).
+fn icon_button(id: impl Into<ElementId>, path: &'static str, size: f32) -> Stateful<Div> {
     div()
         .id(id.into())
+        .flex()
         .flex_shrink_0()
-        .px_1()
-        .rounded_sm()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(7.))
         .cursor_pointer()
-        .font_family(theme::icon_font())
-        .text_xs()
-        .text_color(c(tooltip_color))
-        .hover(|s| s.bg(theme::glass(0.06)).text_color(c(theme::p().text)))
-        .child(glyph.to_string())
+        .text_color(c(ui::MUTED))
+        .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::TEXT)))
+        .child(
+            svg()
+                .path(path)
+                .size(px((size * 0.46).round()))
+                .text_color(c(ui::MUTED)),
+        )
 }
 
-fn caption(text: impl Into<SharedString>) -> Div {
+/// Uppercase section heading with an optional right-hand slot.
+fn section(title: &str) -> Div {
     div()
-        .text_xs()
-        .font_weight(FontWeight::BOLD)
-        .text_color(c(theme::p().overlay0))
-        .child(text.into())
+        .flex()
+        .items_center()
+        .justify_between()
+        .px_2()
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(c(ui::MUTED))
+        .child(title.to_uppercase())
+}
+
+fn kbd(keys: impl Into<SharedString>) -> Div {
+    div()
+        .font_family(theme::mono())
+        .text_size(px(11.))
+        .text_color(c(ui::MUTED))
+        .child(keys.into())
 }
 
 pub fn state_color(state: AgentState) -> u32 {
     match state {
-        AgentState::Idle => theme::p().overlay0,
-        AgentState::Running => theme::p().blue,
-        AgentState::Waiting => theme::p().yellow,
-        AgentState::Done => theme::p().green,
-        AgentState::Error => theme::p().red,
+        AgentState::Idle => ui::FAINT,
+        AgentState::Running => ui::PURPLE,
+        AgentState::Waiting => ui::ORANGE,
+        AgentState::Done => ui::GREEN,
+        AgentState::Error => ui::RED,
     }
 }
 
-fn dot(color: Hsla) -> Div {
-    div().size(px(7.)).rounded_full().bg(color).flex_shrink_0()
-}
-
-fn badge(text: impl Into<SharedString>) -> Div {
+fn dot(color: Hsla, size: f32) -> Div {
     div()
-        .px_1p5()
-        .py_0p5()
-        .rounded_sm()
-        .bg(theme::glass(0.05))
-        .border_1()
-        .border_color(theme::glass(0.10))
-        .text_size(px(10.))
-        .text_color(c(theme::p().subtext0))
-        .child(text.into())
+        .size(px(size))
+        .rounded_full()
+        .bg(color)
+        .flex_shrink_0()
 }
 
+/// Status dot with the soft glow of the design.
+fn glow_dot(color: Hsla, size: f32) -> Div {
+    dot(color, size).shadow(ui::glow(color, size - 1.))
+}
+
+/// Rounded-square color swatch of a workspace.
+fn swatch(color: u32, size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .rounded(px(if size > 10. { 5. } else { 3. }))
+        .bg(c(color))
+}
+
+/// Bordered secondary button.
 fn button(id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
     div()
         .id(id.into())
@@ -83,13 +111,13 @@ fn button(id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .gap_2()
-        .px_3()
-        .py_1p5()
-        .rounded_md()
+        .px(px(10.))
+        .h(px(30.))
+        .rounded(px(8.))
         .border_1()
         .border_color(theme::glass(0.10))
-        .bg(theme::glass(0.025))
-        .text_xs()
+        .bg(theme::glass(0.04))
+        .text_color(c(ui::TEXT2))
         .cursor_pointer()
         .hover(|s| s.bg(theme::glass(0.08)))
         .when(!text.is_empty(), |d| d.child(text.to_string()))
@@ -106,20 +134,21 @@ fn elapsed(seconds: u64) -> String {
 impl Telar {
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (error, message) = self.banner.clone()?;
-        let color = c(if error {
-            theme::p().red
-        } else {
-            theme::p().green
-        });
+        let color = c(if error { ui::ORANGE } else { ui::GREEN });
         Some(
             div()
                 .id("banner")
                 .flex_shrink_0()
+                .mx(px(10.))
+                .mt(px(10.))
                 .px_3()
                 .py_2()
                 .max_h(px(80.))
                 .overflow_y_scroll()
-                .bg(color.opacity(0.12))
+                .rounded(px(10.))
+                .bg(color.opacity(0.08))
+                .border_1()
+                .border_color(color.opacity(0.22))
                 .text_color(color)
                 .text_xs()
                 .cursor_pointer()
@@ -130,25 +159,118 @@ impl Telar {
                 })),
         )
     }
-}
 
-impl Telar {
-    fn ws_attention(&self, ws: &WorkspaceState) -> (usize, usize, usize) {
-        let (mut running, mut waiting, mut done) = (0, 0, 0);
-        for id in &ws.terminals {
-            if let Some(e) = self.terms.get(id) {
-                if e.tracker.agent_id.is_none() {
-                    continue;
-                }
-                match e.tracker.state {
-                    AgentState::Running => running += 1,
-                    AgentState::Waiting | AgentState::Error => waiting += 1,
-                    AgentState::Done => done += 1,
-                    AgentState::Idle => {}
-                }
+    /// Color of a workspace: the user's pick, else a stable default.
+    pub(crate) fn ws_color(&self, ws_id: i64) -> u32 {
+        self.ws_colors
+            .get(&ws_id)
+            .copied()
+            .unwrap_or(ui::WS_COLORS[ws_id.rem_euclid(ui::WS_COLORS.len() as i64) as usize].0)
+    }
+
+    fn set_ws_color(&mut self, ws_id: i64, color: u32, cx: &mut Context<Self>) {
+        match self
+            .store
+            .set(&format!("ws_color:{ws_id}"), &format!("#{color:06x}"))
+        {
+            Ok(()) => {
+                self.ws_colors.insert(ws_id, color);
+            }
+            Err(err) => {
+                self.banner = Some((true, format!("Could not save workspace color: {err}")))
             }
         }
-        (running, waiting, done)
+        cx.notify();
+    }
+
+    fn set_tabs_grouped(&mut self, grouped: bool, cx: &mut Context<Self>) {
+        match self
+            .store
+            .set("tab_mode", if grouped { "group" } else { "all" })
+        {
+            Ok(()) => self.tabs_grouped = grouped,
+            Err(err) => self.banner = Some((true, format!("Could not save tab mode: {err}"))),
+        }
+        if !grouped {
+            self.show_workspace_menu = false;
+        }
+        cx.notify();
+    }
+
+    /// A TUI/agent/server runs in the focused terminal: it takes the keyboard directly.
+    fn program_owns_active(&self, ws: &WorkspaceState) -> bool {
+        ws.active_terminal()
+            .and_then(|id| self.terms.get(&id))
+            .is_some_and(|e| e.interactive)
+    }
+
+    /// Agent terminals of a workspace, in tab order.
+    fn ws_agents<'a>(&'a self, ws: &WorkspaceState) -> Vec<(i64, &'a TermEntry)> {
+        ws.terminals
+            .iter()
+            .filter_map(|id| {
+                self.terms
+                    .get(id)
+                    .filter(|e| e.tracker.agent_id.is_some())
+                    .map(|e| (*id, e))
+            })
+            .collect()
+    }
+
+    fn agent_color(&self, entry: &TermEntry) -> u32 {
+        entry
+            .tracker
+            .agent_id
+            .as_deref()
+            .and_then(|a| self.registry.get(a))
+            .map(|a| a.color_u32())
+            .unwrap_or(ui::PURPLE)
+    }
+
+    /// One glowing dot per agent in the workspace, in its agent color.
+    fn agent_dots(&self, ws: &WorkspaceState) -> Vec<Div> {
+        self.ws_agents(ws)
+            .into_iter()
+            .map(|(_, e)| glow_dot(c(self.agent_color(e)), 7.))
+            .collect()
+    }
+
+    /// Listening ports that belong to a workspace, and the unowned rest.
+    fn ws_ports<'a>(&'a self, ws: &WorkspaceState) -> (Vec<&'a PortInfo>, Vec<&'a PortInfo>) {
+        let ws_dirs: Vec<std::path::PathBuf> = self
+            .ws_repos(ws)
+            .into_iter()
+            .flat_map(|r| {
+                let mut v = vec![r.clone()];
+                v.extend(
+                    self.repos
+                        .get(&r)
+                        .into_iter()
+                        .flatten()
+                        .map(|w| w.path.clone()),
+                );
+                v
+            })
+            .collect();
+        let mine: Vec<&PortInfo> = self
+            .ports
+            .iter()
+            .filter(|p| match p.owner {
+                Some(id) => ws.terminals.contains(&id),
+                None => p
+                    .cwd
+                    .as_ref()
+                    .is_some_and(|c| ws_dirs.iter().any(|d| c.starts_with(d))),
+            })
+            .collect();
+        let others = self
+            .ports
+            .iter()
+            .filter(|p| {
+                p.owner.is_none() && !mine.iter().any(|m| m.port == p.port && m.pid == p.pid)
+            })
+            .collect();
+        (mine, others)
     }
 }
 
@@ -163,33 +285,26 @@ impl Render for Telar {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .child(self.render_tabs(ws, cx))
+                .children(self.render_port_notice(ws, cx))
+                .children(self.render_banner(cx))
                 .child(self.render_panes(ws, cx))
-                .child(self.render_composer(ws, cx)),
+                .when(!self.program_owns_active(ws), |d| {
+                    d.child(self.render_composer(ws, cx))
+                }),
             None => div()
                 .flex_1()
-                .bg(theme::surface(theme::p().base))
                 .flex()
                 .flex_col()
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .text_color(c(theme::p().overlay0))
+                .text_color(c(ui::MUTED))
+                .children(self.render_banner(cx))
                 .child("No open workspaces")
                 .child(
-                    div()
-                        .id("empty-new-ws")
-                        .cursor_pointer()
-                        .px_3()
-                        .py_1p5()
-                        .rounded_md()
-                        .bg(theme::glass(0.06))
-                        .text_color(c(theme::p().text))
-                        .hover(|s| s.bg(theme::glass(0.10)))
-                        .child("New workspace  ⌘N")
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.new_workspace_dialog(window, cx)
-                        })),
+                    button("empty-new-ws", "New workspace  ⌘N").on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| this.new_workspace_dialog(window, cx),
+                    )),
                 )
                 .when(!self.closed.is_empty(), |d| {
                     d.child(
@@ -207,18 +322,18 @@ impl Render for Telar {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::surface(0))
-            .text_color(c(theme::p().text))
+            .bg(theme::surface(ui::GLASS))
+            .overflow_hidden()
+            .text_color(c(ui::TEXT))
             .text_size(px(13.))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
-                    && (this.show_commands || this.show_workspace_menu)
+                    && (this.show_commands || this.show_workspace_menu || this.show_color_menu)
                 {
-                    this.show_commands = false;
                     this.show_workspace_menu = false;
-                    this.focus_active_pane(window, cx);
+                    this.show_color_menu = false;
+                    this.close_commands(window, cx);
                     cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .on_action(
@@ -251,8 +366,8 @@ impl Render for Telar {
             )
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
+            .on_action(cx.listener(|this, _: &OpenInZed, _, cx| this.open_active_in_zed(cx)))
             .child(self.render_toolbar(cx))
-            .children(self.render_banner(cx))
             .child(
                 div()
                     .flex_1()
