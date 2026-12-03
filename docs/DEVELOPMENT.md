@@ -5,8 +5,11 @@ An AI-first terminal for managing coding agents (Claude Code, Codex, opencode, G
 ## Run
 
 ```sh
+scripts/fetch-carapace.sh            # once: pinned Carapace sidecar → target/debug/
 cargo run -p telarterm-app --bin telar
 ```
+
+`scripts/fetch-carapace.sh release` installs it for release builds. Without the sidecar, Telar still completes commands, paths, variables, aliases, agents and history; the menu notes that Carapace is missing. App bundles must place `carapace` and `LICENSE-carapace` next to `telar` (or in `Contents/Resources/bin`). `TELAR_CARAPACE=/path/to/carapace` overrides the location; a globally installed `carapace` is never used.
 
 ## Keyboard shortcuts
 
@@ -22,6 +25,22 @@ cargo run -p telarterm-app --bin telar
 | ⌘C / ⌘V / ⌘K | Copy selection / paste / clear |
 | ⌘⇧P | Open commands |
 | ⌘⌥B / ⌘⌥I | Toggle sidebar / agent inspector |
+| ⌘⇧I | Toggle raw shell input (keys go straight to the shell prompt: native completion, vi-mode) |
+
+### Composer completions
+
+| Key | Action |
+|---|---|
+| Tab | Complete a single match or the common prefix; otherwise open the menu. In the menu: accept |
+| ↑ / ↓ · ⌃P / ⌃N · ⇧Tab | Move in the menu |
+| Enter | Accept the highlighted item (menu open); otherwise send to the terminal |
+| Esc | Close the menu |
+| → / End | Accept the ghost suggestion (⌥→: one word) |
+| ↑ / ↓ (empty draft) | Browse history |
+| ⌃R | Search history |
+| ⌃C | Clear the draft (empty draft: send ⌃C to the shell) |
+
+Ghost text prefers a whole-line history match (same directory, frequent, recent and successful runs rank higher), then the top completion. Sources: commands on the session's PATH and builtins, aliases, `$VARIABLES` (names only), paths (`.gitignore`d entries last), Carapace subcommands/flags/values, agent CLIs from `agents.toml` (`[agent.completions]`) and resumable Claude sessions (`claude --resume <Tab>`). Commands are highlighted green/red by whether they exist in that terminal's session. `TELAR_DEBUG_COMPLETE=1` prints per-provider timings to stderr.
 
 Double-click a terminal or workspace name to rename it.
 
@@ -54,11 +73,12 @@ Telar overrides Ghostty's background with pure black (`#000000`) and uses native
 - **Agent detection:** foreground PTY process (`tcgetpgrp`) plus `crates/agents/src/agents.toml`. Add or override agents in `~/.config/telar/agents.toml`.
 - **Agent state:** hooks (`telar-hook`) are the source of truth. Screen heuristics are used without hooks. Install hooks from the sidebar footer; installation asks for confirmation and saves a `.telar-backup`.
 - **Ports:** listening TCP ports are discovered in each terminal's process tree. A terminal serving a port moves to the “Ports” section.
-- **Data:** `~/Library/Application Support/Telar/` contains `telar.db` and `telar.sock`. Override with `TELAR_DATA_DIR` for testing.
+- **Shell integration:** zsh, bash and fish (your login shell or Ghostty's `command`) load a small prompt hook so completions follow each terminal's real cwd, PATH, aliases and exit status. Your startup files still run unchanged. The hook writes `sessions/<id>.state` with variable names only, never values. Turn it off with “Disable shell integration” in the command palette.
+- **Data:** `~/Library/Application Support/Telar/` contains `telar.db` (including command history), `telar.sock`, `shell/` (integration scripts), `sessions/` and `cache/` (Carapace). Override with `TELAR_DATA_DIR` for testing.
 
 ## Crates
 
-`app` (UI) · `config` (Ghostty appearance) · `term` (PTY + rendering) · `sys` (processes/ports) · `agents` · `hooks` (including `telar-hook`) · `workspace` (SQLite + Git)
+`app` (UI) · `complete` (completion engine) · `config` (Ghostty appearance) · `term` (PTY + rendering + shell integration) · `sys` (processes/ports) · `agents` · `hooks` (including `telar-hook`) · `workspace` (SQLite + Git + history)
 
 ## Branding
 
