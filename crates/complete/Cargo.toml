@@ -1,0 +1,21 @@
+[package]
+name = "telarterm-complete"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shell-aware command completion engine for Telar (no UI)."
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+telarterm-sys = { path = "../sys" }
+nucleo-matcher = "0.3"
+tree-sitter = "0.25"
+tree-sitter-bash = "0.25"
+ignore = "0.4"
+which = "8"
+shell-words = "1"
+
+[dev-dependencies]
+tempfile = "3"

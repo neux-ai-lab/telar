@@ -2,6 +2,84 @@
 //! Every status comes from live terminal/process/hook state, never demo content.
 
 use super::*;
+use telarterm_complete::runtimes::{Runtime, RuntimeBadge};
+use telarterm_workspace::Worktree;
+
+fn context_badge(icon_path: &'static str, label: String, foreground: u32, bg: Hsla) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .gap(px(5.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .bg(bg)
+        .text_color(c(foreground))
+        .child(icon(icon_path, 12., c(foreground)))
+        .child(div().min_w_0().truncate().child(label))
+}
+
+fn runtime_label(badge: &RuntimeBadge) -> String {
+    badge.version.as_ref().map_or_else(
+        || badge.runtime.label().to_owned(),
+        |v| format!("{} {v}", badge.runtime.label()),
+    )
+}
+
+struct RuntimeTooltip(Vec<String>);
+
+impl gpui::Render for RuntimeTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(9.))
+            .py(px(6.))
+            .rounded(px(6.))
+            .bg(c(ui::POPOVER))
+            .text_color(c(ui::TEXT))
+            .text_size(px(11.))
+            .children(self.0.iter().cloned())
+    }
+}
+
+fn runtime_context(badges: &[RuntimeBadge]) -> Div {
+    const VISIBLE: usize = 2;
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .max_w(gpui::relative(0.5))
+        .gap(px(5.))
+        .h_full()
+        .children(badges.iter().take(VISIBLE).map(|badge| {
+            let color = match badge.runtime {
+                Runtime::Rust => ui::ORANGE,
+                Runtime::Node => ui::GREEN,
+                Runtime::Python => ui::PURPLE,
+                Runtime::Go => ui::BLUE,
+            };
+            context_badge(
+                icons::TERMINAL,
+                runtime_label(badge),
+                color,
+                c(color).opacity(0.09),
+            )
+            .h_full()
+        }))
+        .when(badges.len() > VISIBLE, |d| {
+            let hidden: Vec<_> = badges[VISIBLE..].iter().map(runtime_label).collect();
+            d.child(
+                div()
+                    .id("extra-runtimes")
+                    .flex_shrink_0()
+                    .text_color(c(ui::MUTED))
+                    .child(format!("+{}", hidden.len()))
+                    .tooltip(move |_, cx| cx.new(|_| RuntimeTooltip(hidden.clone())).into()),
+            )
+        })
+}
 
 impl Telar {
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -63,16 +141,20 @@ impl Telar {
 
     /// Current cwd / containing worktree from the background Git cache (no render-time I/O).
     pub(super) fn terminal_context(&self, id: i64) -> (String, Option<String>) {
-        let Some(entry) = self.terms.get(&id) else {
-            return (String::new(), None);
-        };
+        self.terminal_location(id)
+            .map(|(cwd, tree)| (cwd, tree.map(Worktree::label)))
+            .unwrap_or_default()
+    }
+
+    fn terminal_location(&self, id: i64) -> Option<(String, Option<&Worktree>)> {
+        let entry = self.terms.get(&id)?;
         let home = dirs::home_dir().unwrap_or_default();
         let cwd = entry
             .cwd
             .strip_prefix(&home)
             .map(|p| format!("~/{}", p.display()))
             .unwrap_or_else(|_| entry.cwd.display().to_string());
-        let branch = self
+        let worktree = self
             .repo_of
             .get(&entry.cwd)
             .and_then(|r| r.as_ref())
@@ -82,9 +164,8 @@ impl Telar {
                     .iter()
                     .filter(|w| entry.cwd.starts_with(&w.path))
                     .max_by_key(|w| w.path.as_os_str().len())
-            })
-            .map(|w| w.label());
-        (cwd, branch)
+            });
+        Some((cwd, worktree))
     }
 
     pub(super) fn toggle_workspace_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -164,6 +245,7 @@ impl Telar {
             .items_center()
             .gap(px(12.))
             .pr(px(14.))
+            .bg(c(ui::GLASS).opacity(0.92))
             .border_b_1()
             .border_color(ui::divider())
             // Native macOS traffic lights sit here; the tab-mode toggle starts at 84px (72 + gap).
@@ -269,70 +351,154 @@ impl Telar {
     pub(super) fn render_composer(
         &self,
         ws: &WorkspaceState,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        use crate::app::completion::ComposerMode;
+        const CONTEXT_LINE: f32 = 22.;
+        const ROW_GAP: f32 = 5.;
         let id = ws.active_terminal();
-        let context = id.map(|id| self.terminal_context(id));
-        let chip = |text: String, bg: Hsla, fg: u32| {
-            div()
-                .px_2()
-                .py(px(2.))
-                .rounded(px(6.))
-                .bg(bg)
-                .text_color(c(fg))
-                .max_w(px(420.))
-                .truncate()
-                .child(text)
+        let context = id.and_then(|id| self.terminal_location(id));
+        let runtimes = id.map_or(&[][..], |id| self.runtime_badges(id));
+        let context_height = if context.is_some() {
+            px(CONTEXT_LINE + ROW_GAP)
+        } else {
+            px(0.)
         };
+        let menu = self.render_completion_menu(window, context_height, cx);
+        let ai = self.completion.mode == ComposerMode::Ai;
+        let focused = self.command_input.read(cx).is_focused(window);
+        let focus_color = c(if ai { ui::PURPLE } else { ui::BLUE });
+
         div()
             .flex_shrink_0()
             .px(px(14.))
-            .pt(px(10.))
-            .pb(px(14.))
-            .border_t_1()
-            .border_color(ui::divider())
-            .when_some(context, |d, (cwd, branch)| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .mb_2()
-                        .font_family(theme::mono())
-                        .text_size(px(11.))
-                        .child(chip(cwd, c(ui::BLUE).opacity(0.14), ui::BLUE))
-                        .when_some(branch, |d, branch| {
-                            d.child(chip(format!("⎇ {branch}"), theme::glass(0.06), ui::TEXT2))
-                        }),
-                )
-            })
+            .pt(px(8.))
+            .pb(px(12.))
             .child(
                 div()
                     .id("composer")
+                    // Completion keys run before the text input's own handlers.
+                    .capture_key_down(cx.listener(|this, ev, window, cx| {
+                        if this.composer_key(ev, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px_3()
-                    .py(px(10.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme::glass(0.12))
-                    .bg(c(0).opacity(0.22))
+                    .flex_col()
+                    .gap(px(ROW_GAP))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_b_1()
+                    .border_color(if focused {
+                        focus_color.opacity(0.40)
+                    } else {
+                        theme::glass(0.07)
+                    })
+                    .bg(theme::glass(0.03))
+                    .when_some(context, |d, (cwd, worktree)| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(px(CONTEXT_LINE))
+                                .min_w_0()
+                                .gap(px(6.))
+                                .font_family(theme::mono())
+                                .text_size(px(12.))
+                                .line_height(px(CONTEXT_LINE))
+                                .child(
+                                    context_badge(
+                                        icons::FOLDER,
+                                        cwd,
+                                        ui::BLUE,
+                                        c(ui::BLUE).opacity(0.12),
+                                    )
+                                    .h_full(),
+                                )
+                                .when_some(worktree, |d, worktree| {
+                                    d.child(
+                                        context_badge(
+                                            icons::GIT_BRANCH,
+                                            worktree.label(),
+                                            ui::TEXT2,
+                                            c(ui::PURPLE).opacity(0.10),
+                                        )
+                                        .h_full()
+                                        .max_w(gpui::relative(0.45)),
+                                    )
+                                    .when(
+                                        !worktree.is_main,
+                                        |d| {
+                                            d.child(
+                                                context_badge(
+                                                    icons::GIT_FORK,
+                                                    "Worktree".into(),
+                                                    ui::MUTED,
+                                                    theme::glass(0.05),
+                                                )
+                                                .h_full()
+                                                .flex_shrink_0()
+                                                .text_size(px(11.)),
+                                            )
+                                        },
+                                    )
+                                })
+                                .when(!runtimes.is_empty(), |d| d.child(runtime_context(runtimes))),
+                        )
+                    })
                     .when(id.is_some(), |d| {
                         d.child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.))
                                 .font_family(theme::mono())
                                 .text_size(px(13.))
-                                .child(self.command_input.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(11.))
-                                .text_color(c(ui::MUTED))
-                                .child("↵ send to terminal"),
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(c(if ai { ui::PURPLE } else { ui::GREEN }))
+                                        .child(if ai { "✦" } else { "❯" }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .relative()
+                                        .child(self.command_input.clone())
+                                        .children(menu),
+                                )
+                                .child(
+                                    div()
+                                        .debug_selector(|| "composer-mode-toggle".into())
+                                        .id("composer-mode-toggle")
+                                        .size(px(26.))
+                                        .flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(5.))
+                                        .cursor_pointer()
+                                        .text_color(c(if ai { ui::PURPLE } else { ui::MUTED }))
+                                        .when(ai, |d| d.bg(c(ui::PURPLE).opacity(0.12)))
+                                        .hover(|d| {
+                                            d.bg(theme::glass(0.08)).text_color(c(ui::PURPLE))
+                                        })
+                                        .child("✦")
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_composer_mode(cx);
+                                                window.focus(&gpui::Focusable::focus_handle(
+                                                    &this.command_input,
+                                                    cx,
+                                                ));
+                                            }),
+                                        ),
+                                ),
                         )
                     })
                     .when(id.is_none(), |d| {
@@ -351,6 +517,9 @@ impl Telar {
         let agents = ws.map(|ws| self.ws_agents(ws).len()).unwrap_or(0);
         let ports = ws.map(|ws| self.ws_ports(ws).0.len()).unwrap_or(0);
         let branch = id.and_then(|id| self.terminal_context(id).1);
+        let raw = id
+            .and_then(|id| self.terms.get(&id))
+            .is_some_and(|e| e.raw_input && !e.interactive);
         let grid = id
             .and_then(|id| self.terms.get(&id))
             .map(|e| e.view.read(cx).backend.size());
@@ -384,6 +553,13 @@ impl Telar {
                         .max_w(px(210.))
                         .truncate()
                         .child(format!("⎇ {branch}")),
+                )
+            })
+            .when(raw, |d| {
+                d.child(
+                    div()
+                        .text_color(c(ui::ORANGE))
+                        .child("raw shell input · ⌘⇧I"),
                 )
             })
             .child(

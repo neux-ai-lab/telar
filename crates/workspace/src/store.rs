@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Clone, Debug, PartialEq)]
 /// A named group of terminals. Not tied to a directory: each terminal has its own cwd.
@@ -36,13 +36,32 @@ pub struct Store {
 }
 
 pub fn default_db_path() -> PathBuf {
+    default_data_dir().join("telar.db")
+}
+
+/// `$TELAR_DATA_DIR`, else the platform data dir's `Telar` folder.
+pub fn default_data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("TELAR_DATA_DIR") {
-        return PathBuf::from(d).join("telar.db");
+        return PathBuf::from(d);
     }
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Telar")
-        .join("telar.db")
+}
+
+/// Most history rows kept on disk; older rows are pruned on insert.
+pub const HISTORY_LIMIT: i64 = 50_000;
+const PROJECT_REFERENCE_LIMIT: i64 = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRecord {
+    pub id: i64,
+    pub command: String,
+    pub cwd: Option<PathBuf>,
+    pub terminal_id: Option<i64>,
+    pub exit: Option<i32>,
+    /// Unix seconds.
+    pub ts: i64,
 }
 
 fn path_value(path: &Path) -> rusqlite::types::Value {
@@ -94,7 +113,11 @@ impl Store {
                 id INTEGER PRIMARY KEY,
                 workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
                 home TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT, sort INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS command_history(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, command TEXT NOT NULL, cwd TEXT,
+                terminal_id INTEGER, exit INTEGER, ts INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS command_history_ts ON command_history(ts);",
         )?;
         for (col, def) in [
             ("closed", "INTEGER NOT NULL DEFAULT 0"),
@@ -112,10 +135,16 @@ impl Store {
         }
         Self::migrate_stable_ids(&mut conn)?;
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS worktree_order(
+            "CREATE TABLE IF NOT EXISTS project_runtime_references(
+                workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                cwd TEXT NOT NULL,
+                runtimes TEXT NOT NULL,
+                recency INTEGER NOT NULL,
+                PRIMARY KEY(workspace_id, cwd));
+             CREATE TABLE IF NOT EXISTS worktree_order(
                 workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
                 repo BLOB NOT NULL, path BLOB NOT NULL, position INTEGER NOT NULL,
-                PRIMARY KEY(workspace_id, repo, path));",
+                 PRIMARY KEY(workspace_id, repo, path));",
         )?;
         Ok(Self { conn })
     }
@@ -333,6 +362,43 @@ impl Store {
         Ok(())
     }
 
+    /// Saved runtime identifiers only. Versions and shell environment stay session-local.
+    pub fn project_runtime_reference(&self, workspace: i64, cwd: &Path) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT runtimes FROM project_runtime_references WHERE workspace_id=?1 AND cwd=?2",
+                params![workspace, path_value(cwd)],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn save_project_runtime_reference(
+        &self,
+        workspace: i64,
+        cwd: &Path,
+        runtimes: &str,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO project_runtime_references(workspace_id, cwd, runtimes, recency)
+             VALUES (?1, ?2, ?3, (SELECT coalesce(max(recency), 0) + 1
+                FROM project_runtime_references WHERE workspace_id=?1))
+             ON CONFLICT(workspace_id, cwd) DO UPDATE SET
+                 runtimes=excluded.runtimes, recency=excluded.recency",
+            params![workspace, path_value(cwd), runtimes],
+        )?;
+        tx.execute(
+            "DELETE FROM project_runtime_references WHERE workspace_id=?1 AND cwd IN (
+                SELECT cwd FROM project_runtime_references WHERE workspace_id=?1
+                ORDER BY recency DESC LIMIT -1 OFFSET ?2)",
+            params![workspace, PROJECT_REFERENCE_LIMIT],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn terminals(&self, workspace_id: i64) -> Result<Vec<TerminalRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id,workspace_id,home,cwd,name,sort FROM terminals WHERE workspace_id=?1 ORDER BY sort,id",
@@ -411,11 +477,148 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Records a submitted command; returns its row id. Prunes beyond `HISTORY_LIMIT`.
+    pub fn add_history(
+        &self,
+        command: &str,
+        cwd: Option<&Path>,
+        terminal_id: Option<i64>,
+        ts: i64,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO command_history(command, cwd, terminal_id, ts) VALUES(?1,?2,?3,?4)",
+            params![command, cwd.map(path_value), terminal_id, ts],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        if id % 256 == 0 {
+            self.conn.execute(
+                "DELETE FROM command_history WHERE id <= ?1",
+                params![id - HISTORY_LIMIT],
+            )?;
+        }
+        Ok(id)
+    }
+
+    pub fn set_history_exit(&self, id: i64, exit: i32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE command_history SET exit=?1 WHERE id=?2",
+            params![exit, id],
+        )?;
+        Ok(())
+    }
+
+    /// The newest `limit` rows, oldest first.
+    pub fn recent_history(&self, limit: usize) -> Result<Vec<HistoryRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, command, cwd, terminal_id, exit, ts FROM
+               (SELECT * FROM command_history ORDER BY id DESC LIMIT ?1)
+             ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let cwd = match r.get_ref(2)? {
+                rusqlite::types::ValueRef::Null => None,
+                _ => Some(read_path(r, 2)?),
+            };
+            Ok(HistoryRecord {
+                id: r.get(0)?,
+                command: r.get(1)?,
+                cwd,
+                terminal_id: r.get(3)?,
+                exit: r.get(4)?,
+                ts: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_references_survive_restart_and_workspace_close_but_not_delete() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("telar.db");
+        let cwd = temp.path().join("checkout");
+        let (workspace, other) = {
+            let store = Store::open(&db).unwrap();
+            let workspace = store.add_workspace("Project").unwrap().id;
+            let other = store.add_workspace("Other workspace").unwrap().id;
+            store
+                .save_project_runtime_reference(workspace, &cwd, "rust,node")
+                .unwrap();
+            store
+                .save_project_runtime_reference(other, &cwd, "python")
+                .unwrap();
+            store.set_workspace_closed(workspace, true).unwrap();
+            (workspace, other)
+        };
+        let store = Store::open(&db).unwrap();
+        assert_eq!(
+            store
+                .project_runtime_reference(workspace, &cwd)
+                .unwrap()
+                .as_deref(),
+            Some("rust,node"),
+        );
+        store.set_workspace_closed(workspace, false).unwrap();
+        store
+            .save_project_runtime_reference(workspace, &cwd, "go")
+            .unwrap();
+        assert_eq!(
+            store
+                .project_runtime_reference(workspace, &cwd)
+                .unwrap()
+                .as_deref(),
+            Some("go"),
+        );
+        store.remove_workspace(workspace).unwrap();
+        assert_eq!(
+            store.project_runtime_reference(workspace, &cwd).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .project_runtime_reference(other, &cwd)
+                .unwrap()
+                .as_deref(),
+            Some("python"),
+        );
+    }
+
+    #[test]
+    fn project_reference_pruning_retains_recently_refreshed_directory() {
+        let store = Store::in_memory().unwrap();
+        let id = store.add_workspace("Project").unwrap().id;
+        for i in 0..PROJECT_REFERENCE_LIMIT {
+            let path = PathBuf::from(format!("/fixtures/{i}"));
+            store
+                .save_project_runtime_reference(id, &path, "rust")
+                .unwrap();
+        }
+        let first = Path::new("/fixtures/0");
+        store
+            .save_project_runtime_reference(id, first, "go")
+            .unwrap();
+        store
+            .save_project_runtime_reference(id, Path::new("/new"), "")
+            .unwrap();
+        assert_eq!(
+            store
+                .project_runtime_reference(id, first)
+                .unwrap()
+                .as_deref(),
+            Some("go")
+        );
+        assert_eq!(
+            store
+                .project_runtime_reference(id, Path::new("/fixtures/1"))
+                .unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn terminal_paths_roundtrip_as_os_bytes_and_accept_legacy_text() {
@@ -528,6 +731,23 @@ mod tests {
         assert_eq!(terminal.name.as_deref(), Some("shell"));
         store.remove_workspace(7).unwrap();
         assert!(store.terminals(7).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_roundtrip_order_and_exit() {
+        let store = Store::in_memory().unwrap();
+        let a = store
+            .add_history("ls", Some(Path::new("/tmp")), Some(1), 10)
+            .unwrap();
+        store.add_history("git status", None, None, 20).unwrap();
+        store.set_history_exit(a, 2).unwrap();
+        let rows = store.recent_history(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].command, "ls");
+        assert_eq!(rows[0].cwd.as_deref(), Some(Path::new("/tmp")));
+        assert_eq!(rows[0].exit, Some(2));
+        assert_eq!(rows[1].cwd, None);
+        assert_eq!(store.recent_history(1).unwrap()[0].command, "git status");
     }
 
     #[test]

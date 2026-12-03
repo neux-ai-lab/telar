@@ -1,0 +1,7 @@
+# Pinned Carapace sidecar (https://github.com/carapace-sh/carapace-bin, MIT).
+# Update: bump version, then copy SHA-256 values from the release's checksums.txt.
+version=1.8.5
+darwin_arm64=570917704105be2a2bb0f3d436bf13f772a151ddeb6d644767caba932598a28f
+darwin_amd64=0c31620c56d1814e4a433a8403e3ff0e12f9c09ef6fbe3a937aca9e2ada973e7
+linux_amd64=e0543a02199ecec90fc4f0dc2c5bd52bdc995b72a9f3c4788f82b13d62669436
+linux_arm64=20e535215f9eeeb8257b3a2d5e9be909e676ca8bdb54cf2b26c03542337fe3c2

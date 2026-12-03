@@ -1,6 +1,8 @@
 //! Root state: workspaces, terminals, agent trackers, ports.
 mod background;
+pub mod completion;
 mod operations;
+mod project_runtimes;
 mod repositories;
 mod terminals;
 mod workspaces;
@@ -17,6 +19,7 @@ use gpui::{
 use telarterm_agents::{AgentState, AgentTracker, Registry};
 use telarterm_hooks::{self as hooks, HookMessage, install};
 use telarterm_sys::ProcInfo;
+use telarterm_term::shell_integration::Integration;
 use telarterm_term::{Backend, SpawnOptions, TermStyle, TerminalEvent, TerminalView};
 use telarterm_workspace::{Store, TerminalRecord, WorkspaceRecord, Worktree, git};
 
@@ -40,6 +43,7 @@ actions!(
         ToggleSidebar,
         ToggleInspector,
         OpenInZed,
+        ToggleRawInput,
         Quit,
     ]
 );
@@ -59,6 +63,12 @@ pub struct TermEntry {
     /// A program (TUI, agent, server…) owns the terminal: it gets the keyboard and the
     /// composer hides. Otherwise the shell is idle and only the composer takes typing.
     pub interactive: bool,
+    /// User chose raw PTY input at the shell prompt (native completion, vi-mode…).
+    pub raw_input: bool,
+    /// Latest shell context for completions (integration state or fallback).
+    pub shell: Option<std::sync::Arc<telarterm_complete::ShellContext>>,
+    state_mtime: Option<std::time::SystemTime>,
+    project_runtimes: project_runtimes::ProjectRuntimes,
     _sub: Subscription,
     hook_token: String,
 }
@@ -125,6 +135,9 @@ pub struct Telar {
     pub ws_colors: HashMap<i64, u32>,
     /// Filter field of the command palette.
     pub palette_input: Entity<TextInput>,
+    /// Highlighted palette row (↑/↓; Enter runs it).
+    pub palette_selected: usize,
+    pub palette_scroll: gpui::ScrollHandle,
     _palette_subs: Vec<Subscription>,
     pub command_input: Entity<TextInput>,
     command_target: Option<i64>,
@@ -142,6 +155,9 @@ pub struct Telar {
     hook_bin: PathBuf,
     _tasks: Vec<Task<()>>,
     _hook_server: Option<hooks::HookServer>,
+    pub completion: completion::Completion,
+    /// Shell integration scripts and per-session state files (None = disabled/failed).
+    integration: Option<Integration>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -236,6 +252,7 @@ impl Telar {
                 |this, _, ev: &InputEvent, window, cx| match ev {
                     InputEvent::Submit(_) => this.run_first_command(window, cx),
                     InputEvent::Cancel => this.close_commands(window, cx),
+                    InputEvent::Changed => this.palette_selected = 0,
                 },
             ),
         ];
@@ -252,8 +269,26 @@ impl Telar {
                         this.command_target = target;
                         return;
                     }
-                    if let Some(e) = target.and_then(|id| this.terms.get(&id)) {
+                    let mut text = text.clone();
+                    if this.completion.mode == completion::ComposerMode::Ai
+                        && let Some(id) = target
+                    {
+                        match this.ai_command(id, &text) {
+                            Some(command) => text = command,
+                            None => {
+                                this.banner = Some((
+                                    true,
+                                    "No AI agent found on PATH (claude, codex, opencode…)".into(),
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        this.set_composer_mode(completion::ComposerMode::Command, cx);
+                    }
+                    if let Some((id, e)) = target.and_then(|id| Some((id, this.terms.get(&id)?))) {
                         if e.view.read(cx).write_str(&format!("{text}\r")) {
+                            this.record_submitted(id, &text);
                             input.update(cx, |input, cx| input.clear(cx));
                         } else {
                             this.banner = Some((
@@ -266,6 +301,7 @@ impl Telar {
                     this.focus_active_pane(window, cx);
                 }
                 InputEvent::Cancel => this.focus_active_pane(window, cx),
+                InputEvent::Changed => this.composer_changed(cx),
                 _ => {}
             },
         );
@@ -275,11 +311,24 @@ impl Telar {
         let notifications = notify::Service::new()
             .map_err(|err| eprintln!("telar: notifications unavailable: {err}"))
             .ok();
+        let registry = Registry::load();
+        let completion = completion::Completion::new(&store, &registry);
+        let integration = (store.get("shell_integration").as_deref() != Some("false"))
+            .then(|| {
+                Integration::install(&telarterm_workspace::default_data_dir())
+                    .map_err(|err| eprintln!("telar: shell integration unavailable: {err}"))
+                    .ok()
+            })
+            .flatten();
+        // Single instance and no shells yet: every state file is a leftover.
+        if let Some(integration) = &integration {
+            integration.prune(&[]);
+        }
         let mut this = Self {
             store,
             git: git::Client::default(),
             notifications,
-            registry: Registry::load(),
+            registry,
             workspaces,
             active,
             terms: HashMap::new(),
@@ -325,10 +374,17 @@ impl Telar {
             hook_bin,
             _tasks: vec![],
             _hook_server: None,
+            completion,
+            integration,
+            palette_selected: 0,
+            palette_scroll: gpui::ScrollHandle::new(),
         };
         this._quit = Some(cx.on_app_quit(|this, _cx| {
             this.quitting = true;
             this.git.cancel();
+            for term in this.terms.values_mut() {
+                term.project_runtimes.cancel();
+            }
             this.notifications.take();
             this.save_layouts();
             this._hook_server.take();

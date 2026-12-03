@@ -23,6 +23,7 @@ impl Telar {
             |this, _input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Submit(text) => this.submit_modal(text.clone(), window, cx),
                 InputEvent::Cancel => this.dismiss_modal(window, cx),
+                InputEvent::Changed => {}
             },
         );
         window.focus(&input.focus_handle(cx));
@@ -33,6 +34,46 @@ impl Telar {
             _sub: sub,
         });
         cx.notify();
+    }
+
+    /// `git worktree add` for `branch` (created if missing), then a terminal in it.
+    pub(crate) fn create_worktree(
+        &mut self,
+        repo: PathBuf,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace_id = self.active_ws().map(|ws| ws.rec.id);
+        let git = self.git.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { git.add_worktree(&repo, &text) })
+                .await;
+            let _ = this.update_in(cx, |t, window, cx| {
+                match result {
+                    Ok(path) => {
+                        t.refresh_repos(true, cx);
+                        t.banner = Some((false, format!("Worktree created at {}", path.display())));
+                        // Completion belongs to the originating workspace,
+                        // never to one selected while Git was running.
+                        if let Some(idx) = t
+                            .workspaces
+                            .iter()
+                            .position(|w| Some(w.rec.id) == workspace_id)
+                            && let Some(id) = t.spawn_terminal(idx, path, None, window, cx)
+                            && t.active == idx
+                        {
+                            t.show_terminal(id, window, cx);
+                        }
+                    }
+                    Err(e) => t.banner = Some((true, format!("git worktree add failed: {e}"))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -67,41 +108,7 @@ impl Telar {
                     return;
                 }
                 let repo = repo.clone();
-                let workspace_id = self.active_ws().map(|ws| ws.rec.id);
-                let git = self.git.clone();
-                cx.spawn_in(window, async move |this, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { git.add_worktree(&repo, &text) })
-                        .await;
-                    let _ = this.update_in(cx, |t, window, cx| {
-                        match result {
-                            Ok(path) => {
-                                t.refresh_repos(true, cx);
-                                t.banner = Some((
-                                    false,
-                                    format!("Worktree created at {}", path.display()),
-                                ));
-                                // Completion belongs to the originating workspace,
-                                // never to one selected while Git was running.
-                                if let Some(idx) = t
-                                    .workspaces
-                                    .iter()
-                                    .position(|w| Some(w.rec.id) == workspace_id)
-                                    && let Some(id) = t.spawn_terminal(idx, path, None, window, cx)
-                                    && t.active == idx
-                                {
-                                    t.show_terminal(id, window, cx);
-                                }
-                            }
-                            Err(e) => {
-                                t.banner = Some((true, format!("git worktree add failed: {e}")))
-                            }
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
+                self.create_worktree(repo, text, window, cx);
             }
             ModalKind::RenameTerminal(id) => {
                 let name = (!text.is_empty()).then_some(text);

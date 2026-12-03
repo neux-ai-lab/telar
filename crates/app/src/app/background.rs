@@ -115,13 +115,17 @@ impl Telar {
                 }
             }
         }
+        self.publish_processes(cx);
         self.reorder.keep_live_ports(&result.ports);
         self.ports = result.ports;
         // Fallback for programs that start or stop without producing output.
         let ids: Vec<i64> = self.terms.keys().copied().collect();
         for id in ids {
             self.refresh_interactive(id, window, cx);
+            // Picks up shell-integration state (cwd, exit status) between keystrokes.
+            self.shell_context(id);
         }
+        self.refresh_project_runtimes(cx);
         self.refresh_repos(false, cx);
         self.save_layouts();
         for (id, _, to) in transitions {

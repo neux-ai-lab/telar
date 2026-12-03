@@ -90,6 +90,10 @@ pub mod ui {
     pub const ORANGE: u32 = 0xf9b27a;
     pub const PURPLE: u32 = 0xd9c2ff;
     pub const RED: u32 = 0xf38ba8;
+    /// Branch glyphs in menus.
+    pub const VIOLET: u32 = 0xa78bfa;
+    /// Completion menu surface: rgba(34,36,48,0.9) in the design.
+    pub const MENU: u32 = 0x222430;
 
     /// Workspace colors offered by the color picker.
     pub const WS_COLORS: [(u32, &str); 8] = [
@@ -130,6 +134,7 @@ pub mod svg {
     pub const SEARCH: &str = "icons/search.svg";
     pub const PALETTE: &str = "icons/palette.svg";
     pub const TERMINAL: &str = "icons/terminal.svg";
+    pub const FOLDER: &str = "icons/folder.svg";
     pub const X: &str = "icons/x.svg";
     pub const GIT_BRANCH: &str = "icons/git-branch.svg";
     pub const SQUARE_TERMINAL: &str = "icons/square-terminal.svg";

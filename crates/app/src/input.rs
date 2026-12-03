@@ -4,9 +4,9 @@ mod model;
 use crate::theme::{self, c};
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point, ShapedLine, SharedString,
-    TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px,
-    size,
+    FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, Pixels, Point, ShapedLine,
+    SharedString, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point,
+    prelude::*, px, size,
 };
 use model::Editor;
 use std::ops::Range;
@@ -14,13 +14,26 @@ use std::ops::Range;
 pub enum InputEvent {
     Submit(String),
     Cancel,
+    /// Text or cursor changed (typing, IME, paste, programmatic edits).
+    Changed,
 }
+
+/// Optional presentation over the text: syntax colors and inline ghost text.
+#[derive(Clone, Default, PartialEq)]
+pub struct Decorations {
+    /// Non-overlapping byte ranges in ascending order.
+    pub highlights: Vec<(Range<usize>, Hsla)>,
+    /// Shown dimmed after the text while the cursor is at the end.
+    pub ghost: Option<SharedString>,
+}
+
 pub struct TextInput {
     focus: FocusHandle,
     model: Editor,
     placeholder: SharedString,
     layout: Option<(ShapedLine, Bounds<Pixels>, Pixels)>,
     selecting: bool,
+    decorations: Decorations,
 }
 impl EventEmitter<InputEvent> for TextInput {}
 impl Focusable for TextInput {
@@ -41,6 +54,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             layout: None,
             selecting: false,
+            decorations: Decorations::default(),
         }
     }
     pub fn text(&self) -> &str {
@@ -49,6 +63,52 @@ impl TextInput {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.model = Editor::new(text);
         self.layout = None;
+        self.changed(cx);
+    }
+    /// Cursor byte offset.
+    pub fn cursor(&self) -> usize {
+        self.model.cursor
+    }
+    /// Replaces a byte range and moves the cursor after the inserted text.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        self.model.replace_range(range, text);
+        self.changed(cx);
+    }
+    pub fn set_decorations(&mut self, decorations: Decorations, cx: &mut Context<Self>) {
+        if self.decorations != decorations {
+            self.decorations = decorations;
+            cx.notify();
+        }
+    }
+    /// An IME composition is in progress (keys belong to the input method).
+    pub fn is_composing(&self) -> bool {
+        self.model.marked.is_some()
+    }
+    pub fn has_ghost(&self) -> bool {
+        self.decorations.ghost.is_some() && self.model.cursor == self.model.text.len()
+    }
+    /// Horizontal offset of byte `offset` from the input's left edge in the last frame.
+    pub fn x_for(&self, offset: usize) -> Option<Pixels> {
+        let (line, _, scroll) = self.layout.as_ref()?;
+        Some((line.x_for_index(offset.min(self.model.text.len())) - *scroll).max(px(0.)))
+    }
+    /// Window-space bounds of the text area in the last frame.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.layout.as_ref().map(|(_, bounds, _)| *bounds)
+    }
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = placeholder.into();
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder;
+            cx.notify();
+        }
+    }
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(InputEvent::Changed);
         cx.notify();
     }
     pub fn is_focused(&self, window: &Window) -> bool {
@@ -57,7 +117,7 @@ impl TextInput {
     /// Inserts `text` at the cursor (replacing any selection).
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.model.replace(None, text, false, None);
-        cx.notify();
+        self.changed(cx);
     }
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.set_text("", cx);
@@ -68,7 +128,8 @@ impl TextInput {
             .map(|(line, bounds, scroll)| {
                 line.closest_index_for_x(position.x - bounds.left() + *scroll)
             })
-            .unwrap_or(0)
+            // Never place the cursor inside the ghost suffix.
+            .map_or(0, |i| i.min(self.model.text.len()))
     }
     fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
@@ -118,7 +179,7 @@ impl TextInput {
             _ => return,
         }
         cx.stop_propagation();
-        cx.notify();
+        self.changed(cx);
     }
 }
 
@@ -141,7 +202,7 @@ impl Render for TextInput {
                     }
                     this.selecting = true;
                     cx.stop_propagation();
-                    cx.notify();
+                    this.changed(cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
@@ -168,10 +229,20 @@ impl Render for TextInput {
                         let this = input.read(cx);
                         let style = window.text_style();
                         let empty = this.text().is_empty();
-                        let text = if empty {
-                            this.placeholder.clone()
+                        let ghost = this.decorations.ghost.as_ref().filter(|_| {
+                            this.has_ghost()
+                                && this.model.marked.is_none()
+                                && this.focus.is_focused(window)
+                        });
+                        let text: SharedString = match ghost {
+                            Some(ghost) => format!("{}{ghost}", this.text()).into(),
+                            None if empty => this.placeholder.clone(),
+                            None => this.text().to_string().into(),
+                        };
+                        let text_len = if empty && ghost.is_none() {
+                            0
                         } else {
-                            this.text().to_string().into()
+                            this.text().len()
                         };
                         let run = TextRun {
                             len: text.len(),
@@ -186,6 +257,12 @@ impl Render for TextInput {
                             strikethrough: None,
                         };
                         let runs = match &this.model.marked {
+                            None if !empty || ghost.is_some() => decorated_runs(
+                                &run,
+                                text_len,
+                                text.len(),
+                                &this.decorations.highlights,
+                            ),
                             Some(mark) => vec![
                                 TextRun {
                                     len: mark.start,
@@ -244,7 +321,7 @@ impl Render for TextInput {
                             window.paint_quad(fill(
                                 Bounds::new(
                                     point(origin.x + line.x_for_index(cursor), origin.y),
-                                    size(px(1.5), bounds.size.height),
+                                    size(px(2.), bounds.size.height),
                                 ),
                                 c(theme::p().blue),
                             ));
@@ -262,6 +339,49 @@ impl Render for TextInput {
                 .w_full(),
             )
     }
+}
+
+/// Default-colored runs with syntax colors over `0..text_len` and a dim ghost suffix.
+fn decorated_runs(
+    base: &TextRun,
+    text_len: usize,
+    total: usize,
+    highlights: &[(Range<usize>, Hsla)],
+) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for (range, color) in highlights {
+        let (start, end) = (range.start.max(at), range.end.min(text_len));
+        if start >= end {
+            continue;
+        }
+        if start > at {
+            runs.push(TextRun {
+                len: start - at,
+                ..base.clone()
+            });
+        }
+        runs.push(TextRun {
+            len: end - start,
+            color: *color,
+            ..base.clone()
+        });
+        at = end;
+    }
+    if text_len > at {
+        runs.push(TextRun {
+            len: text_len - at,
+            ..base.clone()
+        });
+    }
+    if total > text_len {
+        runs.push(TextRun {
+            len: total - text_len,
+            color: c(theme::ui::FAINT),
+            ..base.clone()
+        });
+    }
+    runs
 }
 
 impl EntityInputHandler for TextInput {
@@ -296,7 +416,7 @@ impl EntityInputHandler for TextInput {
     }
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.model.marked = None;
-        cx.notify();
+        self.changed(cx);
     }
     fn replace_text_in_range(
         &mut self,
@@ -306,7 +426,7 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         self.model.replace(range, text, false, None);
-        cx.notify();
+        self.changed(cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -317,7 +437,7 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         self.model.replace(range, text, true, selected);
-        cx.notify();
+        self.changed(cx);
     }
     fn bounds_for_range(
         &mut self,
@@ -386,5 +506,66 @@ mod tests {
         cx.simulate_input("hello");
         cx.simulate_keystrokes("left backspace");
         cx.update(|_, cx| assert_eq!(input.read(cx).text(), "helo"));
+    }
+
+    #[gpui::test]
+    fn completion_hooks_emit_changes_and_replace_tokens(cx: &mut TestAppContext) {
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let input = TextInput::new("Command", "", cx);
+            window.focus(&input.focus);
+            input
+        });
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        cx.update(|_, cx| {
+            let changes = changes.clone();
+            cx.subscribe(&input, move |_, ev: &InputEvent, _| {
+                if matches!(ev, InputEvent::Changed) {
+                    changes.set(changes.get() + 1);
+                }
+            })
+            .detach();
+        });
+        cx.simulate_input("git ch");
+        assert!(changes.get() >= 1, "typing emits Changed");
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                assert_eq!(input.cursor(), 6);
+                input.set_decorations(
+                    Decorations {
+                        highlights: vec![(0..3, c(theme::ui::GREEN))],
+                        ghost: Some("eckout".into()),
+                    },
+                    cx,
+                );
+                assert!(input.has_ghost());
+                input.replace_range(4..6, "checkout ", cx);
+                assert_eq!(input.text(), "git checkout ");
+                assert_eq!(input.cursor(), 13);
+                assert!(input.focus.is_focused(window));
+            })
+        });
+        // Paints without panicking with highlights and ghost runs.
+        cx.run_until_parked();
+    }
+
+    #[test]
+    fn decorated_runs_cover_text_and_ghost() {
+        let base = TextRun {
+            len: 0,
+            font: gpui::font("Menlo"),
+            color: c(theme::ui::TEXT),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = decorated_runs(
+            &base,
+            10,
+            14,
+            &[(0..3, c(theme::ui::GREEN)), (5..20, c(theme::ui::BLUE))],
+        );
+        assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), 14);
+        assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [3, 2, 5, 4]);
+        assert_eq!(runs[3].color, c(theme::ui::FAINT));
     }
 }

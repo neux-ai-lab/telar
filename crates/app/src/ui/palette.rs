@@ -20,6 +20,8 @@ enum Cmd {
     OpenInZed,
     GoToTerminal(i64),
     InstallHooks,
+    ToggleRawInput,
+    ToggleShellIntegration,
 }
 
 struct Entry {
@@ -27,13 +29,6 @@ struct Entry {
     group: &'static str,
     key: &'static str,
     cmd: Cmd,
-}
-
-fn matches(query: &str, label: &str, group: &str) -> bool {
-    let haystack = format!("{label} {group}").to_lowercase();
-    query
-        .split_whitespace()
-        .all(|word| haystack.contains(&word.to_lowercase()))
 }
 
 impl Telar {
@@ -45,6 +40,7 @@ impl Telar {
         self.show_workspace_menu = false;
         self.show_commands = true;
         self.palette_input.update(cx, |input, cx| input.clear(cx));
+        self.palette_selected = 0;
         let focus = gpui::Focusable::focus_handle(self.palette_input.read(cx), cx);
         window.focus(&focus);
         cx.notify();
@@ -122,8 +118,24 @@ impl Telar {
                     Cmd::OpenFolder,
                 ),
                 e(&format!("Open {name} in Zed"), "Zed", "⌘⇧E", Cmd::OpenInZed),
+                e(
+                    "Toggle raw shell input (native shell keys)",
+                    "Terminal",
+                    "⌘⇧I",
+                    Cmd::ToggleRawInput,
+                ),
             ]);
         }
+        all.push(e(
+            if self.store.get("shell_integration").as_deref() == Some("false") {
+                "Enable shell integration (new terminals)"
+            } else {
+                "Disable shell integration (new terminals)"
+            },
+            "Completions",
+            "",
+            Cmd::ToggleShellIntegration,
+        ));
         if let Some(ws) = ws {
             for repo in self.ws_repos(ws) {
                 let repo_name = repo
@@ -176,18 +188,52 @@ impl Telar {
         all
     }
 
+    /// Fuzzy-ranked entries (same matcher as composer completions); stable for ties.
     fn filtered(&self, cx: &Context<Self>) -> Vec<Entry> {
         let query = self.palette_input.read(cx).text().trim().to_string();
-        self.entries(cx)
+        let entries = self.entries(cx);
+        if query.is_empty() {
+            return entries;
+        }
+        let mut scored: Vec<(u32, Entry)> = entries
             .into_iter()
-            .filter(|e| matches(&query, &e.label, e.group))
-            .collect()
+            .filter_map(|e| {
+                let score = telarterm_complete::rank::query_score(
+                    &query,
+                    &format!("{} {}", e.label, e.group),
+                )?;
+                Some((score, e))
+            })
+            .collect();
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        scored.into_iter().map(|(_, e)| e).collect()
     }
 
+    /// Runs the highlighted entry (Enter).
     pub(crate) fn run_first_command(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(entry) = self.filtered(cx).into_iter().next() {
+        let selected = self.palette_selected;
+        if let Some(entry) = self.filtered(cx).into_iter().nth(selected) {
             self.run_command(entry.cmd, window, cx);
         }
+    }
+
+    fn palette_key(&mut self, ev: &gpui::KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let ks = &ev.keystroke;
+        let delta = match ks.key.as_str() {
+            "down" => 1,
+            "up" => -1,
+            "n" if ks.modifiers.control => 1,
+            "p" if ks.modifiers.control => -1,
+            _ => return false,
+        };
+        let len = self.filtered(cx).len();
+        if len > 0 {
+            self.palette_selected =
+                (self.palette_selected as isize + delta).rem_euclid(len as isize) as usize;
+            self.palette_scroll.scroll_to_item(self.palette_selected);
+            cx.notify();
+        }
+        true
     }
 
     fn run_command(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
@@ -234,6 +280,23 @@ impl Telar {
             Cmd::OpenInZed => self.open_active_in_zed(cx),
             Cmd::GoToTerminal(id) => self.show_terminal(id, window, cx),
             Cmd::InstallHooks => self.install_hooks(window, cx),
+            Cmd::ToggleRawInput => self.toggle_raw_input(window, cx),
+            Cmd::ToggleShellIntegration => {
+                let enable = self.store.get("shell_integration").as_deref() == Some("false");
+                let saved = self
+                    .store
+                    .set("shell_integration", if enable { "true" } else { "false" });
+                self.banner = Some(match saved {
+                    Ok(()) => (
+                        false,
+                        format!(
+                            "Shell integration {} for new terminals after restart",
+                            if enable { "enabled" } else { "disabled" }
+                        ),
+                    ),
+                    Err(err) => (true, format!("Could not save setting: {err}")),
+                });
+            }
         }
         cx.notify();
     }
@@ -256,8 +319,8 @@ impl Telar {
                 .px_3()
                 .rounded(px(8.))
                 .cursor_pointer()
-                // Enter runs the first match: show it as selected.
-                .when(i == 0, |d| d.bg(theme::glass(0.06)))
+                // Enter runs the highlighted match (↑/↓ move it).
+                .when(i == self.palette_selected, |d| d.bg(theme::glass(0.08)))
                 .hover(|s| s.bg(theme::glass(0.08)))
                 .child(div().flex_1().min_w_0().truncate().child(entry.label))
                 .child(
@@ -297,6 +360,11 @@ impl Telar {
                         .shadow_lg()
                         .overflow_hidden()
                         .on_click(|_, _, cx| cx.stop_propagation())
+                        .capture_key_down(cx.listener(|this, ev, _, cx| {
+                            if this.palette_key(ev, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
                         .child(
                             div()
                                 .flex()
@@ -336,6 +404,7 @@ impl Telar {
                                 .p(px(6.))
                                 .max_h(px(360.))
                                 .overflow_y_scroll()
+                                .track_scroll(&self.palette_scroll)
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
@@ -358,14 +427,19 @@ impl Telar {
 
 #[cfg(test)]
 mod tests {
-    use super::matches;
+    use telarterm_complete::rank::query_score;
+
+    /// The palette matches "<label> <group>": every word must fuzzy-match.
+    fn matches(query: &str, label: &str, group: &str) -> bool {
+        query_score(query, &format!("{label} {group}")).is_some()
+    }
 
     #[test]
     fn palette_matches_every_word_in_label_or_group() {
-        assert!(matches("", "Split pane", "Pane"));
         assert!(matches("split", "Split pane", "Pane"));
         assert!(matches("PANE split", "Split pane", "Pane"));
         assert!(matches("port", ":3000 api", "Port"));
+        assert!(matches("spl pn", "Split pane", "Pane"));
         assert!(!matches("zed split", "Split pane", "Pane"));
     }
 }

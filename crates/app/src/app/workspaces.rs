@@ -194,7 +194,7 @@ impl Telar {
         self.saved_layouts.remove(&ws.rec.id);
         // Drop the live terminals without deleting their saved records.
         for id in &ws.terminals {
-            self.terms.remove(id);
+            self.forget_terminal(*id);
         }
         if delete {
             self.reorder.forget_workspace(id);

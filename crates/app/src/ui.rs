@@ -10,6 +10,7 @@ pub(crate) mod workspace_menu;
 mod workspaces;
 
 mod chrome;
+mod completions;
 mod inspector;
 
 use gpui::{
@@ -202,8 +203,7 @@ impl Telar {
     /// A TUI/agent/server runs in the focused terminal: it takes the keyboard directly.
     fn program_owns_active(&self, ws: &WorkspaceState) -> bool {
         ws.active_terminal()
-            .and_then(|id| self.terms.get(&id))
-            .is_some_and(|e| e.interactive)
+            .is_some_and(|id| self.takes_raw_keys(id))
     }
 
     /// Agent terminals of a workspace, in tab order.
@@ -292,7 +292,7 @@ impl Render for Telar {
                 .children(self.render_banner(cx))
                 .child(self.render_panes(ws, cx))
                 .when(!self.program_owns_active(ws), |d| {
-                    d.child(self.render_composer(ws, cx))
+                    d.child(self.render_composer(ws, window, cx))
                 }),
             None => div()
                 .flex_1()
@@ -376,6 +376,11 @@ impl Render for Telar {
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
             .on_action(cx.listener(|this, _: &OpenInZed, _, cx| this.open_active_in_zed(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleRawInput, window, cx| {
+                    this.toggle_raw_input(window, cx)
+                }),
+            )
             .child(self.render_toolbar(cx))
             .child(
                 div()

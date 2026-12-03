@@ -67,6 +67,20 @@ def terminal_records(db):
         ).fetchall()
 
 
+def check_history_and_integration(db, data_dir):
+    with sqlite3.connect(db) as conn:
+        rows = conn.execute("SELECT command, exit FROM command_history").fetchall()
+    submitted = [r for r in rows if r[0].endswith("echo review-smoke-ok")]
+    assert submitted, f"Composer command missing from history: {rows}"
+    shell = Path(os.environ.get("SHELL", "")).name
+    states = sorted((data_dir / "sessions").glob("*.state"))
+    if shell in ("zsh", "bash"):
+        assert states, "Shell integration wrote no session state"
+        for state in states:
+            assert state.stat().st_mode & 0o777 == 0o600, f"{state} is not private"
+        assert submitted[0][1] == 0, f"Exit status not recorded from shell integration: {rows}"
+
+
 def main():
     # Keep Unix socket paths short even on macOS with a long default TMPDIR.
     with tempfile.TemporaryDirectory(prefix="telar-smoke-", dir="/tmp") as directory:
@@ -87,13 +101,14 @@ def main():
         first = run(env, check_singleton=True)
         assert "| review-smoke-ok" in first, "Composer command did not execute in PTY"
         db = Path(directory) / "telar.db"
+        check_history_and_integration(db, Path(directory))
         before = terminal_records(db)
         assert len(before) == 3, "Expected split terminals and reopened workspace terminal"
         env.pop("TELAR_DEBUG_OPS")
         env["TELAR_DUMP_AFTER"] = "2500"
         run(env)
         assert terminal_records(db) == before, "Terminal records changed after restart"
-    print("PASS: PTY flood/composer, split, close/reopen, restart, exclusive startup, stale recovery, socket cleanup and SQLite integrity")
+    print("PASS: PTY flood/composer, history + shell integration, split, close/reopen, restart, exclusive startup, stale recovery, socket cleanup and SQLite integrity")
 
 
 if __name__ == "__main__":

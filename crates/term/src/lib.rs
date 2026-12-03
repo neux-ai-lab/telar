@@ -2,6 +2,7 @@ pub mod backend;
 pub mod colors;
 mod events;
 pub mod keys;
+pub mod shell_integration;
 pub mod view;
 
 pub use backend::{Backend, GridSize, SpawnOptions};

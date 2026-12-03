@@ -46,10 +46,26 @@ impl Telar {
             }
         };
         env.insert(hooks::ENV_TOKEN.into(), hook_token.clone());
+        let mut program = self.config.command.clone();
+        let mut expect_integration = false;
+        // The login shell or a configured shell command (zsh/bash/fish) gets the hook;
+        // any other configured program runs untouched.
+        if let Some(integration) = &self.integration {
+            let shell = std::env::var("SHELL").unwrap_or_default();
+            match integration.launch(&shell, self.config.command.as_ref(), rec.id) {
+                Ok(Some(launch)) => {
+                    expect_integration = true;
+                    env.extend(launch.env);
+                    program = launch.program;
+                }
+                Ok(None) => {}
+                Err(err) => eprintln!("telar: shell integration skipped: {err}"),
+            }
+        }
         let opts = SpawnOptions {
             cwd: cwd.clone(),
             env,
-            program: self.config.command.clone(),
+            program,
             cursor: telarterm_term::cursor_style(&self.config),
         };
         let (backend, rx) = match Backend::spawn(opts) {
@@ -100,6 +116,12 @@ impl Telar {
                 }
             },
         );
+        let project_runtimes = project_runtimes::ProjectRuntimes::load(
+            &self.store,
+            rec.workspace_id,
+            &cwd,
+            expect_integration,
+        );
         self.terms.insert(
             id,
             TermEntry {
@@ -109,6 +131,10 @@ impl Telar {
                 fg: None,
                 cwd,
                 interactive: false,
+                raw_input: false,
+                shell: None,
+                state_mtime: None,
+                project_runtimes,
                 _sub: sub,
                 hook_token,
             },
@@ -213,7 +239,7 @@ impl Telar {
             cx.notify();
             return;
         }
-        self.terms.remove(&id);
+        self.forget_terminal(id);
         for ws in &mut self.workspaces {
             ws.remove_terminal(id);
         }
@@ -246,6 +272,40 @@ impl Telar {
         self.show_terminal(id, window, cx);
     }
 
+    /// Drops a terminal's runtime state, including its shell-integration state file.
+    pub(crate) fn forget_terminal(&mut self, id: i64) {
+        self.terms.remove(&id);
+        if let Some(integration) = &self.integration {
+            integration.remove(id);
+        }
+        self.completion.awaiting_exit_remove(id);
+    }
+
+    /// Whether terminal `id` takes keys directly (a program owns it, or raw input).
+    pub fn takes_raw_keys(&self, id: i64) -> bool {
+        self.terms
+            .get(&id)
+            .is_some_and(|e| e.interactive || e.raw_input)
+    }
+
+    /// Toggles raw PTY input for the active terminal while its shell is idle.
+    pub fn toggle_raw_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.active_ws().and_then(|ws| ws.active_terminal()) else {
+            return;
+        };
+        let Some(entry) = self.terms.get_mut(&id) else {
+            return;
+        };
+        entry.raw_input = !entry.raw_input;
+        let locked = !(entry.interactive || entry.raw_input);
+        entry
+            .view
+            .update(cx, |view, cx| view.set_input_locked(locked, cx));
+        self.completion.reset();
+        self.focus_active_pane(window, cx);
+        cx.notify();
+    }
+
     /// Keyboard goes to the running program, or to the composer while the shell is idle.
     pub fn focus_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_some()
@@ -260,7 +320,7 @@ impl Telar {
             return;
         };
         match self.terms.get(&id) {
-            Some(e) if e.interactive => window.focus(&e.view.focus_handle(cx)),
+            Some(e) if e.interactive || e.raw_input => window.focus(&e.view.focus_handle(cx)),
             Some(_) => {
                 let focus = gpui::Focusable::focus_handle(self.command_input.read(cx), cx);
                 window.focus(&focus);
@@ -280,9 +340,17 @@ impl Telar {
             return;
         }
         entry.interactive = running;
+        let locked = !(running || entry.raw_input);
         entry
             .view
-            .update(cx, |view, cx| view.set_input_locked(!running, cx));
+            .update(cx, |view, cx| view.set_input_locked(locked, cx));
+        if running {
+            // A program took over: no menu or ghost over a process that owns the keys.
+            self.completion.reset();
+            self.command_input.update(cx, |input, cx| {
+                input.set_decorations(Default::default(), cx)
+            });
+        }
         let composer_focused = self.command_input.read(cx).is_focused(window);
         let active = self.active_ws().and_then(|ws| ws.active_terminal()) == Some(id);
         let view_focused = self
@@ -319,6 +387,7 @@ impl Telar {
         let target = self.active_ws().and_then(|ws| ws.active_terminal());
         if self.command_target != target {
             self.command_target = target;
+            self.completion.reset();
             self.command_input.update(cx, |input, cx| {
                 input.clear(cx);
             });

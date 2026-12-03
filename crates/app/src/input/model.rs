@@ -109,6 +109,22 @@ impl Editor {
             self.anchor = self.cursor;
         }
     }
+    /// Replaces a byte range (clamped to char boundaries) and puts the cursor after it.
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) {
+        let start = self.boundary(range.start);
+        let end = self.boundary(range.end).max(start);
+        self.anchor = start;
+        self.cursor = end;
+        self.marked = None;
+        self.replace(None, text, false, None);
+    }
+    fn boundary(&self, offset: usize) -> usize {
+        let mut offset = offset.min(self.text.len());
+        while !self.text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        offset
+    }
     pub fn delete(&mut self, forward: bool) {
         if self.selection().is_empty() {
             self.horizontal(forward, true);
@@ -191,6 +207,20 @@ mod tests {
         editor.select_all();
         editor.replace(None, &"é".repeat(MAX_TEXT_BYTES), false, None);
         assert!(editor.text.len() <= MAX_TEXT_BYTES);
+    }
+    #[test]
+    fn replace_range_inserts_completions_safely() {
+        let mut editor = Editor::new("git ch rest");
+        editor.replace_range(4..6, "checkout ");
+        assert_eq!(editor.text, "git checkout  rest");
+        assert_eq!(editor.cursor, 13);
+        assert_eq!(editor.selection(), 13..13);
+        // Out-of-range and mid-character ranges are clamped, never panic.
+        let mut editor = Editor::new("cd é");
+        editor.replace_range(4..100, "x/");
+        assert_eq!(editor.text, "cd x/");
+        editor.replace_range(Range { start: 9, end: 2 }, "!");
+        assert_eq!(editor.text, "cd x/!");
     }
     #[test]
     fn insertion_cannot_inject_newlines_or_controls() {
