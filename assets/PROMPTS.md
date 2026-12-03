@@ -15,3 +15,10 @@ Final banner edit prompt: Replace only the status pill text with "IN DEVELOPMENT
 ## Pure-black banner revision
 
 Built-in image generation edit of `assets/banner.png`: change the background to solid `#000000`; remove charcoal/purple tint, noise, vignettes and gray gradient fills. Preserve wide 3:1 composition, woven-terminal logo, white “Telar” wordmark, exact English tagline “A terminal for your coding agents” and “IN DEVELOPMENT”. Use white tagline text, a subtle outlined glass status pill without opaque gray fill, and barely visible translucent glass thread curves on the right. No new text, colors or layout changes.
+
+
+## Official SVG logo revision
+
+The source of truth is now the user-supplied `logo.svg`, not the earlier AI-generated woven-chevron mark. Icon PNG/ICNS exports are rendered deterministically from the original vector paths using `scripts/generate-icon.sh`; the icon itself is not AI-generated.
+
+Banner edit used the built-in image tool with two references: the existing banner as edit target, and the official rendered icon as the authoritative identity reference. Prompt: Replace only the old chevron/woven-thread mark with the exact white two ascending S-joined ribbon shapes from the new reference, without its app tile. Preserve the wide 3:1 composition, pure `#000` background, white Telar wordmark, exact English tagline “A terminal for your coding agents”, exact “IN DEVELOPMENT” glass-outline pill, and faint right-side thread curves. No logo reinterpretation, chevron, neon, gray background or extra text.

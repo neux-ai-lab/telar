@@ -60,9 +60,9 @@ Telar overrides Ghostty's background with pure black (`#000000`) and uses native
 
 `app` (UI) · `config` (Ghostty appearance) · `term` (PTY + rendering) · `sys` (processes/ports) · `agents` · `hooks` (including `telar-hook`) · `workspace` (SQLite + Git)
 
-## Temporary branding
+## Branding
 
-`assets/banner.png` is the README banner. `assets/logo.png` is the temporary app logo, and `assets/Telar.icns` is its macOS icon export for future app bundling. Running the bare Cargo binary does not install a custom Dock icon. Generation prompts are in `assets/PROMPTS.md`.
+`assets/banner.png` is the README banner. `assets/logo.svg` is the official user-supplied vector logo, preserved without changing its geometry. `assets/app-icon.svg` places the white mark on a pure-black rounded tile; `assets/logo.png` and `assets/Telar.icns` are deterministic icon exports. Run `scripts/generate-icon.sh` on macOS to regenerate them. Telar embeds the ICNS and applies it through AppKit at startup, so the Dock icon also works with `cargo run`. Finder/application-bundle icon metadata is a separate packaging concern. The banner was edited with the built-in image generator using the rendered logo as its identity reference; prompts are in `assets/PROMPTS.md`.
 
 ## Validation and safety
 

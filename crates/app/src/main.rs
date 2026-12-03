@@ -1,4 +1,5 @@
 mod app;
+mod app_icon;
 mod assets;
 mod input;
 mod monitor;
@@ -31,6 +32,9 @@ fn main() -> anyhow::Result<()> {
     Application::new()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
+            if let Err(error) = app_icon::install() {
+                eprintln!("telar: {error:#}");
+            }
             cx.bind_keys([
                 KeyBinding::new("cmd-t", NewTerminal, None),
                 KeyBinding::new("cmd-w", CloseTerminal, None),
