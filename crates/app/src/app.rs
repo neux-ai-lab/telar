@@ -118,6 +118,10 @@ pub struct Telar {
     /// Sidebar row under the mouse, which shows its detail popover.
     pub hovered_row: Option<String>,
     /// Workspace id -> chosen color (absent = default from `WS_COLORS`).
+    pub(crate) workspace_menu: Option<crate::ui::workspace_menu::WorkspaceMenu>,
+    pub(crate) workspace_menu_focus: FocusHandle,
+    pub(crate) reorder: crate::ui::reorder::ReorderState,
+    pub(crate) ws_icons: HashMap<i64, String>,
     pub ws_colors: HashMap<i64, u32>,
     /// Filter field of the command palette.
     pub palette_input: Entity<TextInput>,
@@ -187,6 +191,19 @@ impl Telar {
                 ))
             })
             .collect();
+        let ws_icons = all
+            .iter()
+            .filter_map(|w| {
+                store
+                    .get(&format!("ws_icon:{}", w.id))
+                    .map(|icon| (w.id, icon))
+            })
+            .collect();
+        let mut reorder = crate::ui::reorder::ReorderState::default();
+        match store.worktree_order() {
+            Ok(rows) => reorder.restore_worktrees(rows),
+            Err(error) => eprintln!("telar: could not load worktree order: {error}"),
+        }
         let (closed, recs): (Vec<_>, Vec<_>) = all.into_iter().partition(|w| w.closed);
         let active_id: Option<i64> = store.get("active_workspace").and_then(|v| v.parse().ok());
         let workspaces: Vec<WorkspaceState> = recs
@@ -282,6 +299,10 @@ impl Telar {
             show_color_menu: false,
             hovered_row: None,
             ws_colors,
+            ws_icons,
+            reorder,
+            workspace_menu: None,
+            workspace_menu_focus: cx.focus_handle(),
             palette_input,
             _palette_subs: palette_subs,
             command_input,

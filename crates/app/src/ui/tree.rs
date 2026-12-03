@@ -1,6 +1,6 @@
 //! Terminals section: one row per terminal, its repo's worktrees nested below.
 //! No process or persistence I/O.
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{anchored, deferred, relative};
@@ -127,6 +127,12 @@ fn row_popover(
         .into_any_element()
 }
 
+pub(super) struct TerminalTree {
+    pub roots: Vec<i64>,
+    pub parents: HashMap<PathBuf, i64>,
+    listed: Vec<i64>,
+}
+
 impl Telar {
     fn set_hovered_row(&mut self, key: &str, hovered: bool, cx: &mut Context<Self>) {
         if hovered && self.hovered_row.as_deref() != Some(key) {
@@ -160,9 +166,9 @@ impl Telar {
             .is_none_or(|w| w.is_main)
     }
 
-    fn terminal_row(&self, id: i64, selected: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn terminal_row(&self, id: i64, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let Some(e) = self.terms.get(&id) else {
-            return div().into_any_element();
+            return div().id(("term-row", id as u64));
         };
         let (cwd, branch) = self.terminal_context(id);
         let place = self.locate(id);
@@ -305,12 +311,11 @@ impl Telar {
                     this.show_terminal(id, window, cx);
                 }
             }))
-            .into_any_element()
     }
 
     fn worktree_row(
         &self,
-        repo: &PathBuf,
+        scope: (i64, i64, &PathBuf),
         wi: usize,
         // (index among the siblings, sibling count): draws the tree lines.
         (k, n): (usize, usize),
@@ -318,6 +323,7 @@ impl Telar {
         active: Option<i64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (workspace, parent, repo) = scope;
         let Some(wt) = self.repos.get(repo).and_then(|w| w.get(wi)) else {
             return div().into_any_element();
         };
@@ -343,7 +349,7 @@ impl Telar {
         let path = wt.path.clone();
         let rm_repo = repo.clone();
         let rm_path = wt.path.clone();
-        let key = ((repo.as_os_str().len() as u64) << 32) | wi as u64;
+        let key = format!("wt:{}", wt.path.display());
         let line = theme::glass(0.14);
         let hover_key = format!("w:{}", wt.path.display());
         let popover = (self.hovered_row.as_deref() == Some(hover_key.as_str())).then(|| {
@@ -360,8 +366,8 @@ impl Telar {
             };
             row_popover(title, Some(wt.label()), Some((icons::GIT_FORK, kind)))
         });
-        div()
-            .id(("wt-row", key))
+        let row = div()
+            .id(SharedString::from(key.clone()))
             .group("wt-row")
             .relative()
             .flex()
@@ -424,12 +430,18 @@ impl Telar {
             .child(tag("worktree"))
             .child(
                 hover_actions("wt-row").child(
-                    icon_button(("wt-rm", key), icons::TRASH, 22.)
-                        .bg(c(ui::POPOVER))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    icon_button(
+                        SharedString::from(format!("remove:{key}")),
+                        icons::TRASH,
+                        22.,
+                    )
+                    .bg(c(ui::POPOVER))
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.remove_worktree(rm_repo.clone(), rm_path.clone(), window, cx)
-                        })),
+                        },
+                    )),
                 ),
             )
             .children(popover)
@@ -441,8 +453,69 @@ impl Telar {
                     Some(id) => this.show_terminal(id, window, cx),
                     None => this.new_terminal(Some(path.clone()), window, cx),
                 }),
-            )
-            .into_any_element()
+            );
+        self.reorder_row(
+            row,
+            reorder::Row::Worktree(workspace, parent, repo.clone(), wt.path.clone()),
+            wt.label(),
+            reorder::List::Sidebar,
+            cx,
+        )
+        .into_any_element()
+    }
+
+    pub(super) fn terminal_tree(&self, ws: &WorkspaceState) -> TerminalTree {
+        let listed: Vec<_> = ws
+            .terminals
+            .iter()
+            .copied()
+            .filter(|id| self.ports_of(*id).is_empty())
+            .collect();
+        let located: HashMap<_, _> = listed
+            .iter()
+            .filter_map(|&id| self.locate(id).map(|loc| (id, loc)))
+            .collect();
+        let mut parents: HashMap<PathBuf, i64> = HashMap::new();
+        for (&id, (repo, wi)) in &located {
+            if self.is_main_wt(repo, *wi) {
+                // Independent of the user's sort order: moving two primary rows
+                // must never transfer a subtree from one terminal to another.
+                parents
+                    .entry(repo.clone())
+                    .and_modify(|old| *old = (*old).min(id))
+                    .or_insert(id);
+            }
+        }
+        let roots = listed
+            .iter()
+            .copied()
+            .filter(|id| {
+                !located.get(id).is_some_and(|(repo, wi)| {
+                    !self.is_main_wt(repo, *wi) && parents.contains_key(repo)
+                })
+            })
+            .collect();
+        TerminalTree {
+            roots,
+            parents,
+            listed,
+        }
+    }
+
+    pub(super) fn ordered_worktrees(&self, workspace: i64, repo: &PathBuf) -> Vec<usize> {
+        let Some(worktrees) = self.repos.get(repo) else {
+            return vec![];
+        };
+        let mut indices: Vec<_> = worktrees
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !row.is_main)
+            .map(|(i, _)| i)
+            .collect();
+        if let Some(order) = self.reorder.worktrees.get(&(workspace, repo.clone())) {
+            indices.sort_by_key(|&i| reorder::rank(order, &worktrees[i].path));
+        }
+        indices
     }
 
     pub(super) fn render_tree(
@@ -451,54 +524,30 @@ impl Telar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = ws.active_terminal();
-        // Terminals serving a port live in the Ports section instead.
-        let listed: Vec<i64> = ws
-            .terminals
-            .iter()
-            .copied()
-            .filter(|id| self.ports_of(*id).is_empty())
-            .collect();
-        let located: HashMap<i64, (PathBuf, usize)> = listed
-            .iter()
-            .filter_map(|id| self.locate(*id).map(|l| (*id, l)))
-            .collect();
-        // Repos with a terminal in their main checkout: worktree terminals nest under it.
-        let anchored: HashSet<PathBuf> = located
-            .values()
-            .filter(|(repo, wi)| self.is_main_wt(repo, *wi))
-            .map(|(repo, _)| repo.clone())
-            .collect();
-        let mut with_children: HashSet<PathBuf> = HashSet::new();
+        let tree = self.terminal_tree(ws);
         let mut groups: Vec<AnyElement> = vec![];
-        for &id in &listed {
-            let place = located.get(&id);
-            let nested = place
-                .is_some_and(|(repo, wi)| !self.is_main_wt(repo, *wi) && anchored.contains(repo));
-            if nested {
-                continue;
-            }
-            let mut group =
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(self.terminal_row(id, active == Some(id), cx));
-            // The repo's first primary terminal carries its worktrees.
-            if let Some((repo, wi)) = place
-                && self.is_main_wt(repo, *wi)
-                && with_children.insert(repo.clone())
-            {
-                let worktrees: Vec<usize> = self
-                    .repos
-                    .get(repo)
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                    .filter(|(_, w)| !w.is_main)
-                    .map(|(i, _)| i)
-                    .collect();
+        for id in tree.roots {
+            let label = self.display_name(id, cx);
+            let row = self.reorder_row(
+                self.terminal_row(id, active == Some(id), cx),
+                reorder::Row::Terminal(ws.rec.id, id),
+                label,
+                reorder::List::Sidebar,
+                cx,
+            );
+            let mut group = div().flex().flex_col().child(row);
+            if let Some((repo, _)) = tree.parents.iter().find(|(_, parent)| **parent == id) {
+                let worktrees = self.ordered_worktrees(ws.rec.id, repo);
                 let n = worktrees.len();
                 for (k, wi) in worktrees.into_iter().enumerate() {
-                    group = group.child(self.worktree_row(repo, wi, (k, n), &listed, active, cx));
+                    group = group.child(self.worktree_row(
+                        (ws.rec.id, id, repo),
+                        wi,
+                        (k, n),
+                        &tree.listed,
+                        active,
+                        cx,
+                    ));
                 }
             }
             groups.push(group.into_any_element());

@@ -32,6 +32,7 @@ fn main() -> anyhow::Result<()> {
     Application::new()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
+            ui::workspace_menu::register_font(cx);
             if let Err(error) = app_icon::install() {
                 eprintln!("telar: {error:#}");
             }

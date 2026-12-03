@@ -4,6 +4,7 @@ use super::*;
 impl Telar {
     fn port_row(
         &self,
+        scope: (i64, bool),
         p: &PortInfo,
         name: String,
         selected: bool,
@@ -14,7 +15,7 @@ impl Telar {
         let pinfo = p.clone();
         let key = ((p.port as u64) << 32) | p.pid as u64;
         let green = c(ui::GREEN);
-        div()
+        let row = div()
             .id(("port", key))
             .group("port-row")
             .flex()
@@ -77,8 +78,15 @@ impl Telar {
                     Some(id) => this.show_terminal(id, window, cx),
                     None => this.open_in_browser(port, cx),
                 }),
-            )
-            .into_any_element()
+            );
+        self.reorder_row(
+            row,
+            reorder::Row::Port(scope.0, scope.1, p.into()),
+            format!(":{port}"),
+            reorder::List::Sidebar,
+            cx,
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_ports(
@@ -86,7 +94,8 @@ impl Telar {
         ws: &WorkspaceState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (mine, others) = self.ws_ports(ws);
+        let mine = self.ordered_ports(ws, false);
+        let others = self.ordered_ports(ws, true);
         let active = ws.active_terminal();
         let rows: Vec<AnyElement> = mine
             .iter()
@@ -95,14 +104,20 @@ impl Telar {
                     .owner
                     .map(|id| self.display_name(id, cx))
                     .unwrap_or_else(|| "external".into());
-                self.port_row(p, name, p.owner.is_some() && p.owner == active, cx)
+                self.port_row(
+                    (ws.rec.id, false),
+                    p,
+                    name,
+                    p.owner.is_some() && p.owner == active,
+                    cx,
+                )
             })
             .collect();
         let show_others = self.show_other_ports;
         let other_rows: Vec<AnyElement> = if show_others {
             others
                 .iter()
-                .map(|p| self.port_row(p, "external".into(), false, cx))
+                .map(|p| self.port_row((ws.rec.id, true), p, "external".into(), false, cx))
                 .collect()
         } else {
             vec![]
