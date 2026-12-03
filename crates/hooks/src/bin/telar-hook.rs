@@ -25,15 +25,28 @@ fn run() -> Option<()> {
         None => {
             let mut s = String::new();
             if !std::io::stdin().is_terminal() {
-                std::io::stdin().read_to_string(&mut s).ok()?;
+                std::io::stdin()
+                    .take(telarterm_hooks::MAX_MESSAGE_BYTES as u64 + 1)
+                    .read_to_string(&mut s)
+                    .ok()?;
             }
             s
         }
     };
-    let event: serde_json::Value = serde_json::from_str(raw.trim()).unwrap_or(serde_json::Value::Null);
+    if raw.len() > telarterm_hooks::MAX_MESSAGE_BYTES {
+        return None;
+    }
+    let event: serde_json::Value =
+        serde_json::from_str(raw.trim()).unwrap_or(serde_json::Value::Null);
     let msg = serde_json::json!({ "term_id": term_id, "source": source, "event": event });
 
+    let encoded = serde_json::to_string(&msg).ok()?;
+    if encoded.len() > telarterm_hooks::MAX_MESSAGE_BYTES {
+        return None;
+    }
     let mut stream = UnixStream::connect(sock).ok()?;
-    stream.set_write_timeout(Some(Duration::from_millis(300))).ok()?;
-    writeln!(stream, "{msg}").ok()
+    stream
+        .set_write_timeout(Some(Duration::from_millis(300)))
+        .ok()?;
+    writeln!(stream, "{encoded}").ok()
 }

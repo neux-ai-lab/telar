@@ -29,13 +29,24 @@ pub enum Outcome {
 }
 
 pub fn claude_settings_path() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".claude").join("settings.json")
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".claude")
+        .join("settings.json")
 }
 pub fn codex_config_path() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".codex").join("config.toml")
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".codex")
+        .join("config.toml")
 }
 pub fn opencode_plugin_path() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".config").join("opencode").join("plugins").join("telar.js")
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".config")
+        .join("opencode")
+        .join("plugins")
+        .join("telar.js")
 }
 
 fn backup(path: &Path) -> Result<()> {
@@ -48,7 +59,7 @@ fn backup(path: &Path) -> Result<()> {
 }
 
 fn quote(p: &Path) -> String {
-    format!("\"{}\"", p.display())
+    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
 }
 
 pub fn claude_installed(settings: &Path) -> bool {
@@ -57,8 +68,12 @@ pub fn claude_installed(settings: &Path) -> bool {
 
 pub fn install_claude(settings: &Path, hook_bin: &Path) -> Result<Outcome> {
     let mut root: Value = match std::fs::read_to_string(settings) {
-        Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s).context("invalid settings.json")?,
-        _ => json!({}),
+        Ok(s) if !s.trim().is_empty() => {
+            serde_json::from_str(&s).context("invalid settings.json")?
+        }
+        Ok(_) => json!({}),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(err) => return Err(err).context("could not read settings.json"),
     };
     let command = format!("{} claude", quote(hook_bin));
     let hooks = root
@@ -70,10 +85,13 @@ pub fn install_claude(settings: &Path, hook_bin: &Path) -> Result<Outcome> {
     let mut changed = false;
     for event in CLAUDE_EVENTS {
         let list = hooks.entry(*event).or_insert_with(|| json!([]));
-        let Some(arr) = list.as_array_mut() else { continue };
+        let Some(arr) = list.as_array_mut() else {
+            continue;
+        };
         let present = arr.iter().any(|g| g.to_string().contains(MARKER));
         if !present {
-            let mut group = json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] });
+            let mut group =
+                json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] });
             if matches!(*event, "PreToolUse" | "PostToolUse" | "PermissionRequest") {
                 group["matcher"] = json!("*");
             }
@@ -97,13 +115,20 @@ pub fn codex_installed(config: &Path) -> bool {
 }
 
 pub fn install_codex(config: &Path, hook_bin: &Path) -> Result<Outcome> {
-    let src = std::fs::read_to_string(config).unwrap_or_default();
+    let src = match std::fs::read_to_string(config) {
+        Ok(src) => src,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err).context("could not read config.toml"),
+    };
     let mut doc: toml_edit::DocumentMut = src.parse().context("invalid config.toml")?;
     if let Some(existing) = doc.get("notify") {
         if existing.to_string().contains(MARKER) {
             return Ok(Outcome::AlreadyInstalled);
         }
-        bail!("Codex already has `notify = {}`; refusing to overwrite it", existing.to_string().trim());
+        bail!(
+            "Codex already has `notify = {}`; refusing to overwrite it",
+            existing.to_string().trim()
+        );
     }
     let mut arr = toml_edit::Array::new();
     arr.push(hook_bin.to_string_lossy().to_string());
@@ -173,30 +198,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shell_quoting_preserves_literal_paths() {
+        let path = Path::new("/tmp/it's $(echo unsafe) `echo bad` \"telar-hook\"");
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("printf '%s' {}", quote(path))])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            path.to_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn unreadable_config_is_not_treated_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        // Invalid UTF-8 is an I/O read error, not a missing file.
+        std::fs::write(&path, [0xff]).unwrap();
+        assert!(install_claude(&path, Path::new("/opt/telar-hook")).is_err());
+        assert!(install_codex(&path, Path::new("/opt/telar-hook")).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), [0xff]);
+    }
+
+    #[test]
     fn claude_preserves_existing_hooks() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("settings.json");
         std::fs::write(&p, r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"other.sh"}]}]}}"#).unwrap();
-        assert_eq!(install_claude(&p, Path::new("/opt/telar-hook")).unwrap(), Outcome::Installed);
+        assert_eq!(
+            install_claude(&p, Path::new("/opt/telar-hook")).unwrap(),
+            Outcome::Installed
+        );
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["model"], "opus");
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "*");
         assert!(dir.path().join("settings.json.telar-backup").exists());
-        assert_eq!(install_claude(&p, Path::new("/opt/telar-hook")).unwrap(), Outcome::AlreadyInstalled);
+        assert_eq!(
+            install_claude(&p, Path::new("/opt/telar-hook")).unwrap(),
+            Outcome::AlreadyInstalled
+        );
     }
 
     #[test]
     fn codex_notify_top_level_and_conflict() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.toml");
-        std::fs::write(&p, "model = \"gpt-5\"\n\n[mcp_servers.x]\ncommand = \"x\"\n").unwrap();
+        std::fs::write(
+            &p,
+            "model = \"gpt-5\"\n\n[mcp_servers.x]\ncommand = \"x\"\n",
+        )
+        .unwrap();
         install_codex(&p, Path::new("/opt/telar-hook")).unwrap();
         let s = std::fs::read_to_string(&p).unwrap();
         let doc: toml_edit::DocumentMut = s.parse().unwrap();
         assert!(doc["notify"].to_string().contains("telar-hook"));
         assert!(s.find("notify").unwrap() < s.find("[mcp_servers").unwrap());
-        assert_eq!(install_codex(&p, Path::new("/opt/telar-hook")).unwrap(), Outcome::AlreadyInstalled);
+        assert_eq!(
+            install_codex(&p, Path::new("/opt/telar-hook")).unwrap(),
+            Outcome::AlreadyInstalled
+        );
 
         std::fs::write(&p, "notify = [\"other\"]\n").unwrap();
         assert!(install_codex(&p, Path::new("/opt/telar-hook")).is_err());

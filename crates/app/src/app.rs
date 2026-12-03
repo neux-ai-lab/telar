@@ -13,14 +13,11 @@ use telarterm_agents::{AgentState, AgentTracker, Registry};
 use telarterm_hooks::{self as hooks, HookMessage, install};
 use telarterm_sys::ProcInfo;
 use telarterm_term::{Backend, SpawnOptions, TermStyle, TerminalEvent, TerminalView};
-use telarterm_workspace::{
-    Store, TerminalRecord, WorkspaceRecord, Worktree, git,
-};
+use telarterm_workspace::{Store, TerminalRecord, WorkspaceRecord, Worktree, git};
 
 use crate::input::{InputEvent, TextInput};
 use crate::monitor::{self, PortInfo, ScanTarget};
 use crate::notify;
-use crate::theme;
 
 actions!(
     telar,
@@ -34,11 +31,14 @@ actions!(
         OpenFolder,
         NextWorkspace,
         PrevWorkspace,
+        OpenCommands,
+        ToggleSidebar,
+        ToggleInspector,
         Quit,
     ]
 );
 
-pub const MAX_PANES: usize = 3;
+pub use crate::workspace_state::{MAX_PANES, WorkspaceState};
 const SCAN_EVERY: Duration = Duration::from_millis(1200);
 /// Worktree lists are re-read this often even if no cwd changed.
 const REPO_REFRESH: Duration = Duration::from_secs(10);
@@ -55,30 +55,12 @@ pub struct TermEntry {
 
 impl TermEntry {
     pub fn agent_name<'a>(&self, reg: &'a Registry) -> Option<&'a str> {
-        self.tracker.agent_id.as_deref().and_then(|id| reg.get(id)).map(|a| a.name.as_str())
+        self.tracker
+            .agent_id
+            .as_deref()
+            .and_then(|id| reg.get(id))
+            .map(|a| a.name.as_str())
     }
-}
-
-/// A named group of terminals. Repos/worktrees are derived from the terminals' cwd.
-pub struct WorkspaceState {
-    pub rec: WorkspaceRecord,
-    /// Terminal ids in tab order.
-    pub terminals: Vec<i64>,
-    /// Visible panes (terminal ids), left to right.
-    pub panes: Vec<i64>,
-    pub focused_pane: usize,
-    pub loaded: bool,
-}
-
-impl WorkspaceState {
-    pub fn accent(&self) -> u32 {
-        theme::p().accents[(self.rec.id as usize) % theme::p().accents.len()]
-    }
-
-    pub fn active_terminal(&self) -> Option<i64> {
-        self.panes.get(self.focused_pane).copied()
-    }
-
 }
 
 pub enum ModalKind {
@@ -114,6 +96,13 @@ pub struct Telar {
     /// Closed workspaces that can be reopened with their saved state.
     pub closed: Vec<WorkspaceRecord>,
     pub show_closed: bool,
+    pub show_sidebar: bool,
+    pub show_inspector: bool,
+    pub show_commands: bool,
+    pub show_workspace_menu: bool,
+    pub command_input: Entity<TextInput>,
+    command_target: Option<i64>,
+    _command_sub: Subscription,
     /// Last layout written to the store, per workspace.
     saved_layouts: HashMap<i64, (Vec<i64>, usize)>,
     /// Set while the app quits, so shells dying don't delete their saved sessions.
@@ -126,6 +115,7 @@ pub struct Telar {
     sock: PathBuf,
     hook_bin: PathBuf,
     _tasks: Vec<Task<()>>,
+    _hook_server: Option<hooks::HookServer>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -149,14 +139,20 @@ impl HooksStatus {
 }
 
 impl Telar {
-    pub fn new(config: telarterm_config::Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store = Store::open(&telarterm_workspace::default_db_path()).expect("could not open database");
+    pub fn new(
+        config: telarterm_config::Config,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let store =
+            Store::open(&telarterm_workspace::default_db_path()).expect("could not open database");
         let all = store.workspaces().unwrap_or_default();
         let (closed, mut recs): (Vec<_>, Vec<_>) = all.into_iter().partition(|w| w.closed);
-        if recs.is_empty() && closed.is_empty() {
-            if let Ok(r) = store.add_workspace("Principal") {
-                recs.push(r);
-            }
+        if recs.is_empty()
+            && closed.is_empty()
+            && let Ok(r) = store.add_workspace("Main")
+        {
+            recs.push(r);
         }
         let active_id: Option<i64> = store.get("active_workspace").and_then(|v| v.parse().ok());
         let workspaces: Vec<WorkspaceState> = recs
@@ -169,7 +165,9 @@ impl Telar {
                 loaded: false,
             })
             .collect();
-        let active = active_id.and_then(|id| workspaces.iter().position(|w| w.rec.id == id)).unwrap_or(0);
+        let active = active_id
+            .and_then(|id| workspaces.iter().position(|w| w.rec.id == id))
+            .unwrap_or(0);
 
         let sock = hooks::default_socket_path();
         let hook_bin = std::env::current_exe()
@@ -177,6 +175,34 @@ impl Telar {
             .and_then(|p| p.parent().map(|d| d.join("telar-hook")))
             .unwrap_or_else(|| PathBuf::from("telar-hook"));
 
+        let command_input = cx.new(|cx| TextInput::new("Type a command…", "", cx));
+        let command_sub = cx.subscribe_in(
+            &command_input,
+            window,
+            |this, input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Submit(text) if !text.is_empty() => {
+                    let target = this.active_ws().and_then(|ws| ws.active_terminal());
+                    if this.command_target != target {
+                        this.command_input.update(cx, |input, cx| {
+                            input.clear(cx);
+                        });
+                        this.command_target = target;
+                        return;
+                    }
+                    if let Some(e) = target.and_then(|id| this.terms.get(&id)) {
+                        e.view.read(cx).write_str(&format!("{text}\r"));
+                        input.update(cx, |input, cx| {
+                            input.clear(cx);
+                        });
+                    }
+                    this.focus_active_pane(window, cx);
+                }
+                InputEvent::Cancel => this.focus_active_pane(window, cx),
+                _ => {}
+            },
+        );
+        let show_sidebar = store.get("show_sidebar").as_deref() != Some("false");
+        let show_inspector = store.get("show_inspector").as_deref() != Some("false");
         let mut this = Self {
             store,
             registry: Registry::load(),
@@ -191,6 +217,13 @@ impl Telar {
             focus: cx.focus_handle(),
             closed,
             show_closed: false,
+            show_sidebar,
+            show_inspector,
+            show_commands: false,
+            show_workspace_menu: false,
+            command_input,
+            command_target: None,
+            _command_sub: command_sub,
             saved_layouts: HashMap::new(),
             quitting: false,
             repo_of: HashMap::new(),
@@ -203,10 +236,12 @@ impl Telar {
             sock,
             hook_bin,
             _tasks: vec![],
+            _hook_server: None,
         };
         this._quit = Some(cx.on_app_quit(|this, _cx| {
             this.quitting = true;
             this.save_layouts();
+            this._hook_server.take();
             async {}
         }));
         this.start_hook_server(window, cx);
@@ -219,10 +254,14 @@ impl Telar {
 
     fn start_hook_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match hooks::serve(&self.sock) {
-            Ok(mut rx) => {
+            Ok((server, mut rx)) => {
+                self._hook_server = Some(server);
                 self._tasks.push(cx.spawn_in(window, async move |this, cx| {
                     while let Some(msg) = rx.next().await {
-                        if this.update_in(cx, |t, window, cx| t.on_hook(msg, window, cx)).is_err() {
+                        if this
+                            .update_in(cx, |t, window, cx| t.on_hook(msg, window, cx))
+                            .is_err()
+                        {
                             break;
                         }
                     }
@@ -236,9 +275,17 @@ impl Telar {
         let task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(SCAN_EVERY).await;
-                let Ok(targets) = this.update(cx, |t, cx| t.scan_targets(cx)) else { break };
-                let result = cx.background_executor().spawn(async move { monitor::scan(&targets) }).await;
-                if this.update_in(cx, |t, window, cx| t.apply_scan(result, window, cx)).is_err() {
+                let Ok(targets) = this.update(cx, |t, cx| t.scan_targets(cx)) else {
+                    break;
+                };
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { monitor::scan(&targets) })
+                    .await;
+                if this
+                    .update_in(cx, |t, window, cx| t.apply_scan(result, window, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -251,26 +298,49 @@ impl Telar {
             .iter()
             .map(|(id, e)| {
                 let b = &e.view.read(cx).backend;
-                ScanTarget { term_id: *id, shell_pid: b.shell_pid, fg_pid: b.foreground_pid() }
+                ScanTarget {
+                    term_id: *id,
+                    shell_pid: b.shell_pid,
+                    fg_pid: b.foreground_pid(),
+                }
             })
             .collect()
     }
 
-    fn apply_scan(&mut self, result: monitor::ScanResult, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_scan(
+        &mut self,
+        result: monitor::ScanResult,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let focused_term = self.focused_terminal(window, cx);
         let window_active = window.is_window_active();
         let mut transitions = vec![];
         for (id, scan) in result.terms {
-            let Some(entry) = self.terms.get_mut(&id) else { continue };
-            let detected = self.registry.detect(&scan.fg).map(|(def, p)| (def.id.clone(), p.pid));
-            entry.tracker.on_detect(detected.as_ref().map(|(i, p)| (i.as_str(), *p)));
+            let Some(entry) = self.terms.get_mut(&id) else {
+                continue;
+            };
+            let detected = self
+                .registry
+                .detect(&scan.fg)
+                .map(|(def, p)| (def.id.clone(), p.pid));
+            entry
+                .tracker
+                .on_detect(detected.as_ref().map(|(i, p)| (i.as_str(), *p)));
             entry.fg = scan.fg.into_iter().next();
-            if let Some(def) = entry.tracker.agent_id.as_deref().and_then(|i| self.registry.get(i)) {
+            if let Some(def) = entry
+                .tracker
+                .agent_id
+                .as_deref()
+                .and_then(|i| self.registry.get(i))
+            {
                 let view = entry.view.read(cx);
                 let tail = view.backend.tail_lines(20);
                 let since = view.last_output.elapsed();
                 let before = entry.tracker.state;
-                if entry.tracker.on_screen(def, &tail, since) && entry.tracker.state == AgentState::Waiting {
+                if entry.tracker.on_screen(def, &tail, since)
+                    && entry.tracker.state == AgentState::Waiting
+                {
                     transitions.push((id, before, AgentState::Waiting));
                 }
             }
@@ -278,10 +348,11 @@ impl Telar {
                 entry.tracker.acknowledge();
             }
             if let Some(cwd) = scan.cwd
-                && cwd != entry.cwd {
-                    let _ = self.store.update_terminal_cwd(id, &cwd);
-                    entry.cwd = cwd;
-                }
+                && cwd != entry.cwd
+            {
+                let _ = self.store.update_terminal_cwd(id, &cwd);
+                entry.cwd = cwd;
+            }
         }
         self.ports = result.ports;
         self.refresh_repos(false, cx);
@@ -293,7 +364,21 @@ impl Telar {
     }
 
     fn on_hook(&mut self, msg: HookMessage, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.terms.get_mut(&msg.term_id) else { return };
+        let Some(entry) = self.terms.get_mut(&msg.term_id) else {
+            return;
+        };
+        if let Some(def) = entry
+            .tracker
+            .agent_id
+            .as_deref()
+            .and_then(|id| self.registry.get(id))
+        {
+            // Match the declared integration, not the registry ID: custom agent
+            // definitions may reuse a built-in hook protocol.
+            if def.hook.as_deref() != Some(msg.source.as_str()) {
+                return;
+            }
+        }
         let before = entry.tracker.state;
         entry.tracker.on_hook(&msg.source, &msg.event);
         let after = entry.tracker.state;
@@ -304,12 +389,21 @@ impl Telar {
     }
 
     fn pending_notify(&mut self, id: i64, state: AgentState) {
-        let Some(entry) = self.terms.get(&id) else { return };
+        let Some(entry) = self.terms.get(&id) else {
+            return;
+        };
         let ws = self.workspaces.iter().find(|w| w.terminals.contains(&id));
         let ws_name = ws.map(|w| w.rec.name.clone()).unwrap_or_default();
-        let agent = entry.agent_name(&self.registry).unwrap_or("Agent").to_string();
+        let agent = entry
+            .agent_name(&self.registry)
+            .unwrap_or("Agent")
+            .to_string();
         let what = match state {
-            AgentState::Waiting => entry.tracker.detail.clone().unwrap_or_else(|| "needs your input".into()),
+            AgentState::Waiting => entry
+                .tracker
+                .detail
+                .clone()
+                .unwrap_or_else(|| "needs your input".into()),
             AgentState::Done => "finished".into(),
             AgentState::Error => "failed".into(),
             _ => return,
@@ -317,8 +411,15 @@ impl Telar {
         notify::send(&format!("Telar · {ws_name}"), &format!("{agent} — {what}"));
     }
 
-    fn notify_transition(&mut self, id: i64, to: AgentState, window: &mut Window, cx: &mut Context<Self>) {
-        let visible_and_focused = window.is_window_active() && self.focused_terminal(window, cx) == Some(id);
+    fn notify_transition(
+        &mut self,
+        id: i64,
+        to: AgentState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let visible_and_focused =
+            window.is_window_active() && self.focused_terminal(window, cx) == Some(id);
         if !visible_and_focused {
             self.pending_notify(id, to);
         }
@@ -330,7 +431,11 @@ impl Telar {
             return;
         }
         let cwds: Vec<PathBuf> = self.terms.values().map(|e| e.cwd.clone()).collect();
-        let unknown: Vec<PathBuf> = cwds.iter().filter(|c| !self.repo_of.contains_key(*c)).cloned().collect();
+        let unknown: Vec<PathBuf> = cwds
+            .iter()
+            .filter(|c| !self.repo_of.contains_key(*c))
+            .cloned()
+            .collect();
         let periodic = self.last_repo_refresh.elapsed() > REPO_REFRESH;
         if unknown.is_empty() && !periodic && !force {
             return;
@@ -342,13 +447,24 @@ impl Telar {
             let (resolved, repos) = cx
                 .background_executor()
                 .spawn(async move {
-                    let resolved: Vec<(PathBuf, Option<PathBuf>)> =
-                        to_resolve.into_iter().map(|c| { let r = git::main_repo(&c); (c, r) }).collect();
+                    let resolved: Vec<(PathBuf, Option<PathBuf>)> = to_resolve
+                        .into_iter()
+                        .map(|c| {
+                            let r = git::main_repo(&c);
+                            (c, r)
+                        })
+                        .collect();
                     let mut set: Vec<PathBuf> = known;
                     set.extend(resolved.iter().filter_map(|(_, r)| r.clone()));
                     set.sort();
                     set.dedup();
-                    let repos: Vec<(PathBuf, Vec<Worktree>)> = set.into_iter().map(|r| { let w = git::worktrees(&r); (r, w) }).collect();
+                    let repos: Vec<(PathBuf, Vec<Worktree>)> = set
+                        .into_iter()
+                        .map(|r| {
+                            let w = git::worktrees(&r);
+                            (r, w)
+                        })
+                        .collect();
                     (resolved, repos)
                 })
                 .await;
@@ -365,11 +481,13 @@ impl Telar {
     pub fn ws_repos(&self, ws: &WorkspaceState) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = vec![];
         for id in &ws.terminals {
-            let Some(e) = self.terms.get(id) else { continue };
-            if let Some(Some(r)) = self.repo_of.get(&e.cwd) {
-                if !out.contains(r) {
-                    out.push(r.clone());
-                }
+            let Some(e) = self.terms.get(id) else {
+                continue;
+            };
+            if let Some(Some(r)) = self.repo_of.get(&e.cwd)
+                && !out.contains(r)
+            {
+                out.push(r.clone());
             }
         }
         out
@@ -386,12 +504,24 @@ impl Telar {
             return;
         }
         self.active = idx;
-        let _ = self.store.set("active_workspace", &self.workspaces[idx].rec.id.to_string());
+        self.show_workspace_menu = false;
+        self.command_input.update(cx, |input, cx| {
+            input.clear(cx);
+        });
+        let _ = self
+            .store
+            .set("active_workspace", &self.workspaces[idx].rec.id.to_string());
         if !self.workspaces[idx].loaded {
             self.workspaces[idx].loaded = true;
-            let recs = self.store.terminals(self.workspaces[idx].rec.id).unwrap_or_default();
+            let recs = self
+                .store
+                .terminals(self.workspaces[idx].rec.id)
+                .unwrap_or_default();
             if recs.is_empty() {
-                let start = std::env::current_dir().ok().filter(|d| d != Path::new("/")).unwrap_or_else(|| dirs::home_dir().unwrap_or_default());
+                let start = std::env::current_dir()
+                    .ok()
+                    .filter(|d| d != Path::new("/"))
+                    .unwrap_or_else(|| dirs::home_dir().unwrap_or_default());
                 self.spawn_terminal(idx, start, None, window, cx);
             } else {
                 for rec in recs {
@@ -399,11 +529,7 @@ impl Telar {
                 }
                 // Restore the saved split layout.
                 let ws = &mut self.workspaces[idx];
-                let panes: Vec<i64> = ws.rec.panes.iter().copied().filter(|p| ws.terminals.contains(p)).collect();
-                if !panes.is_empty() {
-                    ws.focused_pane = ws.rec.focused_pane.min(panes.len() - 1);
-                    ws.panes = panes;
-                }
+                ws.restore_layout();
             }
         }
         self.focus_active_pane(window, cx);
@@ -412,13 +538,26 @@ impl Telar {
 
     pub fn new_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.workspaces.len() + 1;
-        self.open_modal(ModalKind::NewWorkspace, "New workspace", "terminal group name", &format!("Workspace {n}"), window, cx);
+        self.open_modal(
+            ModalKind::NewWorkspace,
+            "New workspace",
+            "terminal group name",
+            &format!("Workspace {n}"),
+            window,
+            cx,
+        );
     }
 
     pub fn add_workspace(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         match self.store.add_workspace(name) {
             Ok(rec) => {
-                self.workspaces.push(WorkspaceState { rec, terminals: vec![], panes: vec![], focused_pane: 0, loaded: false });
+                self.workspaces.push(WorkspaceState {
+                    rec,
+                    terminals: vec![],
+                    panes: vec![],
+                    focused_pane: 0,
+                    loaded: false,
+                });
                 // First terminal of a new workspace starts in ~.
                 let idx = self.workspaces.len() - 1;
                 self.workspaces[idx].loaded = true;
@@ -439,8 +578,12 @@ impl Telar {
             prompt: Some("Open terminal here".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
             let _ = this.update_in(cx, |t, window, cx| t.new_terminal(Some(path), window, cx));
         })
         .detach();
@@ -450,53 +593,105 @@ impl Telar {
         for ws in self.workspaces.iter().filter(|w| w.loaded) {
             let cur = (ws.panes.clone(), ws.focused_pane);
             if self.saved_layouts.get(&ws.rec.id) != Some(&cur) {
-                let _ = self.store.save_layout(ws.rec.id, &cur.0, cur.1);
-                self.saved_layouts.insert(ws.rec.id, cur);
+                match self.store.save_layout(ws.rec.id, &cur.0, cur.1) {
+                    Ok(()) => {
+                        self.saved_layouts.insert(ws.rec.id, cur);
+                    }
+                    Err(err) => eprintln!("telar: could not save workspace layout: {err}"),
+                }
             }
         }
     }
 
     /// Close (keeps everything saved, can be reopened) or delete a workspace.
     pub fn close_workspace(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspaces.get(idx) else { return };
-        let name = ws.rec.name.clone();
-        let busy = ws.terminals.iter().filter(|id| self.terms.get(id).is_some_and(|e| e.fg.is_some())).count();
-        let detail = if busy > 0 {
-            format!("Closing saves its {} terminals (folders, names, and layout) so you can reopen it later; {busy} running processes will stop.\nDeleting removes it permanently.", ws.terminals.len())
-        } else {
-            format!("Closing saves its {} terminals (folders, names, and layout) so you can reopen it later.\nDeleting removes it permanently.", ws.terminals.len())
+        let Some(ws) = self.workspaces.get(idx) else {
+            return;
         };
-        let answer = window.prompt(PromptLevel::Info, &format!("Workspace «{name}»"), Some(&detail), &["Close", "Delete", "Cancel"], cx);
+        let name = ws.rec.name.clone();
+        let workspace_id = ws.rec.id;
+        let busy = ws
+            .terminals
+            .iter()
+            .filter(|id| self.terms.get(id).is_some_and(|e| e.fg.is_some()))
+            .count();
+        let detail = if busy > 0 {
+            format!(
+                "Closing saves its {} terminals (folders, names, and layout) so you can reopen it later; {busy} running processes will stop.\nDeleting removes it permanently.",
+                ws.terminals.len()
+            )
+        } else {
+            format!(
+                "Closing saves its {} terminals (folders, names, and layout) so you can reopen it later.\nDeleting removes it permanently.",
+                ws.terminals.len()
+            )
+        };
+        let answer = window.prompt(
+            PromptLevel::Info,
+            &format!("Workspace «{name}»"),
+            Some(&detail),
+            &["Close", "Delete", "Cancel"],
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
             let choice = answer.await.unwrap_or(2);
             if choice == 2 {
                 return;
             }
-            let _ = this.update_in(cx, |t, window, cx| t.do_close_workspace(idx, choice == 1, window, cx));
+            let _ = this.update_in(cx, |t, window, cx| {
+                // Workspace indexes can change while a native prompt is open.
+                if let Some(idx) = t.workspaces.iter().position(|w| w.rec.id == workspace_id) {
+                    t.do_close_workspace(idx, choice == 1, window, cx);
+                }
+            });
         })
         .detach();
     }
 
-    pub fn do_close_workspace(&mut self, idx: usize, delete: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn do_close_workspace(
+        &mut self,
+        idx: usize,
+        delete: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if idx >= self.workspaces.len() {
             return;
         }
         self.save_layouts();
+        let id = self.workspaces[idx].rec.id;
+        let result = if delete {
+            self.store.remove_workspace(id)
+        } else {
+            self.store.set_workspace_closed(id, true)
+        };
+        if let Err(err) = result {
+            self.banner = Some((true, format!("Could not close workspace: {err}")));
+            cx.notify();
+            return;
+        }
         let mut ws = self.workspaces.remove(idx);
+        if idx < self.active {
+            self.active -= 1;
+        }
         self.saved_layouts.remove(&ws.rec.id);
         // Drop the live terminals without deleting their saved records.
         for id in &ws.terminals {
             self.terms.remove(id);
         }
         if delete {
-            let _ = self.store.remove_workspace(ws.rec.id);
             self.banner = Some((false, format!("Workspace «{}» deleted", ws.rec.name)));
         } else {
-            let _ = self.store.set_workspace_closed(ws.rec.id, true);
             ws.rec.panes = ws.panes.clone();
             ws.rec.focused_pane = ws.focused_pane;
             ws.rec.closed = true;
-            self.banner = Some((false, format!("Workspace «{}» closed. Reopen it from «Closed».", ws.rec.name)));
+            self.banner = Some((
+                false,
+                format!(
+                    "Workspace «{}» closed. Reopen it from «Closed».",
+                    ws.rec.name
+                ),
+            ));
             self.closed.push(ws.rec);
         }
         if self.workspaces.is_empty() {
@@ -509,11 +704,23 @@ impl Telar {
     }
 
     pub fn reopen_workspace(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pos) = self.closed.iter().position(|w| w.id == id) else { return };
+        let Some(pos) = self.closed.iter().position(|w| w.id == id) else {
+            return;
+        };
+        if let Err(err) = self.store.set_workspace_closed(id, false) {
+            self.banner = Some((true, format!("Could not reopen workspace: {err}")));
+            cx.notify();
+            return;
+        }
         let mut rec = self.closed.remove(pos);
         rec.closed = false;
-        let _ = self.store.set_workspace_closed(id, false);
-        self.workspaces.push(WorkspaceState { rec, terminals: vec![], panes: vec![], focused_pane: 0, loaded: false });
+        self.workspaces.push(WorkspaceState {
+            rec,
+            terminals: vec![],
+            panes: vec![],
+            focused_pane: 0,
+            loaded: false,
+        });
         let idx = self.workspaces.len() - 1;
         self.activate_workspace(idx, window, cx);
     }
@@ -537,6 +744,7 @@ impl Telar {
         cx: &mut Context<Self>,
     ) -> Option<i64> {
         let ws = self.workspaces.get(ws_idx)?;
+        let is_new = rec.is_none();
         let rec = match rec {
             Some(r) => r,
             None => match self.store.add_terminal(ws.rec.id, &home, None) {
@@ -567,6 +775,9 @@ impl Telar {
         let (backend, rx) = match Backend::spawn(opts) {
             Ok(x) => x,
             Err(e) => {
+                if is_new && let Err(err) = self.store.remove_terminal(rec.id) {
+                    eprintln!("telar: could not roll back failed terminal: {err}");
+                }
                 self.banner = Some((true, format!("Could not start shell: {e}")));
                 return None;
             }
@@ -574,12 +785,26 @@ impl Telar {
         let style = self.style.clone();
         let view = cx.new(|cx| TerminalView::from_backend(backend, rx, style, cx));
         let id = rec.id;
-        let sub = cx.subscribe_in(&view, window, move |this, _view, ev: &TerminalEvent, window, cx| match ev {
-            TerminalEvent::Exited => this.close_terminal(id, window, cx),
-            TerminalEvent::TitleChanged | TerminalEvent::Bell => cx.notify(),
-            TerminalEvent::Activity => {}
-        });
-        self.terms.insert(id, TermEntry { rec, view, tracker: AgentTracker::default(), fg: None, cwd, _sub: sub });
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _view, ev: &TerminalEvent, window, cx| match ev {
+                TerminalEvent::Exited => this.close_terminal(id, window, cx),
+                TerminalEvent::TitleChanged | TerminalEvent::Bell => cx.notify(),
+                TerminalEvent::Activity => {}
+            },
+        );
+        self.terms.insert(
+            id,
+            TermEntry {
+                rec,
+                view,
+                tracker: AgentTracker::default(),
+                fg: None,
+                cwd,
+                _sub: sub,
+            },
+        );
         self.refresh_repos(false, cx);
         let ws = &mut self.workspaces[ws_idx];
         ws.terminals.push(id);
@@ -592,9 +817,16 @@ impl Telar {
     }
 
     /// New terminal next to the focused one (same worktree), shown in the focused pane.
-    pub fn new_terminal(&mut self, home: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_terminal(
+        &mut self,
+        home: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let idx = self.active;
-        let Some(ws) = self.workspaces.get(idx) else { return };
+        let Some(ws) = self.workspaces.get(idx) else {
+            return;
+        };
         let home = home.unwrap_or_else(|| {
             ws.active_terminal()
                 .and_then(|id| self.terms.get(&id))
@@ -608,7 +840,9 @@ impl Telar {
 
     pub fn split_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let idx = self.active;
-        let Some(ws) = self.workspaces.get(idx) else { return };
+        let Some(ws) = self.workspaces.get(idx) else {
+            return;
+        };
         if ws.panes.len() >= MAX_PANES {
             return;
         }
@@ -629,7 +863,18 @@ impl Telar {
 
     /// Put `id` in the focused pane of its workspace (switching workspace if needed).
     pub fn show_terminal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws_idx) = self.workspaces.iter().position(|w| w.terminals.contains(&id)) else { return };
+        let Some(ws_idx) = self
+            .workspaces
+            .iter()
+            .position(|w| w.terminals.contains(&id))
+        else {
+            return;
+        };
+        if self.active_ws().and_then(|ws| ws.active_terminal()) != Some(id) {
+            self.command_input.update(cx, |input, cx| {
+                input.clear(cx);
+            });
+        }
         if ws_idx != self.active {
             self.activate_workspace(ws_idx, window, cx);
         }
@@ -658,46 +903,39 @@ impl Telar {
         self.terms.remove(&id);
         let _ = self.store.remove_terminal(id);
         for ws in &mut self.workspaces {
-            let Some(pos) = ws.terminals.iter().position(|t| *t == id) else { continue };
-            ws.terminals.remove(pos);
-            if let Some(pp) = ws.panes.iter().position(|p| *p == id) {
-                // Replace with a terminal not already visible, or drop the pane.
-                let replacement = ws.terminals.iter().find(|t| !ws.panes.contains(t)).copied();
-                match replacement {
-                    Some(r) => ws.panes[pp] = r,
-                    None => {
-                        ws.panes.remove(pp);
-                    }
-                }
-                ws.focused_pane = ws.focused_pane.min(ws.panes.len().saturating_sub(1));
-            }
+            ws.remove_terminal(id);
         }
         self.focus_active_pane(window, cx);
         cx.notify();
     }
 
     pub fn close_pane(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspaces.get_mut(self.active) else { return };
-        if ws.panes.len() > 1 && pane < ws.panes.len() {
-            ws.panes.remove(pane);
-            ws.focused_pane = ws.focused_pane.min(ws.panes.len() - 1);
+        let Some(ws) = self.workspaces.get_mut(self.active) else {
+            return;
+        };
+        if ws.hide_pane(pane) {
             self.focus_active_pane(window, cx);
         }
     }
 
     pub fn cycle_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ws) = self.workspaces.get(self.active) else { return };
+        let Some(ws) = self.workspaces.get(self.active) else {
+            return;
+        };
         let n = ws.terminals.len() as isize;
         if n == 0 {
             return;
         }
-        let cur = ws.active_terminal().and_then(|a| ws.terminals.iter().position(|t| *t == a)).unwrap_or(0) as isize;
+        let cur = ws
+            .active_terminal()
+            .and_then(|a| ws.terminals.iter().position(|t| *t == a))
+            .unwrap_or(0) as isize;
         let id = ws.terminals[(cur + delta).rem_euclid(n) as usize];
         self.show_terminal(id, window, cx);
     }
 
     pub fn focus_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.show_commands || self.show_workspace_menu {
             return;
         }
         let Some(id) = self.active_ws().and_then(|w| w.active_terminal()) else {
@@ -712,21 +950,36 @@ impl Telar {
     /// Terminal whose view currently has keyboard focus.
     pub fn focused_terminal(&self, window: &Window, cx: &gpui::App) -> Option<i64> {
         let ws = self.active_ws()?;
-        ws.panes.iter().copied().find(|id| self.terms.get(id).is_some_and(|e| e.view.focus_handle(cx).is_focused(window)))
+        ws.panes.iter().copied().find(|id| {
+            self.terms
+                .get(id)
+                .is_some_and(|e| e.view.focus_handle(cx).is_focused(window))
+        })
     }
 
     /// Keep `focused_pane` in sync when the user clicks into a pane.
-    pub fn sync_focused_pane(&mut self, window: &Window, cx: &gpui::App) {
+    pub fn sync_focused_pane(&mut self, window: &Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_terminal(window, cx) {
             let ws = &mut self.workspaces[self.active];
             if let Some(p) = ws.panes.iter().position(|x| *x == id) {
                 ws.focused_pane = p;
             }
         }
+        // Covers every route to a different target: pane clicks, splits, closes,
+        // workspace changes and tabs. Never carry a draft into another process.
+        let target = self.active_ws().and_then(|ws| ws.active_terminal());
+        if self.command_target != target {
+            self.command_target = target;
+            self.command_input.update(cx, |input, cx| {
+                input.clear(cx);
+            });
+        }
     }
 
     pub fn display_name(&self, id: i64, cx: &gpui::App) -> String {
-        let Some(e) = self.terms.get(&id) else { return "?".into() };
+        let Some(e) = self.terms.get(&id) else {
+            return "?".into();
+        };
         if let Some(n) = &e.rec.name {
             return n.clone();
         }
@@ -734,13 +987,20 @@ impl Telar {
             return a.to_string();
         }
         if let Some(fg) = &e.fg {
-            return fg.args.first().map(|a| a.rsplit('/').next().unwrap_or(a).to_string()).unwrap_or_else(|| fg.name.clone());
+            return fg
+                .args
+                .first()
+                .map(|a| a.rsplit('/').next().unwrap_or(a).to_string())
+                .unwrap_or_else(|| fg.name.clone());
         }
         let title = &e.view.read(cx).title;
         if !title.is_empty() {
             return title.clone();
         }
-        e.cwd.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "shell".into())
+        e.cwd
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "shell".into())
     }
 
     /// Ports owned by terminal `id`.
@@ -750,14 +1010,33 @@ impl Telar {
 
     // ---------- worktrees ----------
 
-    pub fn open_modal(&mut self, kind: ModalKind, title: &str, placeholder: &str, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_modal(
+        &mut self,
+        kind: ModalKind,
+        title: &str,
+        placeholder: &str,
+        initial: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_workspace_menu = false;
+        self.show_commands = false;
         let input = cx.new(|cx| TextInput::new(placeholder.to_string(), initial, cx));
-        let sub = cx.subscribe_in(&input, window, |this, _input, ev: &InputEvent, window, cx| match ev {
-            InputEvent::Submit(text) => this.submit_modal(text.clone(), window, cx),
-            InputEvent::Cancel => this.dismiss_modal(window, cx),
-        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, _input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Submit(text) => this.submit_modal(text.clone(), window, cx),
+                InputEvent::Cancel => this.dismiss_modal(window, cx),
+            },
+        );
         window.focus(&input.focus_handle(cx));
-        self.modal = Some(Modal { kind, title: title.into(), input, _sub: sub });
+        self.modal = Some(Modal {
+            kind,
+            title: title.into(),
+            input,
+            _sub: sub,
+        });
         cx.notify();
     }
 
@@ -768,10 +1047,16 @@ impl Telar {
     }
 
     fn submit_modal(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = self.modal.take() else { return };
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
         match modal.kind {
             ModalKind::NewWorkspace => {
-                let name = if text.is_empty() { format!("Workspace {}", self.workspaces.len() + 1) } else { text };
+                let name = if text.is_empty() {
+                    format!("Workspace {}", self.workspaces.len() + 1)
+                } else {
+                    text
+                };
                 self.add_workspace(&name, window, cx);
                 return;
             }
@@ -780,14 +1065,41 @@ impl Telar {
                     self.modal = Some(modal);
                     return;
                 }
-                match git::add_worktree(repo, &text) {
-                    Ok(path) => {
-                        self.refresh_repos(true, cx);
-                        self.banner = Some((false, format!("Worktree created at {}", path.display())));
-                        self.new_terminal(Some(path), window, cx);
-                    }
-                    Err(e) => self.banner = Some((true, format!("git worktree add failed: {e}"))),
-                }
+                let repo = repo.clone();
+                let workspace_id = self.active_ws().map(|ws| ws.rec.id);
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { git::add_worktree(&repo, &text) })
+                        .await;
+                    let _ = this.update_in(cx, |t, window, cx| {
+                        match result {
+                            Ok(path) => {
+                                t.refresh_repos(true, cx);
+                                t.banner = Some((
+                                    false,
+                                    format!("Worktree created at {}", path.display()),
+                                ));
+                                // Completion belongs to the originating workspace,
+                                // never to one selected while Git was running.
+                                if let Some(idx) = t
+                                    .workspaces
+                                    .iter()
+                                    .position(|w| Some(w.rec.id) == workspace_id)
+                                    && let Some(id) = t.spawn_terminal(idx, path, None, window, cx)
+                                    && t.active == idx
+                                {
+                                    t.show_terminal(id, window, cx);
+                                }
+                            }
+                            Err(e) => {
+                                t.banner = Some((true, format!("git worktree add failed: {e}")))
+                            }
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             ModalKind::RenameTerminal(id) => {
                 let name = (!text.is_empty()).then_some(text);
@@ -809,7 +1121,13 @@ impl Telar {
         cx.notify();
     }
 
-    pub fn remove_worktree(&mut self, repo: PathBuf, wt: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn remove_worktree(
+        &mut self,
+        repo: PathBuf,
+        wt: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Delete worktree {}?", wt.display()),
@@ -821,10 +1139,20 @@ impl Telar {
             if answer.await != Ok(0) {
                 return;
             }
+            let worktree = wt.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { git::remove_worktree(&repo, &worktree, false) })
+                .await;
             let _ = this.update_in(cx, |t, window, cx| {
-                match git::remove_worktree(&repo, &wt, false) {
+                match result {
                     Ok(()) => {
-                        let ids: Vec<i64> = t.terms.iter().filter(|(_, e)| e.cwd.starts_with(&wt)).map(|(id, _)| *id).collect();
+                        let ids: Vec<i64> = t
+                            .terms
+                            .iter()
+                            .filter(|(_, e)| e.cwd.starts_with(&wt))
+                            .map(|(id, _)| *id)
+                            .collect();
                         for id in ids {
                             t.close_terminal(id, window, cx);
                         }
@@ -855,7 +1183,8 @@ impl Telar {
             }
             telarterm_sys::kill_term(port.pid);
             let _ = this.update(cx, |t, cx| {
-                t.ports.retain(|p| !(p.port == port.port && p.pid == port.pid));
+                t.ports
+                    .retain(|p| !(p.port == port.port && p.pid == port.pid));
                 cx.notify();
             });
         })
@@ -883,13 +1212,24 @@ impl Telar {
             let mut msgs = vec![];
             let mut err = false;
             for (name, r) in [
-                ("Claude", install::install_claude(&install::claude_settings_path(), &hook)),
-                ("Codex", install::install_codex(&install::codex_config_path(), &hook)),
-                ("opencode", install::install_opencode(&install::opencode_plugin_path())),
+                (
+                    "Claude",
+                    install::install_claude(&install::claude_settings_path(), &hook),
+                ),
+                (
+                    "Codex",
+                    install::install_codex(&install::codex_config_path(), &hook),
+                ),
+                (
+                    "opencode",
+                    install::install_opencode(&install::opencode_plugin_path()),
+                ),
             ] {
                 match r {
                     Ok(install::Outcome::Installed) => msgs.push(format!("{name} ✓")),
-                    Ok(install::Outcome::AlreadyInstalled) => msgs.push(format!("{name} (already installed)")),
+                    Ok(install::Outcome::AlreadyInstalled) => {
+                        msgs.push(format!("{name} (already installed)"))
+                    }
                     Err(e) => {
                         err = true;
                         msgs.push(format!("{name}: {e}"))
@@ -898,7 +1238,10 @@ impl Telar {
             }
             let _ = this.update(cx, |t, cx| {
                 t.hooks_status = HooksStatus::read();
-                t.banner = Some((err, format!("Hooks: {}. Restart running agents.", msgs.join(" · "))));
+                t.banner = Some((
+                    err,
+                    format!("Hooks: {}. Restart running agents.", msgs.join(" · ")),
+                ));
                 cx.notify();
             });
         })
@@ -906,6 +1249,8 @@ impl Telar {
     }
 
     pub fn open_in_browser(&self, port: u16) {
-        let _ = std::process::Command::new("open").arg(format!("http://localhost:{port}")).spawn();
+        let _ = std::process::Command::new("open")
+            .arg(format!("http://localhost:{port}"))
+            .spawn();
     }
 }

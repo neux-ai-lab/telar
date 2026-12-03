@@ -20,8 +20,22 @@ cargo run -p telarterm-app --bin telar
 | ⌘N | New workspace |
 | ⌘O | Open a folder in a new terminal |
 | ⌘C / ⌘V / ⌘K | Copy selection / paste / clear |
+| ⌘⇧P | Open commands |
+| ⌘⌥B / ⌘⌥I | Toggle sidebar / agent inspector |
 
 Double-click a terminal or workspace name to rename it.
+
+## Interface
+
+- **Top bar:** workspace picker with attention indicators and access to closed workspaces, new workspace, single/split layout, sidebar/inspector toggles, and a command menu. Single-pane mode hides other panes without stopping their terminal processes.
+- **Left sidebar:** repository/worktree tree with the active branch highlighted, live ports, and clickable agent cards with real state, PID and subagent events. Clicking a worktree activates an existing terminal there or opens a new one.
+- **Center:** compact terminal tabs with branch context, native live PTY panes, and a command composer. Enter sends the text directly to the active terminal's foreground program; this is not a separate AI chat. Drafts clear when switching terminals or workspaces.
+- **Right inspector:** active terminal/agent details, hook source, session path, subagents and files reported by successful Claude edit/write hooks. File lists are deduplicated and bounded per session; they are not a Git diff, and unsupported agents show an honest empty state. “Open in Zed” opens the current directory; diff review is not implemented yet.
+- **Status bar:** workspace, branch, owned port/agent counts, active pane and terminal grid size. Sidebar and inspector visibility persist across restarts.
+
+The screenshot-inspired shell keeps pure-black surfaces with subtle glass overlays. It does not replace real terminal output with sample agent conversations or invented activity.
+
+For isolated runtime smoke checks, use a temporary `TELAR_DATA_DIR`, `TELAR_TEST_HIDDEN=1`, `TELAR_DEBUG_OPS="split,input:echo smoke-ok"`, and `TELAR_DUMP_AFTER=5000`. Hidden windows validate state/PTY behavior, not visual layout.
 
 ## Ghostty appearance
 
@@ -29,7 +43,7 @@ At startup, Telar reads your Ghostty configuration, including `config-file` incl
 
 Font family and size, ANSI colors, background and foreground, selection, cursor, and padding are imported. Sidebar and tab colors are derived from the same theme. Explicit colors override theme colors. Restart Telar to pick up changes.
 
-Telar overrides Ghostty's opacity with native background blur and `0.9` (90%) opacity. macOS controls the blur; `0.9` is opacity, not a blur radius.
+Telar overrides Ghostty's background with pure black (`#000000`) and uses native background blur with `0.9` (90%) opacity. Sidebar, tabs, panes, and dialogs use black surfaces; hover states and dividers use translucent white glass overlays, not solid gray fills. Ghostty fonts, ANSI colors, and accents are preserved. macOS controls the blur; `0.9` is opacity, not a blur radius.
 
 **`keybind` and `macos-option-as-alt` are not imported.** Telar keeps its own shortcuts without forwarding combinations to tmux. Ghostty's configuration is never modified. Shaders and all Ghostty-specific window settings are not reproduced.
 
@@ -49,3 +63,20 @@ Telar overrides Ghostty's opacity with native background blur and `0.9` (90%) op
 ## Temporary branding
 
 `assets/banner.png` is the README banner. `assets/logo.png` is the temporary app logo, and `assets/Telar.icns` is its macOS icon export for future app bundling. Running the bare Cargo binary does not install a custom Dock icon. Generation prompts are in `assets/PROMPTS.md`.
+
+## Validation and safety
+
+Run `scripts/check.sh` for formatting, all-target checks, strict Clippy, unit/integration tests and doctests with the locked dependency graph. For an isolated macOS runtime check:
+
+```sh
+cargo build --workspace --all-targets --locked
+python3 scripts/smoke.py
+```
+
+The smoke test uses a disposable database and hidden windows, executes a harmless composer command in a real PTY, splits panes, closes/reopens a workspace, restarts, and checks SQLite integrity and socket cleanup. It does not validate visual layout, live agent integrations, frame latency or throughput.
+
+Hook transport accepts one newline-delimited JSON message (at most 256 KiB) per connection, uses a bounded ordered queue, restricts socket permissions to `0600`, and shuts down with the application. Existing socket paths are never unlinked on startup. After a crash, verify no Telar instance is running before manually removing its stale `telar.sock`; otherwise hooks remain disabled with an error. Large or timed-out hook messages are rejected rather than buffered indefinitely.
+
+Terminal-originated OSC 52 clipboard **reads** are denied; explicit user paste still works. Terminal-originated clipboard writes remain supported. Persisted terminal/workspace IDs are migrated transactionally to non-reusing IDs; this keeps late events from addressing newly created sessions. See [the code review](CODE_REVIEW.md) for findings and remaining validation gaps.
+
+The 17 local `.claude/skills` links point to the user's `~/.codex/skills` installation. They must be recreated when cloning on another machine; skill contents are not vendored in this repository.

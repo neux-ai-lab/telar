@@ -45,7 +45,11 @@ pub struct Registry {
 }
 
 pub fn user_config_path() -> PathBuf {
-    dirs::home_dir().unwrap_or_default().join(".config").join("telar").join("agents.toml")
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".config")
+        .join("telar")
+        .join("agents.toml")
 }
 
 impl Registry {
@@ -86,12 +90,18 @@ impl Registry {
 
     pub fn match_process(&self, p: &ProcInfo) -> Option<&AgentDef> {
         let names = p.candidate_names();
-        self.agents.iter().find(|a| a.binaries.iter().any(|b| names.iter().any(|n| n == &b.to_lowercase())))
+        self.agents.iter().find(|a| {
+            a.binaries
+                .iter()
+                .any(|b| names.iter().any(|n| n == &b.to_lowercase()))
+        })
     }
 
     /// First agent found in the process list (ordered: foreground leader first).
     pub fn detect<'a>(&self, procs: &'a [ProcInfo]) -> Option<(&AgentDef, &'a ProcInfo)> {
-        procs.iter().find_map(|p| self.match_process(p).map(|a| (a, p)))
+        procs
+            .iter()
+            .find_map(|p| self.match_process(p).map(|a| (a, p)))
     }
 }
 
@@ -100,15 +110,33 @@ mod tests {
     use super::*;
 
     fn proc(name: &str, args: &[&str]) -> ProcInfo {
-        ProcInfo { pid: 1, ppid: 0, name: name.into(), args: args.iter().map(|s| s.to_string()).collect() }
+        ProcInfo {
+            pid: 1,
+            ppid: 0,
+            name: name.into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+        }
     }
 
     #[test]
     fn detects_agents() {
         let r = Registry::builtin();
-        assert_eq!(r.match_process(&proc("claude", &["claude"])).unwrap().id, "claude");
-        assert_eq!(r.match_process(&proc("node", &["node", "/x/bin/codex.js"])).unwrap().id, "codex");
-        assert_eq!(r.match_process(&proc("opencode", &["opencode"])).unwrap().id, "opencode");
+        assert_eq!(
+            r.match_process(&proc("claude", &["claude"])).unwrap().id,
+            "claude"
+        );
+        assert_eq!(
+            r.match_process(&proc("node", &["node", "/x/bin/codex.js"]))
+                .unwrap()
+                .id,
+            "codex"
+        );
+        assert_eq!(
+            r.match_process(&proc("opencode", &["opencode"]))
+                .unwrap()
+                .id,
+            "opencode"
+        );
         assert!(r.match_process(&proc("vim", &["vim", "a.rs"])).is_none());
     }
 

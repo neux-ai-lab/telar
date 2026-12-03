@@ -4,6 +4,7 @@ mod monitor;
 mod notify;
 mod theme;
 mod ui;
+mod workspace_state;
 
 use gpui::{
     App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
@@ -14,7 +15,8 @@ use app::*;
 
 fn main() {
     let mut config = telarterm_config::Config::load();
-    // Telar's window treatment overrides Ghostty's opacity, not its theme or keys.
+    // Keep Ghostty's fonts and ANSI palette, with Telar's black glass treatment.
+    config.background = telarterm_config::Rgb(0, 0, 0);
     config.background_opacity = 0.9;
     theme::init(&config);
     if std::env::var_os("TELAR_PRINT_CONFIG").is_some() {
@@ -34,10 +36,16 @@ fn main() {
             KeyBinding::new("cmd-n", AddWorkspace, None),
             KeyBinding::new("cmd-o", OpenFolder, None),
             KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-shift-p", OpenCommands, None),
+            KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
+            KeyBinding::new("cmd-alt-i", ToggleInspector, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus(vec![
-            Menu { name: "Telar".into(), items: vec![MenuItem::action("Quit Telar", Quit)] },
+            Menu {
+                name: "Telar".into(),
+                items: vec![MenuItem::action("Quit Telar", Quit)],
+            },
             Menu {
                 name: "Terminal".into(),
                 items: vec![
@@ -58,18 +66,30 @@ fn main() {
                     MenuItem::action("Previous workspace", PrevWorkspace),
                 ],
             },
+            Menu {
+                name: "View".into(),
+                items: vec![
+                    MenuItem::action("Commands…", OpenCommands),
+                    MenuItem::separator(),
+                    MenuItem::action("Toggle sidebar", ToggleSidebar),
+                    MenuItem::action("Toggle inspector", ToggleInspector),
+                ],
+            },
         ]);
 
-        let bounds = Bounds::centered(None, size(px(1320.), px(840.)), cx);
+        let hidden = std::env::var_os("TELAR_TEST_HIDDEN").is_some();
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                show: !hidden,
+                focus: !hidden,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Telar".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.), px(14.))),
                 }),
-                window_min_size: Some(size(px(720.), px(420.))),
+                window_min_size: Some(size(px(960.), px(560.))),
                 window_background: if config.background_opacity < 1.0 {
                     WindowBackgroundAppearance::Blurred
                 } else {
@@ -85,26 +105,44 @@ fn main() {
             },
         )
         .unwrap();
-        cx.activate(true);
+        if !hidden {
+            cx.activate(true);
+        }
     });
 }
 
 /// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup.
 fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx: &mut App) {
-    let Ok(ops) = std::env::var("TELAR_DEBUG_OPS") else { return };
+    let Ok(ops) = std::env::var("TELAR_DEBUG_OPS") else {
+        return;
+    };
     let view = view.clone();
     window
         .spawn(cx, async move |cx| {
             for op in ops.split(',') {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
                 let _ = cx.update(|window, cx| {
                     view.update(cx, |t, cx| match op.split_once(':').unwrap_or((op, "")) {
                         ("split", _) => t.split_right(window, cx),
+                        ("input", command) => {
+                            t.sync_focused_pane(window, cx);
+                            t.command_input.update(cx, |input, cx| {
+                                input.text = command.to_string();
+                                cx.emit(crate::input::InputEvent::Submit(command.to_string()));
+                            });
+                        }
                         ("new_ws", name) => t.add_workspace(name, window, cx),
                         ("close", _) => t.do_close_workspace(t.active, false, window, cx),
                         ("delete", _) => t.do_close_workspace(t.active, true, window, cx),
                         ("reopen", name) => {
-                            if let Some(id) = t.closed.iter().find(|w| name.is_empty() || w.name == name).map(|w| w.id) {
+                            if let Some(id) = t
+                                .closed
+                                .iter()
+                                .find(|w| name.is_empty() || w.name == name)
+                                .map(|w| w.id)
+                            {
                                 t.reopen_workspace(id, window, cx);
                             }
                         }
@@ -123,21 +161,31 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
     if let Ok(cmd) = std::env::var("TELAR_AUTORUN") {
         let view = view.clone();
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(800))
+                .await;
             let _ = view.update(cx, |t, cx| {
-                if let Some(e) = t.active_ws().and_then(|w| w.active_terminal()).and_then(|id| t.terms.get(&id)) {
+                if let Some(e) = t
+                    .active_ws()
+                    .and_then(|w| w.active_terminal())
+                    .and_then(|id| t.terms.get(&id))
+                {
                     e.view.read(cx).write_str(&format!("{cmd}\r"));
                 }
             });
         })
         .detach();
     }
-    if let Some(ms) = std::env::var("TELAR_DUMP_AFTER").ok().and_then(|v| v.parse::<u64>().ok()) {
+    if let Some(ms) = std::env::var("TELAR_DUMP_AFTER")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
         let view = view.clone();
         cx.spawn(async move |cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
             let _ = cx.update(|cx| {
                 let t = view.read(cx);
+                println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text.is_empty());
                 for (i, ws) in t.workspaces.iter().enumerate() {
                     println!("ws[{i}] {} terms={:?} panes={:?} focused={}{}", ws.rec.name, ws.terminals, ws.panes, ws.focused_pane, if i == t.active { " (active)" } else { "" });
                     for r in t.ws_repos(ws) {

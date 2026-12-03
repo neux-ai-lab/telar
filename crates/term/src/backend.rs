@@ -1,7 +1,7 @@
 //! PTY + terminal emulation (alacritty_terminal). No UI here.
 
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -67,8 +67,10 @@ impl Backend {
         let listener = Listener(tx);
 
         let mut env = opts.env;
-        env.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
-        env.entry("COLORTERM".into()).or_insert_with(|| "truecolor".into());
+        env.entry("TERM".into())
+            .or_insert_with(|| "xterm-256color".into());
+        env.entry("COLORTERM".into())
+            .or_insert_with(|| "truecolor".into());
         env.insert("TERM_PROGRAM".into(), "Telar".into());
 
         let pty_opts = tty::Options {
@@ -78,20 +80,41 @@ impl Backend {
             env,
         };
         let size = GridSize { cols: 80, rows: 24 };
-        let window_size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
-        let pty = tty::new(&pty_opts, window_size, 0).context("no se pudo crear el PTY")?;
+        let window_size = WindowSize {
+            num_lines: 24,
+            num_cols: 80,
+            cell_width: 8,
+            cell_height: 16,
+        };
+        let pty = tty::new(&pty_opts, window_size, 0).context("could not create PTY")?;
         let shell_pid = pty.child().id();
-        let raw = unsafe { libc::dup(pty.file().as_raw_fd()) };
-        anyhow::ensure!(raw >= 0, "PTY dup failed");
-        let pty_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        // The owned duplicate is close-on-exec: later shells must not inherit
+        // another terminal's master and keep that terminal alive after close.
+        let pty_fd = pty
+            .file()
+            .as_fd()
+            .try_clone_to_owned()
+            .context("could not duplicate PTY")?;
 
-        let config = Config { default_cursor_style: opts.cursor, ..Config::default() };
+        let config = Config {
+            default_cursor_style: opts.cursor,
+            ..Config::default()
+        };
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let sender = event_loop.channel();
         event_loop.spawn();
 
-        Ok((Self { term, sender, shell_pid, pty_fd, size: std::sync::Mutex::new(size) }, rx))
+        Ok((
+            Self {
+                term,
+                sender,
+                shell_pid,
+                pty_fd,
+                size: std::sync::Mutex::new(size),
+            },
+            rx,
+        ))
     }
 
     pub fn write(&self, bytes: impl Into<std::borrow::Cow<'static, [u8]>>) {
@@ -124,6 +147,7 @@ impl Backend {
 
     /// Process group leader running in the foreground of the PTY (e.g. `claude`, `vim`).
     pub fn foreground_pid(&self) -> Option<u32> {
+        // SAFETY: pty_fd is an owned, live duplicate of this PTY master.
         let pgrp = unsafe { libc::tcgetpgrp(self.pty_fd.as_raw_fd()) };
         (pgrp > 0).then_some(pgrp as u32)
     }

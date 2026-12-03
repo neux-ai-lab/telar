@@ -45,17 +45,26 @@ fn short_cmd(p: &ProcInfo) -> String {
         .enumerate()
         .map(|(i, a)| {
             if i == 0 || a.contains('/') {
-                std::path::Path::new(a).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| a.clone())
+                std::path::Path::new(a)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| a.clone())
             } else {
                 a.clone()
             }
         })
         .collect();
     let s = args.join(" ");
-    if s.is_empty() { p.name.clone() } else { s.chars().take(48).collect() }
+    if s.is_empty() {
+        p.name.clone()
+    } else {
+        s.chars().take(48).collect()
+    }
 }
 
-const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "nu", "login"];
+const SHELLS: &[&str] = &[
+    "zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "nu", "login",
+];
 
 pub fn is_shell(name: &str) -> bool {
     SHELLS.contains(&name.trim_start_matches('-'))
@@ -73,17 +82,35 @@ pub fn scan(targets: &[ScanTarget]) -> ScanResult {
         // its child. A configured `command` (e.g. fish) is the PTY child itself.
         let is_login = sys::name(t.shell_pid).is_some_and(|n| n == "login");
         let shell = if is_login {
-            sys::children(t.shell_pid).into_iter().find(|p| sys::name(*p).is_some_and(|n| is_shell(&n))).unwrap_or(t.shell_pid)
+            sys::children(t.shell_pid)
+                .into_iter()
+                .find(|p| sys::name(*p).is_some_and(|n| is_shell(&n)))
+                .unwrap_or(t.shell_pid)
         } else {
             t.shell_pid
         };
         let fg: Vec<ProcInfo> = match t.fg_pid {
-            Some(fg) if fg != t.shell_pid && fg != shell => sys::tree(fg).into_iter().filter_map(sys::info).collect(),
+            Some(fg) if fg != t.shell_pid && fg != shell => {
+                sys::tree(fg).into_iter().filter_map(sys::info).collect()
+            }
             _ => vec![],
         };
         // A nested shell in the foreground (e.g. `bash`) counts as idle too.
-        let fg = if fg.first().is_some_and(|p| is_shell(&p.name) && fg.len() == 1) { vec![] } else { fg };
-        res.terms.insert(t.term_id, TermScan { fg, cwd: sys::cwd(shell) });
+        let fg = if fg
+            .first()
+            .is_some_and(|p| is_shell(&p.name) && fg.len() == 1)
+        {
+            vec![]
+        } else {
+            fg
+        };
+        res.terms.insert(
+            t.term_id,
+            TermScan {
+                fg,
+                cwd: sys::cwd(shell),
+            },
+        );
     }
     let roots: HashMap<u32, i64> = targets.iter().map(|t| (t.shell_pid, t.term_id)).collect();
     let mut seen = std::collections::HashSet::new();
@@ -91,8 +118,13 @@ pub fn scan(targets: &[ScanTarget]) -> ScanResult {
         if !seen.insert((lp.port, lp.pid)) {
             continue;
         }
-        let Some(info) = sys::info(lp.pid) else { continue };
-        let owner = pid_owner.get(&lp.pid).copied().or_else(|| sys::owning_root(lp.pid, &roots));
+        let Some(info) = sys::info(lp.pid) else {
+            continue;
+        };
+        let owner = pid_owner
+            .get(&lp.pid)
+            .copied()
+            .or_else(|| sys::owning_root(lp.pid, &roots));
         res.ports.push(PortInfo {
             port: lp.port,
             pid: lp.pid,
@@ -104,6 +136,7 @@ pub fn scan(targets: &[ScanTarget]) -> ScanResult {
     }
     // Same port can be bound by several pids (prefork servers): keep the first per port+owner.
     res.ports.sort_by_key(|p| (p.port, p.pid));
-    res.ports.dedup_by(|a, b| a.port == b.port && a.owner == b.owner);
+    res.ports
+        .dedup_by(|a, b| a.port == b.port && a.owner == b.owner);
     res
 }

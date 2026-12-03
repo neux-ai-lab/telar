@@ -37,18 +37,56 @@ pub fn to_esc(ks: &Keystroke, mode: TermMode, option: OptionAsAlt) -> Option<Vec
         }
     };
     let tilde = |n: u8| -> Vec<u8> {
-        if modp > 1 { format!("\x1b[{n};{modp}~").into_bytes() } else { format!("\x1b[{n}~").into_bytes() }
+        if modp > 1 {
+            format!("\x1b[{n};{modp}~").into_bytes()
+        } else {
+            format!("\x1b[{n}~").into_bytes()
+        }
     };
 
     let bytes = match ks.key.as_str() {
-        "enter" => if m.alt { b"\x1b\r".to_vec() } else if m.shift { b"\x1b[13;2u".to_vec() } else { b"\r".to_vec() },
-        "tab" => if m.shift { b"\x1b[Z".to_vec() } else { b"\t".to_vec() },
-        "backspace" => if m.alt { b"\x1b\x7f".to_vec() } else if m.control { b"\x08".to_vec() } else { b"\x7f".to_vec() },
+        "enter" => {
+            if m.alt {
+                b"\x1b\r".to_vec()
+            } else if m.shift {
+                b"\x1b[13;2u".to_vec()
+            } else {
+                b"\r".to_vec()
+            }
+        }
+        "tab" => {
+            if m.shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                b"\t".to_vec()
+            }
+        }
+        "backspace" => {
+            if m.alt {
+                b"\x1b\x7f".to_vec()
+            } else if m.control {
+                b"\x08".to_vec()
+            } else {
+                b"\x7f".to_vec()
+            }
+        }
         "escape" => b"\x1b".to_vec(),
         "up" => csi('A'),
         "down" => csi('B'),
-        "right" => if m.alt && modp == 3 { b"\x1bf".to_vec() } else { csi('C') },
-        "left" => if m.alt && modp == 3 { b"\x1bb".to_vec() } else { csi('D') },
+        "right" => {
+            if m.alt && modp == 3 {
+                b"\x1bf".to_vec()
+            } else {
+                csi('C')
+            }
+        }
+        "left" => {
+            if m.alt && modp == 3 {
+                b"\x1bb".to_vec()
+            } else {
+                csi('D')
+            }
+        }
         "home" => csi('H'),
         "end" => csi('F'),
         "pageup" => tilde(5),
@@ -89,7 +127,11 @@ pub fn to_esc(ks: &Keystroke, mode: TermMode, option: OptionAsAlt) -> Option<Vec
         }
         // Option as Meta for ASCII keys (readline word movement, etc.).
         key if option_meta && key.len() == 1 && key.is_ascii() => {
-            let k = if m.shift { key.to_ascii_uppercase() } else { key.to_string() };
+            let k = if m.shift {
+                key.to_ascii_uppercase()
+            } else {
+                key.to_string()
+            };
             let mut v = vec![0x1b];
             v.extend_from_slice(k.as_bytes());
             v
@@ -113,7 +155,10 @@ mod tests {
         let off = OptionAsAlt::Off;
         assert_eq!(to_esc(&ks("ctrl-c"), e, off), Some(vec![3]));
         assert_eq!(to_esc(&ks("enter"), e, off), Some(b"\r".to_vec()));
-        assert_eq!(to_esc(&ks("up"), TermMode::APP_CURSOR, off), Some(b"\x1bOA".to_vec()));
+        assert_eq!(
+            to_esc(&ks("up"), TermMode::APP_CURSOR, off),
+            Some(b"\x1bOA".to_vec())
+        );
         assert_eq!(to_esc(&ks("up"), e, off), Some(b"\x1b[A".to_vec()));
         assert_eq!(to_esc(&ks("a"), e, off), None);
         assert_eq!(to_esc(&ks("cmd-c"), e, off), None);

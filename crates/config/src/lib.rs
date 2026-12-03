@@ -18,7 +18,7 @@ impl Rgb {
             3 => {
                 let x = u32::from_str_radix(h, 16).ok()?;
                 let (r, g, b) = ((x >> 8) & 0xf, (x >> 4) & 0xf, x & 0xf);
-                (r * 17) << 16 | (g * 17) << 8 | b * 17
+                (r * 17) << 16 | (g * 17) << 8 | (b * 17)
             }
             _ => return None,
         };
@@ -118,7 +118,10 @@ fn parse_entries(src: &str) -> Vec<(String, String)> {
             }
             let (k, v) = l.split_once('=')?;
             let v = v.trim();
-            let v = v.strip_prefix('"').and_then(|x| x.strip_suffix('"')).unwrap_or(v);
+            let v = v
+                .strip_prefix('"')
+                .and_then(|x| x.strip_suffix('"'))
+                .unwrap_or(v);
             Some((k.trim().to_string(), v.to_string()))
         })
         .collect()
@@ -134,7 +137,9 @@ fn expand_home(p: &str) -> PathBuf {
 /// Default Ghostty config locations, in load order (later wins).
 pub fn ghostty_config_paths() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
     vec![
         xdg.join("ghostty").join("config"),
         home.join("Library/Application Support/com.mitchellh.ghostty/config"),
@@ -143,7 +148,9 @@ pub fn ghostty_config_paths() -> Vec<PathBuf> {
 
 pub fn theme_dirs() -> Vec<PathBuf> {
     let home = dirs::home_dir().unwrap_or_default();
-    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
     vec![
         xdg.join("ghostty").join("themes"),
         PathBuf::from("/Applications/Ghostty.app/Contents/Resources/ghostty/themes"),
@@ -156,13 +163,19 @@ fn collect(path: &Path, out: &mut Vec<(String, String)>, sources: &mut Vec<PathB
     if depth > 8 {
         return;
     }
-    let Ok(src) = std::fs::read_to_string(path) else { return };
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return;
+    };
     sources.push(path.to_path_buf());
     let mut includes = vec![];
     for (k, v) in parse_entries(&src) {
         if k == "config-file" {
             let p = expand_home(v.trim_start_matches('?'));
-            let p = if p.is_relative() { path.parent().unwrap_or(Path::new("/")).join(p) } else { p };
+            let p = if p.is_relative() {
+                path.parent().unwrap_or(Path::new("/")).join(p)
+            } else {
+                p
+            };
             includes.push(p);
         } else {
             out.push((k, v));
@@ -192,6 +205,16 @@ fn resolve_theme(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
 
+fn valid_padding(value: &str) -> Option<f32> {
+    value
+        .split(',')
+        .next()?
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite() && (0.0..=256.0).contains(v))
+}
+
 impl Config {
     /// Load the user's Ghostty config. Never fails: missing files give Telar defaults.
     pub fn load() -> Self {
@@ -204,16 +227,24 @@ impl Config {
         for p in paths {
             collect(p, &mut entries, &mut sources, 0);
         }
-        let mut cfg = Config { sources, ..Config::default() };
+        let mut cfg = Config {
+            sources,
+            ..Config::default()
+        };
         // The theme goes first; explicit colors in the config override it.
-        if let Some(theme) = entries.iter().rev().find(|(k, _)| k == "theme").map(|(_, v)| v.clone()) {
+        if let Some(theme) = entries
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "theme")
+            .map(|(_, v)| v.clone())
+        {
             cfg.theme_name = Some(theme.clone());
-            if let Some(tp) = resolve_theme(&theme, theme_dirs) {
-                if let Ok(src) = std::fs::read_to_string(&tp) {
-                    cfg.sources.push(tp);
-                    for (k, v) in parse_entries(&src) {
-                        cfg.apply(&k, &v);
-                    }
+            if let Some(tp) = resolve_theme(&theme, theme_dirs)
+                && let Ok(src) = std::fs::read_to_string(&tp)
+            {
+                cfg.sources.push(tp);
+                for (k, v) in parse_entries(&src) {
+                    cfg.apply(&k, &v);
                 }
             }
         }
@@ -240,21 +271,38 @@ impl Config {
             "foreground" => self.foreground = color().unwrap_or(self.foreground),
             "cursor-color" => self.cursor_color = color().or(self.cursor_color),
             "cursor-text" => self.cursor_text = color().or(self.cursor_text),
-            "selection-background" => self.selection_background = color().or(self.selection_background),
-            "selection-foreground" => self.selection_foreground = color().or(self.selection_foreground),
+            "selection-background" => {
+                self.selection_background = color().or(self.selection_background)
+            }
+            "selection-foreground" => {
+                self.selection_foreground = color().or(self.selection_foreground)
+            }
             "palette" => {
-                if let Some((i, c)) = v.split_once('=') {
-                    if let (Ok(i), Some(c)) = (i.trim().parse::<usize>(), Rgb::parse(c)) {
-                        if i < 16 {
-                            self.palette[i] = Some(c);
-                        }
-                    }
+                if let Some((i, c)) = v.split_once('=')
+                    && let (Ok(i), Some(c)) = (i.trim().parse::<usize>(), Rgb::parse(c))
+                    && i < 16
+                {
+                    self.palette[i] = Some(c);
                 }
             }
-            "font-size" => self.font_size = v.parse().unwrap_or(self.font_size),
-            "background-opacity" => self.background_opacity = v.parse::<f32>().map(|x| x.clamp(0.0, 1.0)).unwrap_or(1.0),
-            "window-padding-x" => self.padding_x = v.split(',').next().and_then(|x| x.trim().parse().ok()).unwrap_or(self.padding_x),
-            "window-padding-y" => self.padding_y = v.split(',').next().and_then(|x| x.trim().parse().ok()).unwrap_or(self.padding_y),
+            "font-size" => {
+                if let Ok(size) = v.parse::<f32>()
+                    && size.is_finite()
+                    && (4.0..=256.0).contains(&size)
+                {
+                    self.font_size = size;
+                }
+            }
+            "background-opacity" => {
+                self.background_opacity = v
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .map(|x| x.clamp(0.0, 1.0))
+                    .unwrap_or(self.background_opacity)
+            }
+            "window-padding-x" => self.padding_x = valid_padding(v).unwrap_or(self.padding_x),
+            "window-padding-y" => self.padding_y = valid_padding(v).unwrap_or(self.padding_y),
             "cursor-style" => {
                 self.cursor_style = match v {
                     "bar" => CursorStyle::Bar,
@@ -351,6 +399,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_nonfinite_and_invalid_geometry() {
+        for value in ["NaN", "inf", "-inf", "-1", "0", "99999999"] {
+            let mut config = Config::default();
+            config.apply("font-size", value);
+            assert_eq!(config.font_size, Config::default().font_size);
+        }
+        for value in ["NaN", "inf", "-1", "99999999"] {
+            let mut config = Config::default();
+            config.apply("window-padding-x", value);
+            config.apply("window-padding-y", value);
+            assert_eq!(config.padding_x, Config::default().padding_x);
+            assert_eq!(config.padding_y, Config::default().padding_y);
+        }
+        let mut config = Config::default();
+        config.apply("background-opacity", "NaN");
+        assert_eq!(config.background_opacity, 1.0);
+    }
+
+    #[test]
     fn user_like_config() {
         let dir = tempfile::tempdir().unwrap();
         let themes = dir.path().join("themes");
@@ -371,11 +438,18 @@ mod tests {
         let c = Config::load_from(&[cfg_path], &[themes]);
         assert_eq!(c.font_family, "IosevkaTerm NF");
         assert_eq!(c.font_size, 15.0, "config-file include wins");
-        assert_eq!(c.background, Rgb(0x0b, 0x0a, 0x10), "explicit background overrides theme");
+        assert_eq!(
+            c.background,
+            Rgb(0x0b, 0x0a, 0x10),
+            "explicit background overrides theme"
+        );
         assert_eq!(c.foreground, Rgb(0xe0, 0xde, 0xf4));
         assert_eq!(c.palette[1], Some(Rgb(0xeb, 0x6f, 0x92)));
         assert_eq!(c.selection_background, Some(Rgb(0x40, 0x3d, 0x52)));
-        assert_eq!(c.command, Some(("/opt/homebrew/bin/fish".into(), vec!["--login".into()])));
+        assert_eq!(
+            c.command,
+            Some(("/opt/homebrew/bin/fish".into(), vec!["--login".into()]))
+        );
         assert_eq!(c.background_opacity, 0.95);
         assert_eq!((c.padding_x, c.padding_y), (10.0, 10.0));
         assert!(c.copy_on_select);
@@ -403,7 +477,11 @@ keybind = cmd+d=unbind
 keybind = all:ctrl+c=text:overridden
 config-file = keyboard-extra
 "#;
-        std::fs::write(dir.path().join("keyboard-extra"), "keybind = enter=text:wrong\nmacos-option-as-alt = true\n").unwrap();
+        std::fs::write(
+            dir.path().join("keyboard-extra"),
+            "keybind = enter=text:wrong\nmacos-option-as-alt = true\n",
+        )
+        .unwrap();
         std::fs::write(&path, format!("{visual}{keyboard}")).unwrap();
         let mut imported = Config::load_from(std::slice::from_ref(&path), &[]);
         // Included files remain tracked, even when they only contain ignored settings.
@@ -423,6 +501,9 @@ config-file = keyboard-extra
     fn theme_light_dark_pair() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Night"), "background = #000000\n").unwrap();
-        assert_eq!(resolve_theme("light:Day,dark:Night", &[dir.path().into()]), Some(dir.path().join("Night")));
+        assert_eq!(
+            resolve_theme("light:Day,dark:Night", &[dir.path().into()]),
+            Some(dir.path().join("Night"))
+        );
     }
 }

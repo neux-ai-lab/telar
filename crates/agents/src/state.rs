@@ -55,6 +55,9 @@ pub struct AgentTracker {
     /// Short context: current tool, notification text...
     pub detail: Option<String>,
     pub subagents: Vec<SubAgent>,
+    /// Successful file edit/write hooks observed in this session (not a Git diff).
+    pub touched_files: Vec<String>,
+    pub last_hook: Option<String>,
     /// Hooks are authoritative once one has been received for the current agent session.
     pub hooks_active: bool,
     pub since: Instant,
@@ -68,6 +71,8 @@ impl Default for AgentTracker {
             state: AgentState::Idle,
             detail: None,
             subagents: vec![],
+            touched_files: vec![],
+            last_hook: None,
             hooks_active: false,
             since: Instant::now(),
         }
@@ -91,12 +96,18 @@ impl AgentTracker {
     /// Result of the periodic process scan. Returns true if something changed.
     pub fn on_detect(&mut self, found: Option<(&str, u32)>) -> bool {
         match (found, self.agent_id.as_deref()) {
-            (Some((id, pid)), Some(cur)) if cur == id => {
+            (Some((id, pid)), Some(cur))
+                if cur == id && self.pid.is_none_or(|current| current == pid) =>
+            {
                 self.pid = Some(pid);
                 false
             }
             (Some((id, pid)), _) => {
-                *self = Self { agent_id: Some(id.into()), pid: Some(pid), ..Self::default() };
+                *self = Self {
+                    agent_id: Some(id.into()),
+                    pid: Some(pid),
+                    ..Self::default()
+                };
                 true
             }
             (None, Some(_)) => {
@@ -109,7 +120,55 @@ impl AgentTracker {
 
     /// Event delivered by `telar-hook`. `source` = "claude" | "codex" | "opencode".
     pub fn on_hook(&mut self, source: &str, ev: &Value) -> bool {
+        let recognized = match source {
+            "claude" => matches!(
+                ev["hook_event_name"].as_str(),
+                Some(
+                    "SessionStart"
+                        | "UserPromptSubmit"
+                        | "PreToolUse"
+                        | "PostToolUse"
+                        | "SubagentStart"
+                        | "SubagentStop"
+                        | "PermissionRequest"
+                        | "StopFailure"
+                        | "Notification"
+                        | "Stop"
+                        | "SessionEnd"
+                )
+            ),
+            "codex" => matches!(
+                ev["type"].as_str(),
+                Some("agent-turn-complete" | "approval-requested")
+            ),
+            "opencode" => matches!(
+                ev["type"].as_str(),
+                Some(
+                    "session.idle"
+                        | "session.busy"
+                        | "session.error"
+                        | "permission.updated"
+                        | "permission.asked"
+                )
+            ),
+            _ => false,
+        };
+        if !recognized
+            || self
+                .agent_id
+                .as_deref()
+                .is_some_and(|id| matches!(id, "claude" | "codex" | "opencode") && id != source)
+        {
+            return false;
+        }
+        // Keep only recent completed subagents; running work remains visible.
+        self.subagents
+            .retain(|s| s.running || s.finished.is_some_and(|f| f.elapsed() < SUBAGENT_LINGER));
         self.hooks_active = true;
+        self.last_hook = ev["hook_event_name"]
+            .as_str()
+            .or_else(|| ev["type"].as_str())
+            .map(String::from);
         if self.agent_id.is_none() {
             self.agent_id = Some(source.to_string());
         }
@@ -128,6 +187,7 @@ impl AgentTracker {
         match name {
             "SessionStart" => {
                 self.subagents.clear();
+                self.touched_files.clear();
                 self.detail = None;
                 self.set_state(AgentState::Idle);
             }
@@ -136,13 +196,23 @@ impl AgentTracker {
                 self.set_state(AgentState::Running);
             }
             "PreToolUse" => {
-                self.detail = Some(tool.to_string()).filter(|t| !t.is_empty());
+                self.detail = Some(match ev["tool_input"]["file_path"].as_str() {
+                    Some(path) => format!("{tool} · {path}"),
+                    None => tool.to_string(),
+                })
+                .filter(|t| !t.is_empty());
                 if is_task {
                     let input = &ev["tool_input"];
                     self.subagents.push(SubAgent {
-                        key: ev["tool_use_id"].as_str().map(Into::into).unwrap_or_else(|| format!("task-{}", self.subagents.len())),
+                        key: ev["tool_use_id"]
+                            .as_str()
+                            .map(Into::into)
+                            .unwrap_or_else(|| format!("task-{}", self.subagents.len())),
                         agent_id: None,
-                        label: input["description"].as_str().unwrap_or("sub-agente").to_string(),
+                        label: input["description"]
+                            .as_str()
+                            .unwrap_or("subagent")
+                            .to_string(),
                         kind: input["subagent_type"].as_str().map(Into::into),
                         running: true,
                         started: Instant::now(),
@@ -152,16 +222,33 @@ impl AgentTracker {
                 self.set_state(AgentState::Running);
             }
             "PostToolUse" => {
-                if is_task
-                    && let Some(id) = ev["tool_use_id"].as_str() {
-                        self.finish_subagent(|s| s.key == id);
+                if matches!(tool, "Edit" | "Write" | "MultiEdit" | "NotebookEdit")
+                    && ev["tool_response"]["is_error"] != true
+                    && ev["is_error"] != true
+                    && let Some(path) = ev["tool_input"]["file_path"]
+                        .as_str()
+                        .or_else(|| ev["tool_input"]["notebook_path"].as_str())
+                    && !path.is_empty()
+                    && !self.touched_files.iter().any(|p| p == path)
+                {
+                    if self.touched_files.len() == 128 {
+                        self.touched_files.remove(0);
                     }
+                    self.touched_files.push(path.to_string());
+                }
+                if is_task && let Some(id) = ev["tool_use_id"].as_str() {
+                    self.finish_subagent(|s| s.key == id);
+                }
                 self.set_state(AgentState::Running);
             }
             "SubagentStart" => {
                 let id = ev["agent_id"].as_str().unwrap_or_default().to_string();
                 let kind = ev["agent_type"].as_str().map(String::from);
-                if let Some(s) = self.subagents.iter_mut().find(|s| s.running && s.agent_id.is_none()) {
+                if let Some(s) = self
+                    .subagents
+                    .iter_mut()
+                    .find(|s| s.running && s.agent_id.is_none())
+                {
                     s.agent_id = Some(id);
                     if s.kind.is_none() {
                         s.kind = kind;
@@ -170,7 +257,7 @@ impl AgentTracker {
                     self.subagents.push(SubAgent {
                         key: id.clone(),
                         agent_id: Some(id),
-                        label: kind.clone().unwrap_or_else(|| "sub-agente".into()),
+                        label: kind.clone().unwrap_or_else(|| "subagent".into()),
                         kind,
                         running: true,
                         started: Instant::now(),
@@ -180,13 +267,15 @@ impl AgentTracker {
             }
             "SubagentStop" => {
                 let id = ev["agent_id"].as_str().map(String::from);
-                let matched = id.as_ref().is_some_and(|id| self.finish_subagent(|s| s.agent_id.as_deref() == Some(id)));
+                let matched = id
+                    .as_ref()
+                    .is_some_and(|id| self.finish_subagent(|s| s.agent_id.as_deref() == Some(id)));
                 if !matched {
                     self.finish_subagent(|s| s.running);
                 }
             }
             "PermissionRequest" => {
-                self.detail = Some(format!("permission: {tool}")).filter(|_| !tool.is_empty());
+                self.detail = (!tool.is_empty()).then(|| format!("permission: {tool}"));
                 self.set_state(AgentState::Waiting);
             }
             "StopFailure" => {
@@ -216,7 +305,9 @@ impl AgentTracker {
     fn on_codex(&mut self, ev: &Value) -> bool {
         match ev["type"].as_str().unwrap_or_default() {
             "agent-turn-complete" => {
-                self.detail = ev["last-assistant-message"].as_str().map(|s| s.chars().take(80).collect());
+                self.detail = ev["last-assistant-message"]
+                    .as_str()
+                    .map(|s| s.chars().take(80).collect());
                 self.set_state(AgentState::Done)
             }
             "approval-requested" => self.set_state(AgentState::Waiting),
@@ -227,7 +318,9 @@ impl AgentTracker {
     fn on_opencode(&mut self, ev: &Value) -> bool {
         match ev["type"].as_str().unwrap_or_default() {
             "session.idle" => self.set_state(AgentState::Done),
-            "session.busy" | "message.updated" | "tool.execute.before" => self.set_state(AgentState::Running),
+            "session.busy" | "message.updated" | "tool.execute.before" => {
+                self.set_state(AgentState::Running)
+            }
             "permission.updated" | "permission.asked" => self.set_state(AgentState::Waiting),
             "session.error" => self.set_state(AgentState::Error),
             _ => false,
@@ -250,7 +343,10 @@ impl AgentTracker {
             return false;
         }
         let recent: Vec<&String> = tail.iter().rev().take(14).collect();
-        let has = |pats: &[String]| pats.iter().any(|p| recent.iter().any(|l| l.contains(p.as_str())));
+        let has = |pats: &[String]| {
+            pats.iter()
+                .any(|p| recent.iter().any(|l| l.contains(p.as_str())))
+        };
         let next = if has(&def.waiting_patterns) {
             AgentState::Waiting
         } else if has(&def.busy_patterns) || since_output < Duration::from_millis(1500) {
@@ -273,7 +369,9 @@ impl AgentTracker {
     }
 
     pub fn visible_subagents(&self) -> impl Iterator<Item = &SubAgent> {
-        self.subagents.iter().filter(|s| s.running || s.finished.is_some_and(|f| f.elapsed() < SUBAGENT_LINGER))
+        self.subagents
+            .iter()
+            .filter(|s| s.running || s.finished.is_some_and(|f| f.elapsed() < SUBAGENT_LINGER))
     }
 
     pub fn running_subagents(&self) -> usize {
@@ -288,17 +386,80 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn custom_agent_ids_can_use_a_builtin_hook_protocol() {
+        let mut tracker = AgentTracker::default();
+        tracker.on_detect(Some(("custom-claude", 42)));
+        assert!(tracker.on_hook("claude", &json!({"hook_event_name":"UserPromptSubmit"})));
+        assert_eq!(tracker.agent_id.as_deref(), Some("custom-claude"));
+        assert_eq!(tracker.state, AgentState::Running);
+    }
+
+    #[test]
+    fn foreign_or_unknown_hooks_do_not_override_current_agent() {
+        let mut t = AgentTracker::default();
+        t.on_detect(Some(("claude", 42)));
+        assert!(!t.on_hook("codex", &json!({"type":"agent-turn-complete"})));
+        assert!(!t.on_hook("claude", &json!({"hook_event_name":"Unknown"})));
+        assert!(!t.on_hook("unknown", &json!({"type":"session.busy"})));
+        assert_eq!(t.agent_id.as_deref(), Some("claude"));
+        assert_eq!(t.state, AgentState::Idle);
+        assert!(!t.hooks_active);
+    }
+
+    #[test]
+    fn touched_files_only_include_successful_edit_hooks() {
+        let mut tracker = AgentTracker::default();
+        let mut event = json!({"hook_event_name":"PreToolUse", "tool_name":"Edit", "tool_input":{"file_path":"/repo/app.rs"}});
+        tracker.on_hook("claude", &event);
+        assert!(tracker.touched_files.is_empty());
+        event["hook_event_name"] = json!("PostToolUse");
+        tracker.on_hook("claude", &event);
+        tracker.on_hook("claude", &event);
+        assert_eq!(tracker.touched_files, ["/repo/app.rs"]);
+        assert_eq!(tracker.last_hook.as_deref(), Some("PostToolUse"));
+        event["tool_input"]["file_path"] = json!("/repo/failed.rs");
+        event["tool_response"] = json!({"is_error":true});
+        tracker.on_hook("claude", &event);
+        assert_eq!(tracker.touched_files.len(), 1);
+        event["tool_name"] = json!("Read");
+        event["tool_response"] = json!({});
+        tracker.on_hook("claude", &event);
+        assert_eq!(tracker.touched_files.len(), 1);
+        tracker.on_hook("claude", &json!({"hook_event_name":"SessionStart"}));
+        assert!(tracker.touched_files.is_empty());
+    }
+
+    #[test]
+    fn process_restart_clears_previous_session_details() {
+        let mut tracker = AgentTracker::default();
+        tracker.on_detect(Some(("claude", 10)));
+        tracker.touched_files.push("old.rs".into());
+        assert!(tracker.on_detect(Some(("claude", 11))));
+        assert!(tracker.touched_files.is_empty());
+        assert_eq!(tracker.pid, Some(11));
+    }
+
+    #[test]
     fn claude_lifecycle_with_subagents() {
         let mut t = AgentTracker::default();
         t.on_detect(Some(("claude", 10)));
         t.on_hook("claude", &json!({"hook_event_name":"UserPromptSubmit"}));
         assert_eq!(t.state, AgentState::Running);
-        t.on_hook("claude", &json!({"hook_event_name":"PreToolUse","tool_name":"Task","tool_use_id":"tu1",
-            "tool_input":{"description":"Find tests","subagent_type":"Explore"}}));
-        t.on_hook("claude", &json!({"hook_event_name":"SubagentStart","agent_id":"a1","agent_type":"Explore"}));
+        t.on_hook(
+            "claude",
+            &json!({"hook_event_name":"PreToolUse","tool_name":"Task","tool_use_id":"tu1",
+            "tool_input":{"description":"Find tests","subagent_type":"Explore"}}),
+        );
+        t.on_hook(
+            "claude",
+            &json!({"hook_event_name":"SubagentStart","agent_id":"a1","agent_type":"Explore"}),
+        );
         assert_eq!(t.running_subagents(), 1);
         assert_eq!(t.subagents[0].label, "Find tests");
-        t.on_hook("claude", &json!({"hook_event_name":"SubagentStop","agent_id":"a1"}));
+        t.on_hook(
+            "claude",
+            &json!({"hook_event_name":"SubagentStop","agent_id":"a1"}),
+        );
         assert_eq!(t.running_subagents(), 0);
         t.on_hook("claude", &json!({"hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}));
         assert_eq!(t.state, AgentState::Waiting);

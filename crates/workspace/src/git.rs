@@ -22,7 +22,11 @@ impl Worktree {
         match (&self.branch, &self.head) {
             (Some(b), _) => b.clone(),
             (None, Some(h)) => format!("detached {}", &h[..h.len().min(7)]),
-            _ => self.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+            _ => self
+                .path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
         }
     }
 }
@@ -45,9 +49,9 @@ pub fn parse_worktree_porcelain(out: &str) -> Vec<Worktree> {
                     })
                 }
                 "HEAD" => wt.iter_mut().for_each(|w| w.head = Some(val.to_string())),
-                "branch" => wt
-                    .iter_mut()
-                    .for_each(|w| w.branch = Some(val.trim_start_matches("refs/heads/").to_string())),
+                "branch" => wt.iter_mut().for_each(|w| {
+                    w.branch = Some(val.trim_start_matches("refs/heads/").to_string())
+                }),
                 "locked" => wt.iter_mut().for_each(|w| w.locked = true),
                 "prunable" => wt.iter_mut().for_each(|w| w.prunable = true),
                 "bare" => wt = None,
@@ -80,7 +84,11 @@ pub fn is_repo(dir: &Path) -> bool {
 
 /// Main working tree of the repository containing `dir` (same for all its worktrees).
 pub fn main_repo(dir: &Path) -> Option<PathBuf> {
-    let common = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
+    let common = git(
+        dir,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .ok()?;
     let common = PathBuf::from(common.trim());
     if common.file_name().is_some_and(|n| n == ".git") {
         common.parent().map(Path::to_path_buf)
@@ -92,29 +100,105 @@ pub fn main_repo(dir: &Path) -> Option<PathBuf> {
 
 /// Top-level of the repository containing `dir`.
 pub fn toplevel(dir: &Path) -> Option<PathBuf> {
-    git(dir, &["rev-parse", "--show-toplevel"]).ok().map(|s| PathBuf::from(s.trim()))
+    git(dir, &["rev-parse", "--show-toplevel"])
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
 }
 
 pub fn worktrees(repo: &Path) -> Vec<Worktree> {
-    git(repo, &["worktree", "list", "--porcelain"]).map(|o| parse_worktree_porcelain(&o)).unwrap_or_default()
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => parse_worktree_nul(&out.stdout),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_worktree_nul(out: &[u8]) -> Vec<Worktree> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut list = Vec::new();
+    let mut current: Option<Worktree> = None;
+    for field in out.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            if let Some(worktree) = current.take() {
+                list.push(worktree);
+            }
+        } else if let Some(path) = field.strip_prefix(b"worktree ") {
+            current = Some(Worktree {
+                path: PathBuf::from(std::ffi::OsString::from_vec(path.to_vec())),
+                branch: None,
+                head: None,
+                is_main: list.is_empty(),
+                locked: false,
+                prunable: false,
+            });
+        } else if field == b"bare" {
+            current = None;
+        } else if let Some(worktree) = current.as_mut() {
+            if let Some(head) = field.strip_prefix(b"HEAD ") {
+                worktree.head = Some(String::from_utf8_lossy(head).into_owned());
+            } else if let Some(branch) = field.strip_prefix(b"branch refs/heads/") {
+                worktree.branch = Some(String::from_utf8_lossy(branch).into_owned());
+            } else if field == b"locked" || field.starts_with(b"locked ") {
+                worktree.locked = true;
+            } else if field == b"prunable" || field.starts_with(b"prunable ") {
+                worktree.prunable = true;
+            }
+        }
+    }
+    if let Some(worktree) = current {
+        list.push(worktree);
+    }
+    list
 }
 
 pub fn current_branch(dir: &Path) -> Option<String> {
-    git(dir, &["branch", "--show-current"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    git(dir, &["branch", "--show-current"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// Default location for new worktrees: `<parent>/<repo>.worktrees/<branch>`.
 pub fn default_worktree_path(repo: &Path, branch: &str) -> PathBuf {
-    let name = repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
-    let safe: String = branch.chars().map(|c| if c == '/' { '-' } else { c }).collect();
-    repo.parent().unwrap_or(repo).join(format!("{name}.worktrees")).join(safe)
+    let name = repo
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "repo".into());
+    let safe: String = branch
+        .chars()
+        .map(|c| if c == '/' { '-' } else { c })
+        .collect();
+    repo.parent()
+        .unwrap_or(repo)
+        .join(format!("{name}.worktrees"))
+        .join(safe)
 }
 
 /// `git worktree add`, creating `branch` if it doesn't exist yet.
 pub fn add_worktree(repo: &Path, branch: &str) -> Result<PathBuf> {
+    // Validate before deriving a filesystem path or passing branch as an option.
+    // This rejects traversal (..), absolute names, empty names and leading '-'.
+    git(repo, &["check-ref-format", "--branch", branch])?;
+    anyhow::ensure!(
+        !branch.starts_with('@'),
+        "branch shorthand is not supported"
+    );
     let path = default_worktree_path(repo, branch);
     let p = path.to_string_lossy().to_string();
-    let exists = git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
+    let exists = git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok();
     if exists {
         git(repo, &["worktree", "add", &p, branch])?;
     } else {
@@ -144,7 +228,10 @@ pub fn discover_repos(folder: &Path) -> Vec<PathBuf> {
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.is_dir())
-            .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+            .filter(|p| {
+                !p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+            })
             .filter(|p| p.join(".git").is_dir())
             .collect();
         dirs.sort();
@@ -156,6 +243,16 @@ pub fn discover_repos(folder: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nul_porcelain_preserves_non_utf8_and_quoted_paths() {
+        use std::os::unix::ffi::OsStrExt;
+        let out = b"worktree /tmp/a\n\"b\xff\0HEAD abc123\0branch refs/heads/main\0\0";
+        let trees = parse_worktree_nul(out);
+        assert_eq!(trees.len(), 1);
+        assert_eq!(trees[0].path.as_os_str().as_bytes(), b"/tmp/a\n\"b\xff");
+        assert_eq!(trees[0].branch.as_deref(), Some("main"));
+    }
 
     #[test]
     fn parses_porcelain() {
@@ -183,10 +280,35 @@ mod tests {
         let repo = dir.path().join("demo");
         std::fs::create_dir(&repo).unwrap();
         let run = |args: &[&str]| {
-            assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success())
+            assert!(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&repo)
+                    .args(args)
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            )
         };
         run(&["init", "-q", "-b", "main"]);
-        run(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        run(&[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ]);
+        for invalid in ["", "../escape", "/absolute", "-option", ".", "@{-1}"] {
+            assert!(
+                add_worktree(&repo, invalid).is_err(),
+                "accepted {invalid:?}"
+            );
+        }
         let wt = add_worktree(&repo, "feat/a").unwrap();
         let list = worktrees(&repo);
         assert_eq!(list.len(), 2);
@@ -194,7 +316,13 @@ mod tests {
         assert_eq!(discover_repos(dir.path()), vec![repo.clone()]);
         let canon = repo.canonicalize().unwrap();
         assert_eq!(main_repo(&wt).unwrap().canonicalize().unwrap(), canon);
-        assert_eq!(main_repo(&repo.join(".git").parent().unwrap()).unwrap().canonicalize().unwrap(), canon);
+        assert_eq!(
+            main_repo(repo.join(".git").parent().unwrap())
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            canon
+        );
         assert!(main_repo(dir.path()).is_none());
         remove_worktree(&repo, &wt, false).unwrap();
         assert_eq!(worktrees(&repo).len(), 1);

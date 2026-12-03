@@ -145,12 +145,19 @@ impl TerminalView {
         cx: &mut gpui::AsyncApp,
     ) {
         while let Some(first) = rx.next().await {
-            let mut batch = vec![first];
-            while let Ok(ev) = rx.try_recv() {
-                batch.push(ev);
-            }
-            if this.update(cx, |view, cx| view.handle_events(batch, cx)).is_err() {
+            let batch = ready_batch(first, &mut rx);
+            let saturated = batch.len() == MAX_EVENT_BATCH;
+            if this
+                .update(cx, |view, cx| view.handle_events(batch, cx))
+                .is_err()
+            {
                 break;
+            }
+            if saturated {
+                // Yield to input and frames even while a producer keeps refilling.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
             }
         }
     }
@@ -173,20 +180,20 @@ impl TerminalView {
                 }
                 Event::Bell => cx.emit(TerminalEvent::Bell),
                 Event::PtyWrite(s) => self.backend.write(s.into_bytes()),
-                Event::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Event::ClipboardStore(_, text) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text))
+                }
                 Event::ClipboardLoad(_, format) => {
-                    let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
-                    self.backend.write(format(&text).into_bytes());
+                    // Terminal output (including remote programs) is untrusted.
+                    // Deny OSC 52 reads; only an explicit user paste may read
+                    // the system clipboard. Reply empty so clients do not hang.
+                    self.backend.write(format("").into_bytes());
                 }
                 Event::ColorRequest(index, format) => {
                     let colors = *self.backend.term.lock().colors();
-                    let rgb = colors[index].unwrap_or_else(|| {
-                        self.palette.resolve(
-                            alacritty_terminal::vte::ansi::Color::Indexed(index as u8),
-                            &colors,
-                        )
-                    });
-                    self.backend.write(format(rgb).into_bytes());
+                    if let Some(rgb) = self.palette.resolve_index(index, &colors) {
+                        self.backend.write(format(rgb).into_bytes());
+                    }
                 }
                 Event::TextAreaSizeRequest(format) => {
                     let g = *self.geom.lock().unwrap();
@@ -219,7 +226,13 @@ impl TerminalView {
     /// Origin and cell size of the grid as laid out in the last frame (debugging).
     pub fn debug_geom(&self) -> String {
         let g = *self.geom.lock().unwrap();
-        format!("origin=({:.0},{:.0}) cell={:.1}x{:.1}", f32::from(g.origin.x), f32::from(g.origin.y), f32::from(g.cell_width), f32::from(g.line_height))
+        format!(
+            "origin=({:.0},{:.0}) cell={:.1}x{:.1}",
+            f32::from(g.origin.x),
+            f32::from(g.origin.y),
+            f32::from(g.cell_width),
+            f32::from(g.line_height)
+        )
     }
 
     pub fn write_str(&self, s: &str) {
@@ -248,13 +261,17 @@ impl TerminalView {
     }
 
     pub fn paste(&self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
+        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
+            return;
+        };
         self.scroll_to_bottom();
         if self.mode().contains(TermMode::BRACKETED_PASTE) {
             let clean = text.replace('\x1b', "");
-            self.backend.write(format!("\x1b[200~{clean}\x1b[201~").into_bytes());
+            self.backend
+                .write(format!("\x1b[200~{clean}\x1b[201~").into_bytes());
         } else {
-            self.backend.write(text.replace("\r\n", "\r").replace('\n', "\r").into_bytes());
+            self.backend
+                .write(text.replace("\r\n", "\r").replace('\n', "\r").into_bytes());
         }
     }
 
@@ -301,7 +318,11 @@ impl TerminalView {
         let lh = f32::from(g.line_height).max(1.);
         let col = ((x / cw) as usize).min(size.cols.saturating_sub(1));
         let row = ((y / lh) as usize).min(size.rows.saturating_sub(1));
-        let side = if (x / cw).fract() < 0.5 { Side::Left } else { Side::Right };
+        let side = if (x / cw).fract() < 0.5 {
+            Side::Left
+        } else {
+            Side::Right
+        };
         let offset = self.backend.term.lock().grid().display_offset();
         (GridPoint::new(Line(row as i32) - offset, Column(col)), side)
     }
@@ -363,18 +384,36 @@ impl TerminalView {
                 (false, true) => b"\x1bOB",
                 (false, false) => b"\x1b[B",
             };
-            self.backend.write(seq.repeat(lines.unsigned_abs() as usize));
+            self.backend
+                .write(seq.repeat(lines.unsigned_abs() as usize));
         } else {
-            self.backend.term.lock().scroll_display(Scroll::Delta(lines));
+            self.backend
+                .term
+                .lock()
+                .scroll_display(Scroll::Delta(lines));
         }
         cx.notify();
     }
 }
 
+const MAX_EVENT_BATCH: usize = 256;
+
+fn ready_batch(first: Event, rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {
+    let mut batch = vec![first];
+    while batch.len() < MAX_EVENT_BATCH {
+        let Ok(event) = rx.try_recv() else {
+            break;
+        };
+        batch.push(event);
+    }
+    batch
+}
+
 /// One cell, resolved to concrete colors, ready to paint.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct PaintCell {
     c: char,
+    zerowidth: Option<Vec<char>>,
     fg: Rgb,
     bg: Rgb,
     flags: Flags,
@@ -419,14 +458,23 @@ impl Render for TerminalView {
                             .map(|s| s.width)
                             .unwrap_or(font_size * 0.6);
                         let line_height = (font_size * 1.35).round();
-                        let cols = (f32::from(bounds.size.width) / f32::from(cell_width)).floor() as usize;
-                        let rows = (f32::from(bounds.size.height) / f32::from(line_height)).floor() as usize;
+                        let cols =
+                            (f32::from(bounds.size.width) / f32::from(cell_width)).floor() as usize;
+                        let rows = (f32::from(bounds.size.height) / f32::from(line_height)).floor()
+                            as usize;
                         backend.resize(
-                            GridSize { cols: cols.max(2), rows: rows.max(1) },
+                            GridSize {
+                                cols: cols.max(2),
+                                rows: rows.max(1),
+                            },
                             f32::from(cell_width),
                             f32::from(line_height),
                         );
-                        let g = Geom { origin: bounds.origin, cell_width, line_height };
+                        let g = Geom {
+                            origin: bounds.origin,
+                            cell_width,
+                            line_height,
+                        };
                         *geom.lock().unwrap() = g;
                         (g, font)
                     },
@@ -478,7 +526,11 @@ fn paint_grid(
             let mut fg = palette.resolve(cell.fg, overrides);
             let mut bg = palette.resolve(cell.bg, overrides);
             if flags.contains(Flags::DIM) {
-                fg = Rgb { r: (fg.r as f32 * 0.66) as u8, g: (fg.g as f32 * 0.66) as u8, b: (fg.b as f32 * 0.66) as u8 };
+                fg = Rgb {
+                    r: (fg.r as f32 * 0.66) as u8,
+                    g: (fg.g as f32 * 0.66) as u8,
+                    b: (fg.b as f32 * 0.66) as u8,
+                };
             }
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
@@ -492,7 +544,13 @@ fn paint_grid(
             if flags.contains(Flags::HIDDEN) {
                 fg = bg;
             }
-            rows[row as usize].push(PaintCell { c: cell.c, fg, bg, flags });
+            rows[row as usize].push(PaintCell {
+                c: cell.c,
+                zerowidth: cell.zerowidth().map(<[char]>::to_vec),
+                fg,
+                bg,
+                flags,
+            });
         }
     }
 
@@ -506,11 +564,13 @@ fn paint_grid(
         let y = g.origin.y + lh * r as f32;
 
         // Block cursor: invert the cell under it before painting.
-        if block_cursor && r as i32 == cursor_row
-            && let Some(cell) = cells.get_mut(cursor_col) {
-                cell.bg = cursor_color;
-                cell.fg = palette.cursor_text.unwrap_or(default_bg);
-            }
+        if block_cursor
+            && r as i32 == cursor_row
+            && let Some(cell) = cells.get_mut(cursor_col)
+        {
+            cell.bg = cursor_color;
+            cell.fg = palette.cursor_text.unwrap_or(default_bg);
+        }
 
         // Backgrounds: merge runs of identical non-default colors.
         let mut c = 0;
@@ -532,9 +592,11 @@ fn paint_grid(
         // Text: runs with identical style, broken at wide chars to keep column alignment.
         let mut c = 0;
         while c < cells.len() {
-            let first = cells[c];
-            if first.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                || first.c == ' '
+            let first = &cells[c];
+            if first
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                || (first.c == ' ' && first.zerowidth.is_none())
             {
                 c += 1;
                 continue;
@@ -543,8 +605,11 @@ fn paint_grid(
             let mut text = String::new();
             let style_mask = Flags::BOLD | Flags::ITALIC | Flags::UNDERLINE | Flags::STRIKEOUT;
             while c < cells.len() {
-                let cell = cells[c];
-                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                let cell = &cells[c];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
                     break;
                 }
                 if c > start
@@ -554,10 +619,7 @@ fn paint_grid(
                 {
                     break;
                 }
-                text.push(cell.c);
-                if let Some(zw) = cell_zerowidth(&cell) {
-                    text.push_str(&zw);
-                }
+                append_cell_text(&mut text, cell.c, cell.zerowidth.as_deref());
                 c += 1;
                 if cell.flags.contains(Flags::WIDE_CHAR) {
                     break;
@@ -580,15 +642,21 @@ fn paint_grid(
                 font,
                 color,
                 background_color: None,
-                underline: first.flags.contains(Flags::UNDERLINE).then(|| UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(color),
-                    wavy: false,
-                }),
-                strikethrough: first.flags.contains(Flags::STRIKEOUT).then(|| StrikethroughStyle {
-                    thickness: px(1.),
-                    color: Some(color),
-                }),
+                underline: first
+                    .flags
+                    .contains(Flags::UNDERLINE)
+                    .then(|| UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(color),
+                        wavy: false,
+                    }),
+                strikethrough: first
+                    .flags
+                    .contains(Flags::STRIKEOUT)
+                    .then(|| StrikethroughStyle {
+                        thickness: px(1.),
+                        color: Some(color),
+                    }),
             };
             let shaped = window.text_system().shape_line(
                 SharedString::from(trimmed.to_string()),
@@ -603,21 +671,32 @@ fn paint_grid(
     // Non-block cursors.
     let visible_row = cursor_row >= 0 && (cursor_row as usize) < grid.rows;
     if visible_row && !matches!(cursor.shape, CursorShape::Hidden) && !block_cursor {
-        let origin = point(g.origin.x + cw * cursor_col as f32, g.origin.y + lh * cursor_row as f32);
+        let origin = point(
+            g.origin.x + cw * cursor_col as f32,
+            g.origin.y + lh * cursor_row as f32,
+        );
         let color = colors::to_hsla(cursor_color);
         let quad = match (focused, cursor.shape) {
             (true, CursorShape::Beam) => fill(Bounds::new(origin, size(px(2.), lh)), color),
-            (true, CursorShape::Underline) => {
-                fill(Bounds::new(point(origin.x, origin.y + lh - px(2.)), size(cw, px(2.))), color)
-            }
-            _ => outline(Bounds::new(origin, size(cw, lh)), color, gpui::BorderStyle::Solid),
+            (true, CursorShape::Underline) => fill(
+                Bounds::new(point(origin.x, origin.y + lh - px(2.)), size(cw, px(2.))),
+                color,
+            ),
+            _ => outline(
+                Bounds::new(origin, size(cw, lh)),
+                color,
+                gpui::BorderStyle::Solid,
+            ),
         };
         window.paint_quad(quad);
     }
 }
 
-fn cell_zerowidth(_cell: &PaintCell) -> Option<String> {
-    None
+fn append_cell_text(text: &mut String, c: char, zerowidth: Option<&[char]>) {
+    text.push(c);
+    if let Some(zerowidth) = zerowidth {
+        text.extend(zerowidth.iter());
+    }
 }
 
 impl EntityInputHandler for TerminalView {
@@ -637,11 +716,16 @@ impl EntityInputHandler for TerminalView {
         _w: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: 0..0, reversed: false })
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
     }
 
     fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        self.marked_text.as_ref().map(|t| 0..t.encode_utf16().count())
+        self.marked_text
+            .as_ref()
+            .map(|t| 0..t.encode_utf16().count())
     }
 
     fn unmark_text(&mut self, _w: &mut Window, _cx: &mut Context<Self>) {
@@ -699,5 +783,45 @@ impl EntityInputHandler for TerminalView {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_batches_are_bounded_without_losing_order() {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let total = MAX_EVENT_BATCH * 3 + 17;
+        for i in 0..total {
+            tx.unbounded_send(Event::Title(i.to_string())).unwrap();
+        }
+        drop(tx);
+        let mut count = 0;
+        while let Ok(first) = rx.try_recv() {
+            let batch = ready_batch(first, &mut rx);
+            assert!(batch.len() <= MAX_EVENT_BATCH);
+            for event in batch {
+                let Event::Title(title) = event else {
+                    panic!("unexpected event");
+                };
+                assert_eq!(title, count.to_string());
+                count += 1;
+            }
+        }
+        assert_eq!(count, total);
+    }
+
+    #[test]
+    fn preserves_combining_characters_from_terminal_cells() {
+        let mut cell = alacritty_terminal::term::cell::Cell {
+            c: 'e',
+            ..Default::default()
+        };
+        cell.push_zerowidth('\u{301}');
+        let mut text = String::new();
+        append_cell_text(&mut text, cell.c, cell.zerowidth());
+        assert_eq!(text, "e\u{301}");
     }
 }

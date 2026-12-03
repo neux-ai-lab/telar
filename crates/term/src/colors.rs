@@ -24,11 +24,21 @@ pub struct Palette {
 }
 
 fn hex(c: u32) -> Rgb {
-    Rgb { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 }
+    Rgb {
+        r: (c >> 16) as u8,
+        g: (c >> 8) as u8,
+        b: c as u8,
+    }
 }
 
 pub fn to_hsla(c: Rgb) -> Hsla {
-    Rgba { r: c.r as f32 / 255.0, g: c.g as f32 / 255.0, b: c.b as f32 / 255.0, a: 1.0 }.into()
+    Rgba {
+        r: c.r as f32 / 255.0,
+        g: c.g as f32 / 255.0,
+        b: c.b as f32 / 255.0,
+        a: 1.0,
+    }
+    .into()
 }
 
 pub fn hsla(c: u32) -> Hsla {
@@ -47,7 +57,11 @@ impl Default for Palette {
             for g in 0..6u8 {
                 for b in 0..6u8 {
                     let i = 16 + 36 * r as usize + 6 * g as usize + b as usize;
-                    table[i] = Rgb { r: level(r), g: level(g), b: level(b) };
+                    table[i] = Rgb {
+                        r: level(r),
+                        g: level(g),
+                        b: level(b),
+                    };
                 }
             }
         }
@@ -63,12 +77,21 @@ impl Default for Palette {
         }
         table[NamedColor::BrightForeground as usize] = hex(FOREGROUND);
         table[NamedColor::DimForeground as usize] = dim(hex(FOREGROUND));
-        Self { table, selection_bg: hex(SELECTION), selection_fg: None, cursor_text: None }
+        Self {
+            table,
+            selection_bg: hex(SELECTION),
+            selection_fg: None,
+            cursor_text: None,
+        }
     }
 }
 
 fn rgb(c: telarterm_config::Rgb) -> Rgb {
-    Rgb { r: c.0, g: c.1, b: c.2 }
+    Rgb {
+        r: c.0,
+        g: c.1,
+        b: c.2,
+    }
 }
 
 impl Palette {
@@ -92,7 +115,11 @@ impl Palette {
         }
         p.selection_bg = cfg.selection_background.map(rgb).unwrap_or_else(|| {
             let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * 0.25) as u8;
-            Rgb { r: m(bg.r, fg.r), g: m(bg.g, fg.g), b: m(bg.b, fg.b) }
+            Rgb {
+                r: m(bg.r, fg.r),
+                g: m(bg.g, fg.g),
+                b: m(bg.b, fg.b),
+            }
         });
         p.selection_fg = cfg.selection_foreground.map(rgb);
         p.cursor_text = cfg.cursor_text.map(rgb);
@@ -101,7 +128,11 @@ impl Palette {
 }
 
 fn dim(c: Rgb) -> Rgb {
-    Rgb { r: (c.r as f32 * 0.66) as u8, g: (c.g as f32 * 0.66) as u8, b: (c.b as f32 * 0.66) as u8 }
+    Rgb {
+        r: (c.r as f32 * 0.66) as u8,
+        g: (c.g as f32 * 0.66) as u8,
+        b: (c.b as f32 * 0.66) as u8,
+    }
 }
 
 impl Palette {
@@ -114,7 +145,41 @@ impl Palette {
         }
     }
 
+    pub(crate) fn resolve_index(&self, index: usize, overrides: &Colors) -> Option<Rgb> {
+        self.table
+            .get(index)
+            .map(|color| overrides[index].unwrap_or(*color))
+    }
+
     pub fn background(&self) -> Rgb {
         self.table[NamedColor::Background as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_queries_keep_named_indices_above_255() {
+        let palette = Palette::default();
+        let mut colors = Colors::default();
+        let foreground = NamedColor::Foreground as usize;
+        let background = NamedColor::Background as usize;
+        assert!(foreground > 255);
+        assert_eq!(
+            palette.resolve_index(foreground, &colors),
+            Some(hex(FOREGROUND))
+        );
+        assert_eq!(
+            palette.resolve_index(background, &colors),
+            Some(hex(BACKGROUND))
+        );
+        colors[foreground] = Some(hex(0x123456));
+        assert_eq!(
+            palette.resolve_index(foreground, &colors),
+            Some(hex(0x123456))
+        );
+        assert_eq!(palette.resolve_index(COUNT, &colors), None);
     }
 }

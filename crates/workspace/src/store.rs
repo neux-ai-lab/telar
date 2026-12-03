@@ -38,7 +38,10 @@ pub fn default_db_path() -> PathBuf {
     if let Some(d) = std::env::var_os("TELAR_DATA_DIR") {
         return PathBuf::from(d).join("telar.db");
     }
-    dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("Telar").join("telar.db")
+    dirs::data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Telar")
+        .join("telar.db")
 }
 
 impl Store {
@@ -53,7 +56,7 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(mut conn: Connection) -> Result<Self> {
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         Self::migrate_v1(&conn)?;
         conn.execute_batch(
@@ -66,13 +69,63 @@ impl Store {
                 home TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT, sort INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
-        for (col, def) in [("closed", "INTEGER NOT NULL DEFAULT 0"), ("panes", "TEXT NOT NULL DEFAULT ''"), ("focused_pane", "INTEGER NOT NULL DEFAULT 0")] {
-            let exists = conn.prepare(&format!("SELECT 1 FROM pragma_table_info('workspaces') WHERE name='{col}'"))?.exists([])?;
+        for (col, def) in [
+            ("closed", "INTEGER NOT NULL DEFAULT 0"),
+            ("panes", "TEXT NOT NULL DEFAULT ''"),
+            ("focused_pane", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            let exists = conn
+                .prepare(&format!(
+                    "SELECT 1 FROM pragma_table_info('workspaces') WHERE name='{col}'"
+                ))?
+                .exists([])?;
             if !exists {
                 conn.execute_batch(&format!("ALTER TABLE workspaces ADD COLUMN {col} {def};"))?;
             }
         }
+        Self::migrate_stable_ids(&mut conn)?;
         Ok(Self { conn })
+    }
+
+    /// Never reuse IDs: late hook messages and async UI completions must not
+    /// address a different terminal/workspace after the original was deleted.
+    fn migrate_stable_ids(conn: &mut Connection) -> Result<()> {
+        let stable: i64 = conn.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('workspaces','terminals') AND upper(sql) LIKE '%AUTOINCREMENT%'",
+            [], |row| row.get(0),
+        )?;
+        if stable == 2 {
+            return Ok(());
+        }
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        let result = (|| -> Result<()> {
+            let tx = conn.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE workspaces_stable(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                    sort INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0,
+                    panes TEXT NOT NULL DEFAULT '', focused_pane INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE terminals_stable(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                    home TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT, sort INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO workspaces_stable SELECT id,name,sort,closed,panes,focused_pane FROM workspaces;
+                 INSERT INTO terminals_stable SELECT id,workspace_id,home,cwd,name,sort FROM terminals;
+                 DROP TABLE terminals;
+                 DROP TABLE workspaces;
+                 ALTER TABLE workspaces_stable RENAME TO workspaces;
+                 ALTER TABLE terminals_stable RENAME TO terminals;"
+            )?;
+            anyhow::ensure!(
+                !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+                "invalid workspace references during migration"
+            );
+            tx.commit()?;
+            Ok(())
+        })();
+        // Transaction drops/rolls back before restoring foreign key enforcement.
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        result
     }
 
     /// v1 tied workspaces to a folder (`root`, `kind`). Drop those columns, keep ids.
@@ -96,7 +149,9 @@ impl Store {
     }
 
     pub fn workspaces(&self) -> Result<Vec<WorkspaceRecord>> {
-        let mut stmt = self.conn.prepare("SELECT id,name,sort,closed,panes,focused_pane FROM workspaces ORDER BY sort,id")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id,name,sort,closed,panes,focused_pane FROM workspaces ORDER BY sort,id",
+        )?;
         let rows = stmt.query_map([], |r| {
             let panes: String = r.get(4)?;
             Ok(WorkspaceRecord {
@@ -112,29 +167,57 @@ impl Store {
     }
 
     pub fn add_workspace(&self, name: &str) -> Result<WorkspaceRecord> {
-        let sort: i64 = self.conn.query_row("SELECT COALESCE(MAX(sort),0)+1 FROM workspaces", [], |r| r.get(0))?;
-        self.conn.execute("INSERT INTO workspaces(name,sort) VALUES(?1,?2)", params![name, sort])?;
-        Ok(WorkspaceRecord { id: self.conn.last_insert_rowid(), name: name.into(), sort, closed: false, panes: vec![], focused_pane: 0 })
+        let sort: i64 =
+            self.conn
+                .query_row("SELECT COALESCE(MAX(sort),0)+1 FROM workspaces", [], |r| {
+                    r.get(0)
+                })?;
+        self.conn.execute(
+            "INSERT INTO workspaces(name,sort) VALUES(?1,?2)",
+            params![name, sort],
+        )?;
+        Ok(WorkspaceRecord {
+            id: self.conn.last_insert_rowid(),
+            name: name.into(),
+            sort,
+            closed: false,
+            panes: vec![],
+            focused_pane: 0,
+        })
     }
 
     pub fn set_workspace_closed(&self, id: i64, closed: bool) -> Result<()> {
-        self.conn.execute("UPDATE workspaces SET closed=?1 WHERE id=?2", params![closed as i64, id])?;
+        self.conn.execute(
+            "UPDATE workspaces SET closed=?1 WHERE id=?2",
+            params![closed as i64, id],
+        )?;
         Ok(())
     }
 
     pub fn save_layout(&self, id: i64, panes: &[i64], focused_pane: usize) -> Result<()> {
-        let p = panes.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
-        self.conn.execute("UPDATE workspaces SET panes=?1, focused_pane=?2 WHERE id=?3", params![p, focused_pane as i64, id])?;
+        let p = panes
+            .iter()
+            .map(|x| x.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        self.conn.execute(
+            "UPDATE workspaces SET panes=?1, focused_pane=?2 WHERE id=?3",
+            params![p, focused_pane as i64, id],
+        )?;
         Ok(())
     }
 
     pub fn rename_workspace(&self, id: i64, name: &str) -> Result<()> {
-        self.conn.execute("UPDATE workspaces SET name=?1 WHERE id=?2", params![name, id])?;
+        self.conn.execute(
+            "UPDATE workspaces SET name=?1 WHERE id=?2",
+            params![name, id],
+        )?;
         Ok(())
     }
 
     pub fn remove_workspace(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM workspaces WHERE id=?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM workspaces WHERE id=?1", params![id])?;
         Ok(())
     }
 
@@ -155,7 +238,12 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub fn add_terminal(&self, workspace_id: i64, home: &Path, name: Option<&str>) -> Result<TerminalRecord> {
+    pub fn add_terminal(
+        &self,
+        workspace_id: i64,
+        home: &Path,
+        name: Option<&str>,
+    ) -> Result<TerminalRecord> {
         let sort: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(sort),0)+1 FROM terminals WHERE workspace_id=?1",
             [workspace_id],
@@ -177,22 +265,31 @@ impl Store {
     }
 
     pub fn update_terminal_cwd(&self, id: i64, cwd: &Path) -> Result<()> {
-        self.conn.execute("UPDATE terminals SET cwd=?1 WHERE id=?2", params![cwd.to_string_lossy(), id])?;
+        self.conn.execute(
+            "UPDATE terminals SET cwd=?1 WHERE id=?2",
+            params![cwd.to_string_lossy(), id],
+        )?;
         Ok(())
     }
 
     pub fn rename_terminal(&self, id: i64, name: Option<&str>) -> Result<()> {
-        self.conn.execute("UPDATE terminals SET name=?1 WHERE id=?2", params![name, id])?;
+        self.conn.execute(
+            "UPDATE terminals SET name=?1 WHERE id=?2",
+            params![name, id],
+        )?;
         Ok(())
     }
 
     pub fn remove_terminal(&self, id: i64) -> Result<()> {
-        self.conn.execute("DELETE FROM terminals WHERE id=?1", params![id])?;
+        self.conn
+            .execute("DELETE FROM terminals WHERE id=?1", params![id])?;
         Ok(())
     }
 
     pub fn get(&self, key: &str) -> Option<String> {
-        self.conn.query_row("SELECT value FROM kv WHERE key=?1", [key], |r| r.get(0)).ok()
+        self.conn
+            .query_row("SELECT value FROM kv WHERE key=?1", [key], |r| r.get(0))
+            .ok()
     }
 
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
@@ -209,21 +306,112 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deleted_ids_are_not_reused_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("sessions.db");
+        let store = Store::open(&db).unwrap();
+        let ws = store.add_workspace("first").unwrap();
+        let terminal = store.add_terminal(ws.id, Path::new("/tmp"), None).unwrap();
+        store.remove_terminal(terminal.id).unwrap();
+        let next = store.add_terminal(ws.id, Path::new("/tmp"), None).unwrap();
+        assert!(next.id > terminal.id);
+        store.remove_workspace(ws.id).unwrap();
+        drop(store);
+        let store = Store::open(&db).unwrap();
+        let restored = store.add_workspace("second").unwrap();
+        assert!(restored.id > ws.id);
+        assert!(
+            store
+                .add_terminal(restored.id, Path::new("/tmp"), None)
+                .unwrap()
+                .id
+                > next.id
+        );
+        assert!(store.add_terminal(ws.id, Path::new("/tmp"), None).is_err());
+    }
+
+    #[test]
+    fn failed_id_migration_rolls_back_and_restores_foreign_keys() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF; CREATE TABLE workspaces(id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL, closed INTEGER NOT NULL, panes TEXT NOT NULL, focused_pane INTEGER NOT NULL);
+            CREATE TABLE terminals(id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, home TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT, sort INTEGER NOT NULL);
+            INSERT INTO terminals VALUES(11,99,'/tmp','/tmp',NULL,0);").unwrap();
+        assert!(Store::migrate_stable_ids(&mut conn).is_err());
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM terminals WHERE id=11", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name LIKE '%_stable'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn stable_id_migration_preserves_layout_and_terminal_records() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspaces(id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort INTEGER NOT NULL, closed INTEGER NOT NULL, panes TEXT NOT NULL, focused_pane INTEGER NOT NULL);
+            CREATE TABLE terminals(id INTEGER PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, home TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT, sort INTEGER NOT NULL);
+            INSERT INTO workspaces VALUES(7,'saved',2,1,'11',0);
+            INSERT INTO terminals VALUES(11,7,'/tmp','/tmp/src','shell',3);").unwrap();
+        Store::migrate_stable_ids(&mut conn).unwrap();
+        let store = Store::init(conn).unwrap();
+        let ws = &store.workspaces().unwrap()[0];
+        assert_eq!(ws.id, 7);
+        assert!(ws.closed);
+        assert_eq!(ws.panes, [11]);
+        let terminal = &store.terminals(7).unwrap()[0];
+        assert_eq!(terminal.id, 11);
+        assert_eq!(terminal.cwd, Path::new("/tmp/src"));
+        assert_eq!(terminal.name.as_deref(), Some("shell"));
+        store.remove_workspace(7).unwrap();
+        assert!(store.terminals(7).unwrap().is_empty());
+    }
+
+    #[test]
     fn crud() {
         let s = Store::in_memory().unwrap();
         let w = s.add_workspace("neux").unwrap();
-        assert_ne!(s.add_workspace("neux").unwrap().id, w.id, "names may repeat");
-        let t = s.add_terminal(w.id, Path::new("/src/neux/app"), Some("dev")).unwrap();
-        s.update_terminal_cwd(t.id, Path::new("/src/neux/app/web")).unwrap();
+        assert_ne!(
+            s.add_workspace("neux").unwrap().id,
+            w.id,
+            "names may repeat"
+        );
+        let t = s
+            .add_terminal(w.id, Path::new("/src/neux/app"), Some("dev"))
+            .unwrap();
+        s.update_terminal_cwd(t.id, Path::new("/src/neux/app/web"))
+            .unwrap();
         let ts = s.terminals(w.id).unwrap();
         assert_eq!(ts[0].cwd, PathBuf::from("/src/neux/app/web"));
         assert_eq!(ts[0].name.as_deref(), Some("dev"));
         s.save_layout(w.id, &[t.id, 99], 1).unwrap();
         s.set_workspace_closed(w.id, true).unwrap();
-        let back = s.workspaces().unwrap().into_iter().find(|x| x.id == w.id).unwrap();
+        let back = s
+            .workspaces()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == w.id)
+            .unwrap();
         assert!(back.closed);
         assert_eq!((back.panes, back.focused_pane), (vec![t.id, 99], 1));
-        assert_eq!(s.terminals(w.id).unwrap().len(), 1, "closing keeps terminals");
+        assert_eq!(
+            s.terminals(w.id).unwrap().len(),
+            1,
+            "closing keeps terminals"
+        );
         s.set("active", "1").unwrap();
         assert_eq!(s.get("active").as_deref(), Some("1"));
         s.remove_workspace(w.id).unwrap();
@@ -242,9 +430,15 @@ mod tests {
         .unwrap();
         let s = Store::init(conn).unwrap();
         let ws = s.workspaces().unwrap();
-        assert_eq!((ws.len(), ws[0].id, ws[0].name.as_str(), ws[0].closed), (1, 4, "terminal", false));
+        assert_eq!(
+            (ws.len(), ws[0].id, ws[0].name.as_str(), ws[0].closed),
+            (1, 4, "terminal", false)
+        );
         assert_eq!(s.terminals(4).unwrap()[0].cwd, PathBuf::from("/x/y"));
         s.remove_workspace(4).unwrap();
-        assert!(s.terminals(4).unwrap().is_empty(), "cascade still works after migration");
+        assert!(
+            s.terminals(4).unwrap().is_empty(),
+            "cascade still works after migration"
+        );
     }
 }
