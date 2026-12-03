@@ -1,0 +1,109 @@
+//! Background scan: foreground processes, cwd and listening ports per terminal.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use telarterm_sys::{self as sys, ProcInfo};
+
+#[derive(Clone, Copy)]
+pub struct ScanTarget {
+    pub term_id: i64,
+    pub shell_pid: u32,
+    pub fg_pid: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TermScan {
+    /// Foreground process group tree (leader first); empty when the shell is idle.
+    pub fg: Vec<ProcInfo>,
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortInfo {
+    pub port: u16,
+    pub pid: u32,
+    pub name: String,
+    /// Short command line for display.
+    pub cmd: String,
+    /// Telar terminal that owns the process (None = external).
+    pub owner: Option<i64>,
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Default)]
+pub struct ScanResult {
+    pub terms: HashMap<i64, TermScan>,
+    pub ports: Vec<PortInfo>,
+}
+
+fn short_cmd(p: &ProcInfo) -> String {
+    let args: Vec<String> = p
+        .args
+        .iter()
+        .take(4)
+        .enumerate()
+        .map(|(i, a)| {
+            if i == 0 || a.contains('/') {
+                std::path::Path::new(a).file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| a.clone())
+            } else {
+                a.clone()
+            }
+        })
+        .collect();
+    let s = args.join(" ");
+    if s.is_empty() { p.name.clone() } else { s.chars().take(48).collect() }
+}
+
+const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "nu", "login"];
+
+pub fn is_shell(name: &str) -> bool {
+    SHELLS.contains(&name.trim_start_matches('-'))
+}
+
+pub fn scan(targets: &[ScanTarget]) -> ScanResult {
+    let mut res = ScanResult::default();
+    let mut pid_owner: HashMap<u32, i64> = HashMap::new();
+    for t in targets {
+        let tree = sys::tree(t.shell_pid);
+        for pid in &tree {
+            pid_owner.insert(*pid, t.term_id);
+        }
+        // Default shell is spawned through `/usr/bin/login`; then the interactive shell is
+        // its child. A configured `command` (e.g. fish) is the PTY child itself.
+        let is_login = sys::name(t.shell_pid).is_some_and(|n| n == "login");
+        let shell = if is_login {
+            sys::children(t.shell_pid).into_iter().find(|p| sys::name(*p).is_some_and(|n| is_shell(&n))).unwrap_or(t.shell_pid)
+        } else {
+            t.shell_pid
+        };
+        let fg: Vec<ProcInfo> = match t.fg_pid {
+            Some(fg) if fg != t.shell_pid && fg != shell => sys::tree(fg).into_iter().filter_map(sys::info).collect(),
+            _ => vec![],
+        };
+        // A nested shell in the foreground (e.g. `bash`) counts as idle too.
+        let fg = if fg.first().is_some_and(|p| is_shell(&p.name) && fg.len() == 1) { vec![] } else { fg };
+        res.terms.insert(t.term_id, TermScan { fg, cwd: sys::cwd(shell) });
+    }
+    let roots: HashMap<u32, i64> = targets.iter().map(|t| (t.shell_pid, t.term_id)).collect();
+    let mut seen = std::collections::HashSet::new();
+    for lp in sys::all_listening_ports() {
+        if !seen.insert((lp.port, lp.pid)) {
+            continue;
+        }
+        let Some(info) = sys::info(lp.pid) else { continue };
+        let owner = pid_owner.get(&lp.pid).copied().or_else(|| sys::owning_root(lp.pid, &roots));
+        res.ports.push(PortInfo {
+            port: lp.port,
+            pid: lp.pid,
+            name: info.name.clone(),
+            cmd: short_cmd(&info),
+            owner,
+            cwd: sys::cwd(lp.pid),
+        });
+    }
+    // Same port can be bound by several pids (prefork servers): keep the first per port+owner.
+    res.ports.sort_by_key(|p| (p.port, p.pid));
+    res.ports.dedup_by(|a, b| a.port == b.port && a.owner == b.owner);
+    res
+}

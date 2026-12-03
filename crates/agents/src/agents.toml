@@ -1,0 +1,79 @@
+# Built-in agent definitions. Override or extend in ~/.config/telar/agents.toml
+# (entries with the same `id` replace these).
+
+[[agent]]
+id = "claude"
+name = "Claude Code"
+binaries = ["claude"]
+color = "#d97757"
+hook = "claude"
+busy_patterns = ["esc to interrupt", "· thinking", "tokens ·"]
+waiting_patterns = ["Do you want to", "❯ 1. Yes", "Would you like to proceed", "Esc to cancel"]
+
+[[agent]]
+id = "codex"
+name = "Codex"
+binaries = ["codex"]
+color = "#10a37f"
+hook = "codex"
+busy_patterns = ["esc to interrupt", "Working ("]
+waiting_patterns = ["Allow command?", "Approve", "[y/n]", "Yes, proceed"]
+
+[[agent]]
+id = "opencode"
+name = "opencode"
+binaries = ["opencode"]
+color = "#fab283"
+hook = "opencode"
+busy_patterns = ["esc interrupt", "esc to interrupt", "Working..."]
+waiting_patterns = ["Permission required", "Allow once", "Accept"]
+
+[[agent]]
+id = "gemini"
+name = "Gemini CLI"
+binaries = ["gemini"]
+color = "#4796e3"
+busy_patterns = ["esc to cancel"]
+waiting_patterns = ["Allow execution", "Apply this change?"]
+
+[[agent]]
+id = "cursor"
+name = "Cursor Agent"
+binaries = ["cursor-agent"]
+color = "#9e9e9e"
+busy_patterns = ["ctrl+c to stop", "Generating"]
+waiting_patterns = ["Run this command?", "(y)"]
+
+[[agent]]
+id = "aider"
+name = "Aider"
+binaries = ["aider"]
+color = "#14b014"
+busy_patterns = ["Waiting for", "Thinking"]
+waiting_patterns = ["(Y)es/(N)o", "[Yes]"]
+
+[[agent]]
+id = "amp"
+name = "Amp"
+binaries = ["amp"]
+color = "#f34e3f"
+busy_patterns = ["Esc to cancel"]
+waiting_patterns = ["Allow", "Approve"]
+
+[[agent]]
+id = "goose"
+name = "Goose"
+binaries = ["goose"]
+color = "#b8b8b8"
+
+[[agent]]
+id = "crush"
+name = "Crush"
+binaries = ["crush"]
+color = "#ff5fd2"
+
+[[agent]]
+id = "qwen"
+name = "Qwen Code"
+binaries = ["qwen"]
+color = "#615ced"

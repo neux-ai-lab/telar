@@ -1,0 +1,703 @@
+//! GPUI view that renders an alacritty grid and forwards input to the PTY.
+
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use alacritty_terminal::event::{Event, WindowSize};
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
+use futures::StreamExt;
+use futures::channel::mpsc::UnboundedReceiver;
+use gpui::{
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent, SharedString,
+    StrikethroughStyle, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill,
+    font, outline, point, prelude::*, px, size,
+};
+
+use crate::backend::{Backend, GridSize, SpawnOptions};
+use crate::colors::{self, Palette};
+use crate::keys;
+
+#[derive(Clone, Debug)]
+pub enum TerminalEvent {
+    TitleChanged,
+    /// New output arrived.
+    Activity,
+    Bell,
+    Exited,
+}
+
+/// Look & feel shared by all terminals (from the Ghostty config).
+pub struct TermStyle {
+    pub font_family: String,
+    pub font_size: f32,
+    pub palette: Arc<Palette>,
+    pub padding_x: f32,
+    pub padding_y: f32,
+    pub background_opacity: f32,
+    pub copy_on_select: bool,
+    pub option_as_alt: telarterm_config::OptionAsAlt,
+}
+
+impl TermStyle {
+    pub fn from_config(cfg: &telarterm_config::Config) -> Self {
+        Self {
+            font_family: cfg.font_family.clone(),
+            font_size: cfg.font_size,
+            palette: Arc::new(Palette::from_config(cfg)),
+            padding_x: cfg.padding_x,
+            padding_y: cfg.padding_y,
+            background_opacity: cfg.background_opacity,
+            copy_on_select: cfg.copy_on_select,
+            // Keyboard behavior belongs to Telar, never to the imported appearance.
+            option_as_alt: telarterm_config::OptionAsAlt::default(),
+        }
+    }
+}
+
+pub fn cursor_style(cfg: &telarterm_config::Config) -> alacritty_terminal::vte::ansi::CursorStyle {
+    use telarterm_config::CursorStyle as C;
+    alacritty_terminal::vte::ansi::CursorStyle {
+        shape: match cfg.cursor_style {
+            C::Block => CursorShape::Block,
+            C::Bar => CursorShape::Beam,
+            C::Underline => CursorShape::Underline,
+            C::BlockHollow => CursorShape::HollowBlock,
+        },
+        blinking: cfg.cursor_blink,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Geom {
+    origin: Point<Pixels>,
+    cell_width: Pixels,
+    line_height: Pixels,
+}
+
+pub struct TerminalView {
+    pub backend: Arc<Backend>,
+    focus: FocusHandle,
+    palette: Arc<Palette>,
+    style: Arc<TermStyle>,
+    geom: Arc<Mutex<Geom>>,
+    font: Font,
+    font_size: Pixels,
+    pub title: String,
+    pub exited: bool,
+    pub last_output: Instant,
+    scroll_px: f32,
+    selecting: bool,
+    marked_text: Option<String>,
+    _events: Task<()>,
+}
+
+impl EventEmitter<TerminalEvent> for TerminalView {}
+
+impl Focusable for TerminalView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TerminalView {
+    pub fn new(opts: SpawnOptions, cx: &mut Context<Self>) -> anyhow::Result<Self> {
+        let (backend, rx) = Backend::spawn(opts)?;
+        let style = TermStyle::from_config(&telarterm_config::Config::default());
+        Ok(Self::from_backend(backend, rx, Arc::new(style), cx))
+    }
+
+    pub fn from_backend(
+        backend: Backend,
+        rx: UnboundedReceiver<Event>,
+        style: Arc<TermStyle>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let events = cx.spawn(async move |this, cx| Self::pump(this, rx, cx).await);
+        Self {
+            backend: Arc::new(backend),
+            focus: cx.focus_handle(),
+            palette: style.palette.clone(),
+            geom: Default::default(),
+            font: font(style.font_family.clone()),
+            font_size: px(style.font_size),
+            style,
+            title: String::new(),
+            exited: false,
+            last_output: Instant::now(),
+            scroll_px: 0.,
+            selecting: false,
+            marked_text: None,
+            _events: events,
+        }
+    }
+
+    async fn pump(
+        this: gpui::WeakEntity<Self>,
+        mut rx: UnboundedReceiver<Event>,
+        cx: &mut gpui::AsyncApp,
+    ) {
+        while let Some(first) = rx.next().await {
+            let mut batch = vec![first];
+            while let Ok(ev) = rx.try_recv() {
+                batch.push(ev);
+            }
+            if this.update(cx, |view, cx| view.handle_events(batch, cx)).is_err() {
+                break;
+            }
+        }
+    }
+
+    fn handle_events(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        let mut dirty = false;
+        for event in events {
+            match event {
+                Event::Wakeup => {
+                    self.last_output = Instant::now();
+                    dirty = true;
+                }
+                Event::Title(t) => {
+                    self.title = t;
+                    cx.emit(TerminalEvent::TitleChanged);
+                }
+                Event::ResetTitle => {
+                    self.title.clear();
+                    cx.emit(TerminalEvent::TitleChanged);
+                }
+                Event::Bell => cx.emit(TerminalEvent::Bell),
+                Event::PtyWrite(s) => self.backend.write(s.into_bytes()),
+                Event::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Event::ClipboardLoad(_, format) => {
+                    let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+                    self.backend.write(format(&text).into_bytes());
+                }
+                Event::ColorRequest(index, format) => {
+                    let colors = *self.backend.term.lock().colors();
+                    let rgb = colors[index].unwrap_or_else(|| {
+                        self.palette.resolve(
+                            alacritty_terminal::vte::ansi::Color::Indexed(index as u8),
+                            &colors,
+                        )
+                    });
+                    self.backend.write(format(rgb).into_bytes());
+                }
+                Event::TextAreaSizeRequest(format) => {
+                    let g = *self.geom.lock().unwrap();
+                    let s = self.backend.size();
+                    self.backend.write(
+                        format(WindowSize {
+                            num_lines: s.rows as u16,
+                            num_cols: s.cols as u16,
+                            cell_width: f32::from(g.cell_width) as u16,
+                            cell_height: f32::from(g.line_height) as u16,
+                        })
+                        .into_bytes(),
+                    );
+                }
+                Event::ChildExit(_) | Event::Exit => {
+                    if !self.exited {
+                        self.exited = true;
+                        cx.emit(TerminalEvent::Exited);
+                    }
+                }
+                Event::MouseCursorDirty | Event::CursorBlinkingChange => {}
+            }
+        }
+        if dirty {
+            cx.emit(TerminalEvent::Activity);
+            cx.notify();
+        }
+    }
+
+    /// Origin and cell size of the grid as laid out in the last frame (debugging).
+    pub fn debug_geom(&self) -> String {
+        let g = *self.geom.lock().unwrap();
+        format!("origin=({:.0},{:.0}) cell={:.1}x{:.1}", f32::from(g.origin.x), f32::from(g.origin.y), f32::from(g.cell_width), f32::from(g.line_height))
+    }
+
+    pub fn write_str(&self, s: &str) {
+        self.backend.write(s.as_bytes().to_vec());
+    }
+
+    fn mode(&self) -> TermMode {
+        *self.backend.term.lock().mode()
+    }
+
+    fn scroll_to_bottom(&self) {
+        let mut term = self.backend.term.lock();
+        term.scroll_display(Scroll::Bottom);
+        term.selection = None;
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) -> bool {
+        let text = self.backend.term.lock().selection_to_string();
+        match text {
+            Some(t) if !t.is_empty() => {
+                cx.write_to_clipboard(ClipboardItem::new_string(t));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn paste(&self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else { return };
+        self.scroll_to_bottom();
+        if self.mode().contains(TermMode::BRACKETED_PASTE) {
+            let clean = text.replace('\x1b', "");
+            self.backend.write(format!("\x1b[200~{clean}\x1b[201~").into_bytes());
+        } else {
+            self.backend.write(text.replace("\r\n", "\r").replace('\n', "\r").into_bytes());
+        }
+    }
+
+    pub fn clear(&self) {
+        self.backend.term.lock().grid_mut().clear_history();
+        self.backend.write(b"\x0c".to_vec());
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        if ks.modifiers.platform {
+            match ks.key.as_str() {
+                "c" => {
+                    if self.copy(cx) {
+                        cx.stop_propagation();
+                    }
+                }
+                "v" => {
+                    self.paste(cx);
+                    cx.stop_propagation();
+                }
+                "k" => {
+                    self.clear();
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+            return;
+        }
+        if let Some(bytes) = keys::to_esc(ks, self.mode(), self.style.option_as_alt) {
+            self.scroll_to_bottom();
+            self.backend.write(bytes);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    fn grid_point(&self, pos: Point<Pixels>) -> (GridPoint, Side) {
+        let g = *self.geom.lock().unwrap();
+        let size = self.backend.size();
+        let x = f32::from(pos.x - g.origin.x).max(0.);
+        let y = f32::from(pos.y - g.origin.y).max(0.);
+        let cw = f32::from(g.cell_width).max(1.);
+        let lh = f32::from(g.line_height).max(1.);
+        let col = ((x / cw) as usize).min(size.cols.saturating_sub(1));
+        let row = ((y / lh) as usize).min(size.rows.saturating_sub(1));
+        let side = if (x / cw).fract() < 0.5 { Side::Left } else { Side::Right };
+        let offset = self.backend.term.lock().grid().display_offset();
+        (GridPoint::new(Line(row as i32) - offset, Column(col)), side)
+    }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        let (p, side) = self.grid_point(ev.position);
+        let ty = match ev.click_count {
+            2 => SelectionType::Semantic,
+            n if n >= 3 => SelectionType::Lines,
+            _ => SelectionType::Simple,
+        };
+        self.backend.term.lock().selection = Some(Selection::new(ty, p, side));
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let (p, side) = self.grid_point(ev.position);
+        if let Some(sel) = self.backend.term.lock().selection.as_mut() {
+            sel.update(p, side);
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_up(&mut self, _ev: &MouseUpEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        self.selecting = false;
+        {
+            let mut term = self.backend.term.lock();
+            if term.selection.as_ref().is_some_and(|s| s.is_empty()) {
+                term.selection = None;
+            }
+        }
+        if self.style.copy_on_select {
+            self.copy(cx);
+        }
+        cx.notify();
+    }
+
+    fn on_scroll(&mut self, ev: &ScrollWheelEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        let lh = self.geom.lock().unwrap().line_height;
+        if lh <= px(0.) {
+            return;
+        }
+        self.scroll_px += f32::from(ev.delta.pixel_delta(lh).y);
+        let lines = (self.scroll_px / f32::from(lh)) as i32;
+        if lines == 0 {
+            return;
+        }
+        self.scroll_px -= lines as f32 * f32::from(lh);
+        let mode = self.mode();
+        if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+            let seq: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
+                (true, true) => b"\x1bOA",
+                (true, false) => b"\x1b[A",
+                (false, true) => b"\x1bOB",
+                (false, false) => b"\x1b[B",
+            };
+            self.backend.write(seq.repeat(lines.unsigned_abs() as usize));
+        } else {
+            self.backend.term.lock().scroll_display(Scroll::Delta(lines));
+        }
+        cx.notify();
+    }
+}
+
+/// One cell, resolved to concrete colors, ready to paint.
+#[derive(Clone, Copy)]
+struct PaintCell {
+    c: char,
+    fg: Rgb,
+    bg: Rgb,
+    flags: Flags,
+}
+
+fn rgb_eq(a: Rgb, b: Rgb) -> bool {
+    a.r == b.r && a.g == b.g && a.b == b.b
+}
+
+impl Render for TerminalView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let backend = self.backend.clone();
+        let backend2 = self.backend.clone();
+        let palette = self.palette.clone();
+        let geom = self.geom.clone();
+        let focused = self.focus.is_focused(window);
+        let font = self.font.clone();
+        let font_size = self.font_size;
+        let focus = self.focus.clone();
+        let entity = cx.entity();
+
+        div()
+            .id("terminal")
+            .key_context("Terminal")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(colors::to_hsla(self.palette.background()).opacity(self.style.background_opacity))
+            .px(px(self.style.padding_x))
+            .py(px(self.style.padding_y))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .child(
+                canvas(
+                    move |bounds, window, _cx| {
+                        let ts = window.text_system();
+                        let font_id = ts.resolve_font(&font);
+                        let cell_width = ts
+                            .advance(font_id, font_size, 'm')
+                            .map(|s| s.width)
+                            .unwrap_or(font_size * 0.6);
+                        let line_height = (font_size * 1.35).round();
+                        let cols = (f32::from(bounds.size.width) / f32::from(cell_width)).floor() as usize;
+                        let rows = (f32::from(bounds.size.height) / f32::from(line_height)).floor() as usize;
+                        backend.resize(
+                            GridSize { cols: cols.max(2), rows: rows.max(1) },
+                            f32::from(cell_width),
+                            f32::from(line_height),
+                        );
+                        let g = Geom { origin: bounds.origin, cell_width, line_height };
+                        *geom.lock().unwrap() = g;
+                        (g, font)
+                    },
+                    move |bounds, (g, font), window, cx| {
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                        paint_grid(&backend2, &palette, g, font, font_size, focused, window, cx);
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_grid(
+    backend: &Backend,
+    palette: &Palette,
+    g: Geom,
+    base_font: Font,
+    font_size: Pixels,
+    focused: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let grid = backend.size();
+    let default_bg = palette.background();
+    let mut rows: Vec<Vec<PaintCell>> = vec![Vec::with_capacity(grid.cols); grid.rows];
+    let cursor;
+    let cursor_color;
+    {
+        let term = backend.term.lock();
+        let content = term.renderable_content();
+        let overrides = content.colors;
+        let offset = content.display_offset as i32;
+        let selection = content.selection;
+        cursor = content.cursor;
+        cursor_color = palette.resolve(
+            alacritty_terminal::vte::ansi::Color::Named(
+                alacritty_terminal::vte::ansi::NamedColor::Cursor,
+            ),
+            overrides,
+        );
+        for cell in content.display_iter {
+            let row = cell.point.line.0 + offset;
+            if row < 0 || row as usize >= rows.len() {
+                continue;
+            }
+            let flags = cell.flags;
+            let mut fg = palette.resolve(cell.fg, overrides);
+            let mut bg = palette.resolve(cell.bg, overrides);
+            if flags.contains(Flags::DIM) {
+                fg = Rgb { r: (fg.r as f32 * 0.66) as u8, g: (fg.g as f32 * 0.66) as u8, b: (fg.b as f32 * 0.66) as u8 };
+            }
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            if selection.is_some_and(|s| s.contains(cell.point)) {
+                bg = palette.selection_bg;
+                if let Some(sfg) = palette.selection_fg {
+                    fg = sfg;
+                }
+            }
+            if flags.contains(Flags::HIDDEN) {
+                fg = bg;
+            }
+            rows[row as usize].push(PaintCell { c: cell.c, fg, bg, flags });
+        }
+    }
+
+    let cw = g.cell_width;
+    let lh = g.line_height;
+    let cursor_row = cursor.point.line.0;
+    let cursor_col = cursor.point.column.0;
+    let block_cursor = focused && matches!(cursor.shape, CursorShape::Block);
+
+    for (r, cells) in rows.iter_mut().enumerate() {
+        let y = g.origin.y + lh * r as f32;
+
+        // Block cursor: invert the cell under it before painting.
+        if block_cursor && r as i32 == cursor_row
+            && let Some(cell) = cells.get_mut(cursor_col) {
+                cell.bg = cursor_color;
+                cell.fg = palette.cursor_text.unwrap_or(default_bg);
+            }
+
+        // Backgrounds: merge runs of identical non-default colors.
+        let mut c = 0;
+        while c < cells.len() {
+            let bg = cells[c].bg;
+            let start = c;
+            while c < cells.len() && rgb_eq(cells[c].bg, bg) {
+                c += 1;
+            }
+            if !rgb_eq(bg, default_bg) {
+                let origin = point(g.origin.x + cw * start as f32, y);
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(cw * (c - start) as f32, lh)),
+                    colors::to_hsla(bg),
+                ));
+            }
+        }
+
+        // Text: runs with identical style, broken at wide chars to keep column alignment.
+        let mut c = 0;
+        while c < cells.len() {
+            let first = cells[c];
+            if first.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                || first.c == ' '
+            {
+                c += 1;
+                continue;
+            }
+            let start = c;
+            let mut text = String::new();
+            let style_mask = Flags::BOLD | Flags::ITALIC | Flags::UNDERLINE | Flags::STRIKEOUT;
+            while c < cells.len() {
+                let cell = cells[c];
+                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                    break;
+                }
+                if c > start
+                    && (!rgb_eq(cell.fg, first.fg)
+                        || (cell.flags & style_mask) != (first.flags & style_mask)
+                        || cell.flags.contains(Flags::WIDE_CHAR))
+                {
+                    break;
+                }
+                text.push(cell.c);
+                if let Some(zw) = cell_zerowidth(&cell) {
+                    text.push_str(&zw);
+                }
+                c += 1;
+                if cell.flags.contains(Flags::WIDE_CHAR) {
+                    break;
+                }
+            }
+            let trimmed = text.trim_end();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let mut font = base_font.clone();
+            if first.flags.contains(Flags::BOLD) {
+                font.weight = FontWeight::BOLD;
+            }
+            if first.flags.contains(Flags::ITALIC) {
+                font.style = FontStyle::Italic;
+            }
+            let color: Hsla = colors::to_hsla(first.fg);
+            let run = TextRun {
+                len: trimmed.len(),
+                font,
+                color,
+                background_color: None,
+                underline: first.flags.contains(Flags::UNDERLINE).then(|| UnderlineStyle {
+                    thickness: px(1.),
+                    color: Some(color),
+                    wavy: false,
+                }),
+                strikethrough: first.flags.contains(Flags::STRIKEOUT).then(|| StrikethroughStyle {
+                    thickness: px(1.),
+                    color: Some(color),
+                }),
+            };
+            let shaped = window.text_system().shape_line(
+                SharedString::from(trimmed.to_string()),
+                font_size,
+                &[run],
+                None,
+            );
+            let _ = shaped.paint(point(g.origin.x + cw * start as f32, y), lh, window, cx);
+        }
+    }
+
+    // Non-block cursors.
+    let visible_row = cursor_row >= 0 && (cursor_row as usize) < grid.rows;
+    if visible_row && !matches!(cursor.shape, CursorShape::Hidden) && !block_cursor {
+        let origin = point(g.origin.x + cw * cursor_col as f32, g.origin.y + lh * cursor_row as f32);
+        let color = colors::to_hsla(cursor_color);
+        let quad = match (focused, cursor.shape) {
+            (true, CursorShape::Beam) => fill(Bounds::new(origin, size(px(2.), lh)), color),
+            (true, CursorShape::Underline) => {
+                fill(Bounds::new(point(origin.x, origin.y + lh - px(2.)), size(cw, px(2.))), color)
+            }
+            _ => outline(Bounds::new(origin, size(cw, lh)), color, gpui::BorderStyle::Solid),
+        };
+        window.paint_quad(quad);
+    }
+}
+
+fn cell_zerowidth(_cell: &PaintCell) -> Option<String> {
+    None
+}
+
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _adjusted: &mut Option<Range<usize>>,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked_text.as_ref().map(|t| 0..t.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _w: &mut Window, _cx: &mut Context<Self>) {
+        self.marked_text = None;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked_text = None;
+        if text.is_empty() {
+            return;
+        }
+        self.scroll_to_bottom();
+        self.backend.write(text.as_bytes().to_vec());
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _sel: Option<Range<usize>>,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked_text = (!new_text.is_empty()).then(|| new_text.to_string());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let g = *self.geom.lock().unwrap();
+        let p = self.backend.cursor_point();
+        let origin = point(
+            g.origin.x + g.cell_width * p.column.0 as f32,
+            g.origin.y + g.line_height * p.line.0.max(0) as f32,
+        );
+        Some(Bounds::new(origin, size(g.cell_width, g.line_height)))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}

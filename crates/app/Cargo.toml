@@ -1,0 +1,21 @@
+[package]
+name = "telarterm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "telar"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+dirs.workspace = true
+telarterm-term = { path = "../term" }
+telarterm-config = { path = "../config" }
+telarterm-sys = { path = "../sys" }
+telarterm-agents = { path = "../agents" }
+telarterm-hooks = { path = "../hooks" }
+telarterm-workspace = { path = "../workspace" }

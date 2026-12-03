@@ -1,0 +1,165 @@
+//! PTY + terminal emulation (alacritty_terminal). No UI here.
+
+use std::collections::HashMap;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
+use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::tty;
+use anyhow::{Context as _, Result};
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+
+/// Forwards alacritty events to the UI thread.
+#[derive(Clone)]
+pub struct Listener(UnboundedSender<Event>);
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        let _ = self.0.unbounded_send(event);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridSize {
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Dimensions for GridSize {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+pub struct SpawnOptions {
+    pub cwd: PathBuf,
+    pub env: HashMap<String, String>,
+    /// `None` = the user's login shell.
+    pub program: Option<(String, Vec<String>)>,
+    pub cursor: alacritty_terminal::vte::ansi::CursorStyle,
+}
+
+pub struct Backend {
+    pub term: Arc<FairMutex<Term<Listener>>>,
+    sender: EventLoopSender,
+    /// pid of the shell started in the PTY.
+    pub shell_pid: u32,
+    /// Duplicate of the PTY master, used to query the foreground process group.
+    pty_fd: OwnedFd,
+    size: std::sync::Mutex<GridSize>,
+}
+
+impl Backend {
+    pub fn spawn(opts: SpawnOptions) -> Result<(Self, UnboundedReceiver<Event>)> {
+        let (tx, rx) = unbounded();
+        let listener = Listener(tx);
+
+        let mut env = opts.env;
+        env.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
+        env.entry("COLORTERM".into()).or_insert_with(|| "truecolor".into());
+        env.insert("TERM_PROGRAM".into(), "Telar".into());
+
+        let pty_opts = tty::Options {
+            shell: opts.program.map(|(p, a)| tty::Shell::new(p, a)),
+            working_directory: Some(opts.cwd),
+            drain_on_exit: true,
+            env,
+        };
+        let size = GridSize { cols: 80, rows: 24 };
+        let window_size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+        let pty = tty::new(&pty_opts, window_size, 0).context("no se pudo crear el PTY")?;
+        let shell_pid = pty.child().id();
+        let raw = unsafe { libc::dup(pty.file().as_raw_fd()) };
+        anyhow::ensure!(raw >= 0, "PTY dup failed");
+        let pty_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+
+        let config = Config { default_cursor_style: opts.cursor, ..Config::default() };
+        let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
+        let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
+        let sender = event_loop.channel();
+        event_loop.spawn();
+
+        Ok((Self { term, sender, shell_pid, pty_fd, size: std::sync::Mutex::new(size) }, rx))
+    }
+
+    pub fn write(&self, bytes: impl Into<std::borrow::Cow<'static, [u8]>>) {
+        let bytes = bytes.into();
+        if !bytes.is_empty() {
+            let _ = self.sender.send(Msg::Input(bytes));
+        }
+    }
+
+    pub fn size(&self) -> GridSize {
+        *self.size.lock().unwrap()
+    }
+
+    pub fn resize(&self, size: GridSize, cell_width: f32, cell_height: f32) {
+        {
+            let mut cur = self.size.lock().unwrap();
+            if size == *cur || size.cols < 2 || size.rows < 1 {
+                return;
+            }
+            *cur = size;
+        }
+        self.term.lock().resize(size);
+        let _ = self.sender.send(Msg::Resize(WindowSize {
+            num_lines: size.rows as u16,
+            num_cols: size.cols as u16,
+            cell_width: cell_width as u16,
+            cell_height: cell_height as u16,
+        }));
+    }
+
+    /// Process group leader running in the foreground of the PTY (e.g. `claude`, `vim`).
+    pub fn foreground_pid(&self) -> Option<u32> {
+        let pgrp = unsafe { libc::tcgetpgrp(self.pty_fd.as_raw_fd()) };
+        (pgrp > 0).then_some(pgrp as u32)
+    }
+
+    /// Last `n` non-empty lines of visible screen + scrollback, for heuristics and summaries.
+    pub fn tail_lines(&self, n: usize) -> Vec<String> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cols = grid.columns();
+        let mut out = Vec::new();
+        let bottom = grid.screen_lines() as i32 - 1;
+        let top = -(grid.history_size() as i32);
+        let mut line = bottom;
+        while line >= top && out.len() < n {
+            let row = &grid[Line(line)];
+            let text: String = (0..cols).map(|c| row[Column(c)].c).collect();
+            let text = text.trim_end().to_string();
+            if !text.is_empty() || !out.is_empty() {
+                out.push(text);
+            }
+            line -= 1;
+        }
+        out.reverse();
+        while out.last().is_some_and(|l| l.is_empty()) {
+            out.pop();
+        }
+        out
+    }
+
+    pub fn cursor_point(&self) -> Point {
+        self.term.lock().grid().cursor.point
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        let _ = self.sender.send(Msg::Shutdown);
+    }
+}

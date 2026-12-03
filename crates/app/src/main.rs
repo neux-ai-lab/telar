@@ -1,0 +1,166 @@
+mod app;
+mod input;
+mod monitor;
+mod notify;
+mod theme;
+mod ui;
+
+use gpui::{
+    App, Application, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, point, prelude::*, px, size,
+};
+
+use app::*;
+
+fn main() {
+    let mut config = telarterm_config::Config::load();
+    // Telar's window treatment overrides Ghostty's opacity, not its theme or keys.
+    config.background_opacity = 0.9;
+    theme::init(&config);
+    if std::env::var_os("TELAR_PRINT_CONFIG").is_some() {
+        println!("{config:#?}");
+    }
+    Application::new().run(move |cx: &mut App| {
+        cx.bind_keys([
+            KeyBinding::new("cmd-t", NewTerminal, None),
+            KeyBinding::new("cmd-w", CloseTerminal, None),
+            KeyBinding::new("cmd-d", SplitRight, None),
+            KeyBinding::new("cmd-shift-]", NextTab, None),
+            KeyBinding::new("cmd-shift-[", PrevTab, None),
+            KeyBinding::new("ctrl-tab", NextTab, None),
+            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+            KeyBinding::new("cmd-alt-down", NextWorkspace, None),
+            KeyBinding::new("cmd-alt-up", PrevWorkspace, None),
+            KeyBinding::new("cmd-n", AddWorkspace, None),
+            KeyBinding::new("cmd-o", OpenFolder, None),
+            KeyBinding::new("cmd-q", Quit, None),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus(vec![
+            Menu { name: "Telar".into(), items: vec![MenuItem::action("Quit Telar", Quit)] },
+            Menu {
+                name: "Terminal".into(),
+                items: vec![
+                    MenuItem::action("New terminal", NewTerminal),
+                    MenuItem::action("Split right", SplitRight),
+                    MenuItem::action("Close terminal", CloseTerminal),
+                    MenuItem::separator(),
+                    MenuItem::action("Next tab", NextTab),
+                    MenuItem::action("Previous tab", PrevTab),
+                ],
+            },
+            Menu {
+                name: "Workspace".into(),
+                items: vec![
+                    MenuItem::action("New workspace", AddWorkspace),
+                    MenuItem::action("Open folder in a terminal…", OpenFolder),
+                    MenuItem::action("Next workspace", NextWorkspace),
+                    MenuItem::action("Previous workspace", PrevWorkspace),
+                ],
+            },
+        ]);
+
+        let bounds = Bounds::centered(None, size(px(1320.), px(840.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Telar".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(14.))),
+                }),
+                window_min_size: Some(size(px(720.), px(420.))),
+                window_background: if config.background_opacity < 1.0 {
+                    WindowBackgroundAppearance::Blurred
+                } else {
+                    WindowBackgroundAppearance::Opaque
+                },
+                ..Default::default()
+            },
+            |window, cx| {
+                let view = cx.new(|cx| Telar::new(config.clone(), window, cx));
+                debug_hooks(&view, cx);
+                debug_workspace_ops(&view, window, cx);
+                view
+            },
+        )
+        .unwrap();
+        cx.activate(true);
+    });
+}
+
+/// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup.
+fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx: &mut App) {
+    let Ok(ops) = std::env::var("TELAR_DEBUG_OPS") else { return };
+    let view = view.clone();
+    window
+        .spawn(cx, async move |cx| {
+            for op in ops.split(',') {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                let _ = cx.update(|window, cx| {
+                    view.update(cx, |t, cx| match op.split_once(':').unwrap_or((op, "")) {
+                        ("split", _) => t.split_right(window, cx),
+                        ("new_ws", name) => t.add_workspace(name, window, cx),
+                        ("close", _) => t.do_close_workspace(t.active, false, window, cx),
+                        ("delete", _) => t.do_close_workspace(t.active, true, window, cx),
+                        ("reopen", name) => {
+                            if let Some(id) = t.closed.iter().find(|w| name.is_empty() || w.name == name).map(|w| w.id) {
+                                t.reopen_workspace(id, window, cx);
+                            }
+                        }
+                        _ => eprintln!("unknown operation: {op}"),
+                    })
+                });
+            }
+        })
+        .detach();
+}
+
+/// Headless checks (no screen access needed):
+/// TELAR_AUTORUN writes a command into the active terminal,
+/// TELAR_DUMP_AFTER=<ms> prints app state and quits.
+fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
+    if let Ok(cmd) = std::env::var("TELAR_AUTORUN") {
+        let view = view.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+            let _ = view.update(cx, |t, cx| {
+                if let Some(e) = t.active_ws().and_then(|w| w.active_terminal()).and_then(|id| t.terms.get(&id)) {
+                    e.view.read(cx).write_str(&format!("{cmd}\r"));
+                }
+            });
+        })
+        .detach();
+    }
+    if let Some(ms) = std::env::var("TELAR_DUMP_AFTER").ok().and_then(|v| v.parse::<u64>().ok()) {
+        let view = view.clone();
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
+            let _ = cx.update(|cx| {
+                let t = view.read(cx);
+                for (i, ws) in t.workspaces.iter().enumerate() {
+                    println!("ws[{i}] {} terms={:?} panes={:?} focused={}{}", ws.rec.name, ws.terminals, ws.panes, ws.focused_pane, if i == t.active { " (active)" } else { "" });
+                    for r in t.ws_repos(ws) {
+                        println!("   repo {} worktrees={:?}", r.display(), t.repos.get(&r).map(|w| w.iter().map(|w| w.label()).collect::<Vec<_>>()));
+                    }
+                }
+                for (id, e) in &t.terms {
+                    let v = e.view.read(cx);
+                    let s = v.backend.size();
+                    println!("term {id} {} '{}' {}x{} home={} cwd={} fg={:?} agent={:?} state={:?} subagents={}", v.debug_geom(), t.display_name(*id, cx), s.cols, s.rows, e.rec.home.display(), e.cwd.display(), e.fg.as_ref().map(|f| &f.name), e.tracker.agent_id, e.tracker.state, e.tracker.subagents.len());
+                    for l in v.backend.tail_lines(6) {
+                        println!("    | {l}");
+                    }
+                }
+                for w in &t.closed {
+                    println!("closed {} panes={:?}", w.name, w.panes);
+                }
+                for p in &t.ports {
+                    println!("port :{} pid={} {} owner={:?}", p.port, p.pid, p.cmd, p.owner);
+                }
+                cx.quit();
+            });
+        })
+        .detach();
+    }
+}

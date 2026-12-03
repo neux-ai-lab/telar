@@ -1,0 +1,13 @@
+[package]
+name = "telarterm-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+alacritty_terminal.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+libc.workspace = true
+telarterm-config = { path = "../config" }

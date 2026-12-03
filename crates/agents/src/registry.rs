@@ -1,0 +1,123 @@
+use std::path::PathBuf;
+
+use anyhow::Result;
+use serde::Deserialize;
+use telarterm_sys::ProcInfo;
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AgentDef {
+    pub id: String,
+    pub name: String,
+    /// Executable basenames that identify this agent.
+    pub binaries: Vec<String>,
+    #[serde(default = "default_color")]
+    pub color: String,
+    /// Hook integration available: "claude" | "codex" | "opencode".
+    #[serde(default)]
+    pub hook: Option<String>,
+    /// Screen text that means the agent is working.
+    #[serde(default)]
+    pub busy_patterns: Vec<String>,
+    /// Screen text that means the agent is waiting for the user (permission, choice...).
+    #[serde(default)]
+    pub waiting_patterns: Vec<String>,
+}
+
+fn default_color() -> String {
+    "#a6adc8".into()
+}
+
+impl AgentDef {
+    pub fn color_u32(&self) -> u32 {
+        u32::from_str_radix(self.color.trim_start_matches('#'), 16).unwrap_or(0xa6adc8)
+    }
+}
+
+#[derive(Deserialize)]
+struct File {
+    #[serde(default)]
+    agent: Vec<AgentDef>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Registry {
+    pub agents: Vec<AgentDef>,
+}
+
+pub fn user_config_path() -> PathBuf {
+    dirs::home_dir().unwrap_or_default().join(".config").join("telar").join("agents.toml")
+}
+
+impl Registry {
+    pub fn builtin() -> Self {
+        Self::parse(include_str!("agents.toml")).expect("builtin agents.toml")
+    }
+
+    pub fn parse(src: &str) -> Result<Self> {
+        let f: File = toml::from_str(src)?;
+        Ok(Self { agents: f.agent })
+    }
+
+    /// Builtins merged with the user's file (same id replaces, new ids are appended).
+    pub fn load() -> Self {
+        let mut reg = Self::builtin();
+        if let Ok(src) = std::fs::read_to_string(user_config_path()) {
+            match Self::parse(&src) {
+                Ok(user) => reg.merge(user),
+                Err(e) => eprintln!("telar: invalid agents.toml: {e}"),
+            }
+        }
+        reg
+    }
+
+    pub fn merge(&mut self, other: Registry) {
+        for a in other.agents {
+            if let Some(slot) = self.agents.iter_mut().find(|x| x.id == a.id) {
+                *slot = a;
+            } else {
+                self.agents.push(a);
+            }
+        }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&AgentDef> {
+        self.agents.iter().find(|a| a.id == id)
+    }
+
+    pub fn match_process(&self, p: &ProcInfo) -> Option<&AgentDef> {
+        let names = p.candidate_names();
+        self.agents.iter().find(|a| a.binaries.iter().any(|b| names.iter().any(|n| n == &b.to_lowercase())))
+    }
+
+    /// First agent found in the process list (ordered: foreground leader first).
+    pub fn detect<'a>(&self, procs: &'a [ProcInfo]) -> Option<(&AgentDef, &'a ProcInfo)> {
+        procs.iter().find_map(|p| self.match_process(p).map(|a| (a, p)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn proc(name: &str, args: &[&str]) -> ProcInfo {
+        ProcInfo { pid: 1, ppid: 0, name: name.into(), args: args.iter().map(|s| s.to_string()).collect() }
+    }
+
+    #[test]
+    fn detects_agents() {
+        let r = Registry::builtin();
+        assert_eq!(r.match_process(&proc("claude", &["claude"])).unwrap().id, "claude");
+        assert_eq!(r.match_process(&proc("node", &["node", "/x/bin/codex.js"])).unwrap().id, "codex");
+        assert_eq!(r.match_process(&proc("opencode", &["opencode"])).unwrap().id, "opencode");
+        assert!(r.match_process(&proc("vim", &["vim", "a.rs"])).is_none());
+    }
+
+    #[test]
+    fn user_override() {
+        let mut r = Registry::builtin();
+        let n = r.agents.len();
+        r.merge(Registry::parse("[[agent]]\nid='claude'\nname='C'\nbinaries=['claude','cc']\n[[agent]]\nid='mine'\nname='Mine'\nbinaries=['mine']").unwrap());
+        assert_eq!(r.agents.len(), n + 1);
+        assert_eq!(r.get("claude").unwrap().binaries, vec!["claude", "cc"]);
+    }
+}

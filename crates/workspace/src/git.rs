@@ -1,0 +1,202 @@
+//! Thin wrappers over the `git` CLI for worktree discovery and management.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    /// Short branch name, `None` when detached.
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    /// The main working tree (the repo itself).
+    pub is_main: bool,
+    pub locked: bool,
+    pub prunable: bool,
+}
+
+impl Worktree {
+    pub fn label(&self) -> String {
+        match (&self.branch, &self.head) {
+            (Some(b), _) => b.clone(),
+            (None, Some(h)) => format!("detached {}", &h[..h.len().min(7)]),
+            _ => self.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+        }
+    }
+}
+
+pub fn parse_worktree_porcelain(out: &str) -> Vec<Worktree> {
+    let mut list = Vec::new();
+    for block in out.split("\n\n") {
+        let mut wt: Option<Worktree> = None;
+        for line in block.lines() {
+            let (key, val) = line.split_once(' ').unwrap_or((line, ""));
+            match key {
+                "worktree" => {
+                    wt = Some(Worktree {
+                        path: PathBuf::from(val),
+                        branch: None,
+                        head: None,
+                        is_main: list.is_empty(),
+                        locked: false,
+                        prunable: false,
+                    })
+                }
+                "HEAD" => wt.iter_mut().for_each(|w| w.head = Some(val.to_string())),
+                "branch" => wt
+                    .iter_mut()
+                    .for_each(|w| w.branch = Some(val.trim_start_matches("refs/heads/").to_string())),
+                "locked" => wt.iter_mut().for_each(|w| w.locked = true),
+                "prunable" => wt.iter_mut().for_each(|w| w.prunable = true),
+                "bare" => wt = None,
+                _ => {}
+            }
+        }
+        if let Some(w) = wt {
+            list.push(w);
+        }
+    }
+    list
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .with_context(|| format!("git {args:?}"))?;
+    if !out.status.success() {
+        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+pub fn is_repo(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
+/// Main working tree of the repository containing `dir` (same for all its worktrees).
+pub fn main_repo(dir: &Path) -> Option<PathBuf> {
+    let common = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).ok()?;
+    let common = PathBuf::from(common.trim());
+    if common.file_name().is_some_and(|n| n == ".git") {
+        common.parent().map(Path::to_path_buf)
+    } else {
+        // bare repo or unusual layout
+        toplevel(dir)
+    }
+}
+
+/// Top-level of the repository containing `dir`.
+pub fn toplevel(dir: &Path) -> Option<PathBuf> {
+    git(dir, &["rev-parse", "--show-toplevel"]).ok().map(|s| PathBuf::from(s.trim()))
+}
+
+pub fn worktrees(repo: &Path) -> Vec<Worktree> {
+    git(repo, &["worktree", "list", "--porcelain"]).map(|o| parse_worktree_porcelain(&o)).unwrap_or_default()
+}
+
+pub fn current_branch(dir: &Path) -> Option<String> {
+    git(dir, &["branch", "--show-current"]).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Default location for new worktrees: `<parent>/<repo>.worktrees/<branch>`.
+pub fn default_worktree_path(repo: &Path, branch: &str) -> PathBuf {
+    let name = repo.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "repo".into());
+    let safe: String = branch.chars().map(|c| if c == '/' { '-' } else { c }).collect();
+    repo.parent().unwrap_or(repo).join(format!("{name}.worktrees")).join(safe)
+}
+
+/// `git worktree add`, creating `branch` if it doesn't exist yet.
+pub fn add_worktree(repo: &Path, branch: &str) -> Result<PathBuf> {
+    let path = default_worktree_path(repo, branch);
+    let p = path.to_string_lossy().to_string();
+    let exists = git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok();
+    if exists {
+        git(repo, &["worktree", "add", &p, branch])?;
+    } else {
+        git(repo, &["worktree", "add", "-b", branch, &p])?;
+    }
+    Ok(path)
+}
+
+pub fn remove_worktree(repo: &Path, path: &Path, force: bool) -> Result<()> {
+    let p = path.to_string_lossy().to_string();
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.push(&p);
+    git(repo, &args).map(|_| ())
+}
+
+/// Git repositories directly inside `folder` (depth 1, plus `folder` itself).
+pub fn discover_repos(folder: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if is_repo(folder) {
+        out.push(folder.to_path_buf());
+    }
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')))
+            .filter(|p| p.join(".git").is_dir())
+            .collect();
+        dirs.sort();
+        out.extend(dirs);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_porcelain() {
+        let out = "worktree /src/app\nHEAD abc123\nbranch refs/heads/main\n\nworktree /src/app.worktrees/feat-x\nHEAD def456\nbranch refs/heads/feat/x\nlocked\n\nworktree /src/app.worktrees/tmp\nHEAD 0123456789\ndetached\nprunable gitdir file points to non-existent location\n";
+        let w = parse_worktree_porcelain(out);
+        assert_eq!(w.len(), 3);
+        assert!(w[0].is_main && !w[1].is_main);
+        assert_eq!(w[1].branch.as_deref(), Some("feat/x"));
+        assert!(w[1].locked);
+        assert_eq!(w[2].label(), "detached 0123456");
+        assert!(w[2].prunable);
+    }
+
+    #[test]
+    fn worktree_path() {
+        assert_eq!(
+            default_worktree_path(Path::new("/src/app"), "feat/x"),
+            PathBuf::from("/src/app.worktrees/feat-x")
+        );
+    }
+
+    #[test]
+    fn real_git_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("demo");
+        std::fs::create_dir(&repo).unwrap();
+        let run = |args: &[&str]| {
+            assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success())
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let wt = add_worktree(&repo, "feat/a").unwrap();
+        let list = worktrees(&repo);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].branch.as_deref(), Some("feat/a"));
+        assert_eq!(discover_repos(dir.path()), vec![repo.clone()]);
+        let canon = repo.canonicalize().unwrap();
+        assert_eq!(main_repo(&wt).unwrap().canonicalize().unwrap(), canon);
+        assert_eq!(main_repo(&repo.join(".git").parent().unwrap()).unwrap().canonicalize().unwrap(), canon);
+        assert!(main_repo(dir.path()).is_none());
+        remove_worktree(&repo, &wt, false).unwrap();
+        assert_eq!(worktrees(&repo).len(), 1);
+    }
+}
