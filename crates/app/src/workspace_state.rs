@@ -1,5 +1,4 @@
 //! Pure workspace layout invariants, independent of GPUI entity lifetimes.
-use crate::theme;
 use telarterm_workspace::WorkspaceRecord;
 
 pub const MAX_PANES: usize = 3;
@@ -16,10 +15,6 @@ pub struct WorkspaceState {
 }
 
 impl WorkspaceState {
-    pub fn accent(&self) -> u32 {
-        theme::p().accents[(self.rec.id as usize) % theme::p().accents.len()]
-    }
-
     pub fn active_terminal(&self) -> Option<i64> {
         self.panes.get(self.focused_pane).copied()
     }

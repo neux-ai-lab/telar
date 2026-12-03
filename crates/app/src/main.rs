@@ -1,4 +1,5 @@
 mod app;
+mod assets;
 mod input;
 mod monitor;
 mod notify;
@@ -16,9 +17,9 @@ use app::*;
 
 fn main() -> anyhow::Result<()> {
     let mut config = telarterm_config::Config::load();
-    // Keep Ghostty's fonts and ANSI palette, with Telar's black glass treatment.
-    config.background = telarterm_config::Rgb(0, 0, 0);
-    config.background_opacity = 0.9;
+    // Keep Ghostty's fonts and ANSI palette under Telar's blurred glass (rgba(22,24,32,0.55)).
+    config.background = telarterm_config::Rgb(0x16, 0x18, 0x20);
+    config.background_opacity = 0.55;
     theme::init(&config);
     if std::env::var_os("TELAR_PRINT_CONFIG").is_some() {
         println!("{config:#?}");
@@ -27,96 +28,101 @@ fn main() -> anyhow::Result<()> {
         &telarterm_workspace::default_db_path(),
         &telarterm_hooks::default_socket_path(),
     )?;
-    Application::new().run(move |cx: &mut App| {
-        cx.bind_keys([
-            KeyBinding::new("cmd-t", NewTerminal, None),
-            KeyBinding::new("cmd-w", CloseTerminal, None),
-            KeyBinding::new("cmd-d", SplitRight, None),
-            KeyBinding::new("cmd-shift-]", NextTab, None),
-            KeyBinding::new("cmd-shift-[", PrevTab, None),
-            KeyBinding::new("ctrl-tab", NextTab, None),
-            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-            KeyBinding::new("cmd-alt-down", NextWorkspace, None),
-            KeyBinding::new("cmd-alt-up", PrevWorkspace, None),
-            KeyBinding::new("cmd-n", AddWorkspace, None),
-            KeyBinding::new("cmd-o", OpenFolder, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-shift-p", OpenCommands, None),
-            KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
-            KeyBinding::new("cmd-alt-i", ToggleInspector, None),
-        ]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(vec![
-            Menu {
-                name: "Telar".into(),
-                items: vec![MenuItem::action("Quit Telar", Quit)],
-            },
-            Menu {
-                name: "Terminal".into(),
-                items: vec![
-                    MenuItem::action("New terminal", NewTerminal),
-                    MenuItem::action("Split right", SplitRight),
-                    MenuItem::action("Close terminal", CloseTerminal),
-                    MenuItem::separator(),
-                    MenuItem::action("Next tab", NextTab),
-                    MenuItem::action("Previous tab", PrevTab),
-                ],
-            },
-            Menu {
-                name: "Workspace".into(),
-                items: vec![
-                    MenuItem::action("New workspace", AddWorkspace),
-                    MenuItem::action("Open folder in a terminal…", OpenFolder),
-                    MenuItem::action("Next workspace", NextWorkspace),
-                    MenuItem::action("Previous workspace", PrevWorkspace),
-                ],
-            },
-            Menu {
-                name: "View".into(),
-                items: vec![
-                    MenuItem::action("Commands…", OpenCommands),
-                    MenuItem::separator(),
-                    MenuItem::action("Toggle sidebar", ToggleSidebar),
-                    MenuItem::action("Toggle inspector", ToggleInspector),
-                ],
-            },
-        ]);
-
-        let hidden = std::env::var_os("TELAR_TEST_HIDDEN").is_some();
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let result = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                show: !hidden,
-                focus: !hidden,
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Telar".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(14.))),
-                }),
-                window_min_size: Some(size(px(960.), px(560.))),
-                window_background: if config.background_opacity < 1.0 {
-                    WindowBackgroundAppearance::Blurred
-                } else {
-                    WindowBackgroundAppearance::Opaque
+    Application::new()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            cx.bind_keys([
+                KeyBinding::new("cmd-t", NewTerminal, None),
+                KeyBinding::new("cmd-w", CloseTerminal, None),
+                KeyBinding::new("cmd-d", SplitRight, None),
+                KeyBinding::new("cmd-shift-]", NextTab, None),
+                KeyBinding::new("cmd-shift-[", PrevTab, None),
+                KeyBinding::new("ctrl-tab", NextTab, None),
+                KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+                KeyBinding::new("cmd-alt-down", NextWorkspace, None),
+                KeyBinding::new("cmd-alt-up", PrevWorkspace, None),
+                KeyBinding::new("cmd-n", AddWorkspace, None),
+                KeyBinding::new("cmd-o", OpenFolder, None),
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-shift-p", OpenCommands, None),
+                KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
+                KeyBinding::new("cmd-alt-i", ToggleInspector, None),
+                KeyBinding::new("cmd-shift-e", OpenInZed, None),
+            ]);
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.set_menus(vec![
+                Menu {
+                    name: "Telar".into(),
+                    items: vec![MenuItem::action("Quit Telar", Quit)],
                 },
-                ..Default::default()
-            },
-            |window, cx| {
-                let view = cx.new(|cx| Telar::new(config.clone(), startup, window, cx));
-                debug_hooks(&view, cx);
-                debug_workspace_ops(&view, window, cx);
-                view
-            },
-        );
-        if let Err(err) = result {
-            eprintln!("telar: could not open window: {err}");
-            cx.quit();
-        }
-        if !hidden {
-            cx.activate(true);
-        }
-    });
+                Menu {
+                    name: "Terminal".into(),
+                    items: vec![
+                        MenuItem::action("New terminal", NewTerminal),
+                        MenuItem::action("Split right", SplitRight),
+                        MenuItem::action("Close terminal", CloseTerminal),
+                        MenuItem::separator(),
+                        MenuItem::action("Next tab", NextTab),
+                        MenuItem::action("Previous tab", PrevTab),
+                    ],
+                },
+                Menu {
+                    name: "Workspace".into(),
+                    items: vec![
+                        MenuItem::action("New workspace", AddWorkspace),
+                        MenuItem::action("Open folder in a terminal…", OpenFolder),
+                        MenuItem::action("Next workspace", NextWorkspace),
+                        MenuItem::action("Previous workspace", PrevWorkspace),
+                    ],
+                },
+                Menu {
+                    name: "View".into(),
+                    items: vec![
+                        MenuItem::action("Commands…", OpenCommands),
+                        MenuItem::separator(),
+                        MenuItem::action("Toggle sidebar", ToggleSidebar),
+                        MenuItem::action("Toggle agent panel", ToggleInspector),
+                        MenuItem::separator(),
+                        MenuItem::action("Open in Zed", OpenInZed),
+                    ],
+                },
+            ]);
+
+            let hidden = std::env::var_os("TELAR_TEST_HIDDEN").is_some();
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            let result = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    show: !hidden,
+                    focus: !hidden,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Telar".into()),
+                        appears_transparent: true,
+                        traffic_light_position: Some(point(px(14.), px(14.))),
+                    }),
+                    window_min_size: Some(size(px(960.), px(560.))),
+                    window_background: if config.background_opacity < 1.0 {
+                        WindowBackgroundAppearance::Blurred
+                    } else {
+                        WindowBackgroundAppearance::Opaque
+                    },
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let view = cx.new(|cx| Telar::new(config.clone(), startup, window, cx));
+                    debug_hooks(&view, cx);
+                    debug_workspace_ops(&view, window, cx);
+                    view
+                },
+            );
+            if let Err(err) = result {
+                eprintln!("telar: could not open window: {err}");
+                cx.quit();
+            }
+            if !hidden {
+                cx.activate(true);
+            }
+        });
     Ok(())
 }
 
@@ -204,7 +210,7 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                 for (id, e) in &t.terms {
                     let v = e.view.read(cx);
                     let s = v.backend.size();
-                    println!("term {id} {} '{}' {}x{} home={} cwd={} fg={:?} agent={:?} state={:?} subagents={}", v.debug_geom(), t.display_name(*id, cx), s.cols, s.rows, e.rec.home.display(), e.cwd.display(), e.fg.as_ref().map(|f| &f.name), e.tracker.agent_id, e.tracker.state, e.tracker.subagents.len());
+                    println!("term {id} {} '{}' {}x{} home={} cwd={} fg={:?} agent={:?} state={:?} subagents={} interactive={}", v.debug_geom(), t.display_name(*id, cx), s.cols, s.rows, e.rec.home.display(), e.cwd.display(), e.fg.as_ref().map(|f| &f.name), e.tracker.agent_id, e.tracker.state, e.tracker.subagents.len(), e.interactive);
                     for l in v.backend.tail_lines(6) {
                         println!("    | {l}");
                     }

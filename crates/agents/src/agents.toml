@@ -5,7 +5,7 @@
 id = "claude"
 name = "Claude Code"
 binaries = ["claude"]
-color = "#d97757"
+color = "#d9c2ff"
 hook = "claude"
 busy_patterns = ["esc to interrupt", "· thinking", "tokens ·"]
 waiting_patterns = ["Do you want to", "❯ 1. Yes", "Would you like to proceed", "Esc to cancel"]
@@ -14,7 +14,7 @@ waiting_patterns = ["Do you want to", "❯ 1. Yes", "Would you like to proceed",
 id = "codex"
 name = "Codex"
 binaries = ["codex"]
-color = "#10a37f"
+color = "#f9b27a"
 hook = "codex"
 busy_patterns = ["esc to interrupt", "Working ("]
 waiting_patterns = ["Allow command?", "Approve", "[y/n]", "Yes, proceed"]

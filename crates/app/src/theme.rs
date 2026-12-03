@@ -1,4 +1,4 @@
-//! UI palette derived at startup from the user's Ghostty theme, plus Nerd Font icons.
+//! UI palette (Ghostty ANSI colors under the Telar design tokens) and icon paths.
 
 use std::sync::OnceLock;
 
@@ -6,22 +6,11 @@ use gpui::{Hsla, rgb};
 use telarterm_config::{Config, UiPalette};
 
 static PALETTE: OnceLock<UiPalette> = OnceLock::new();
-static FONTS: OnceLock<(String, String)> = OnceLock::new();
+static MONO: OnceLock<String> = OnceLock::new();
 
 pub fn init(cfg: &Config) {
     let _ = PALETTE.set(ui_palette(cfg));
-    let f = cfg.font_family.clone();
-    let lower = f.to_lowercase();
-    let nerd = lower.contains("nerd")
-        || lower.ends_with(" nf")
-        || lower.ends_with(" nfm")
-        || lower.ends_with(" nfp");
-    let icon = if nerd {
-        f.clone()
-    } else {
-        "Symbols Nerd Font Mono".to_string()
-    };
-    let _ = FONTS.set((f, icon));
+    let _ = MONO.set(cfg.font_family.clone());
 }
 
 pub fn p() -> &'static UiPalette {
@@ -30,25 +19,18 @@ pub fn p() -> &'static UiPalette {
 
 fn ui_palette(cfg: &Config) -> UiPalette {
     let mut palette = cfg.ui();
-    // No tinted/gray chrome: depth comes from translucent glass overlays.
-    palette.base = 0x000000;
-    palette.mantle = 0x000000;
-    palette.crust = 0x000000;
+    // One glass tint for all chrome: depth comes from translucent overlays.
+    palette.base = ui::GLASS;
+    palette.mantle = ui::GLASS;
+    palette.crust = ui::GLASS;
+    palette.text = ui::TEXT;
+    palette.subtext0 = ui::TEXT2;
+    palette.overlay0 = ui::MUTED;
     palette
 }
 
 pub fn mono() -> String {
-    FONTS
-        .get()
-        .map(|f| f.0.clone())
-        .unwrap_or_else(|| "Menlo".into())
-}
-
-pub fn icon_font() -> String {
-    FONTS
-        .get()
-        .map(|f| f.1.clone())
-        .unwrap_or_else(|| "Symbols Nerd Font Mono".into())
+    MONO.get().cloned().unwrap_or_else(|| "Menlo".into())
 }
 
 pub fn c(hex: u32) -> Hsla {
@@ -70,13 +52,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chrome_is_pure_black_without_changing_theme_accents() {
+    fn chrome_uses_design_glass_without_changing_theme_accents() {
         let cfg = Config::default();
         let source = cfg.ui();
         let palette = ui_palette(&cfg);
-        assert_eq!((palette.base, palette.mantle, palette.crust), (0, 0, 0));
+        assert_eq!(
+            (palette.base, palette.mantle, palette.crust),
+            (ui::GLASS, ui::GLASS, ui::GLASS)
+        );
         assert_eq!(palette.accents, source.accents);
-        assert_eq!(palette.text, source.text);
+        assert_eq!(palette.text, ui::TEXT);
     }
 
     #[test]
@@ -86,18 +71,69 @@ mod tests {
     }
 }
 
-pub mod icon {
-    pub const TERMINAL: &str = "\u{f489}";
-    pub const BRANCH: &str = "\u{e725}";
-    pub const FOLDER: &str = "\u{f07b}";
-    pub const REPO: &str = "\u{f401}";
-    pub const PLUS: &str = "\u{f067}";
-    pub const CLOSE: &str = "\u{f00d}";
-    pub const PLUG: &str = "\u{f1e6}";
-    pub const GLOBE: &str = "\u{f0ac}";
-    pub const ROBOT: &str = "\u{f06a9}";
-    pub const SUBAGENT: &str = "\u{f0645}";
-    pub const SPLIT: &str = "\u{f0db}";
-    pub const CHECK: &str = "\u{f00c}";
-    pub const HOOK: &str = "\u{f0c1}";
+/// Design tokens of the Telar shell (glass chrome, text tiers, status accents).
+pub mod ui {
+    use gpui::{BoxShadow, Hsla, point, px};
+
+    /// Window glass tint: rgba(22,24,32, opacity).
+    pub const GLASS: u32 = 0x161820;
+    /// Side panels add rgba(10,11,16,0.25) over the glass.
+    pub const PANEL: u32 = 0x0a0b10;
+    /// Menus and the command palette.
+    pub const POPOVER: u32 = 0x1c1e28;
+    pub const TEXT: u32 = 0xeceef2;
+    pub const TEXT2: u32 = 0xc6cad2;
+    pub const MUTED: u32 = 0x9aa1ad;
+    pub const FAINT: u32 = 0x6b7280;
+    pub const BLUE: u32 = 0x9cc0ff;
+    pub const GREEN: u32 = 0xa6e3a1;
+    pub const ORANGE: u32 = 0xf9b27a;
+    pub const PURPLE: u32 = 0xd9c2ff;
+    pub const RED: u32 = 0xf38ba8;
+
+    /// Workspace colors offered by the color picker.
+    pub const WS_COLORS: [(u32, &str); 8] = [
+        (0x6d72f0, "Indigo"),
+        (0x2bb5a8, "Teal"),
+        (0xe0784a, "Orange"),
+        (0xd65aa5, "Pink"),
+        (0xe2b93b, "Amber"),
+        (0x5aa9e6, "Blue"),
+        (0x9a6cf0, "Violet"),
+        (0x8b919c, "Gray"),
+    ];
+
+    /// Divider between regions.
+    pub fn divider() -> Hsla {
+        super::glass(0.07)
+    }
+
+    /// Soft colored glow used on status dots.
+    pub fn glow(color: Hsla, radius: f32) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(radius),
+            spread_radius: px(0.),
+        }]
+    }
+}
+
+/// Lucide icon paths (served by `crate::assets::Assets`).
+pub mod svg {
+    pub const PLUS: &str = "icons/plus.svg";
+    pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
+    pub const LAYOUT_GRID: &str = "icons/layout-grid.svg";
+    pub const CHEVRONS_UP_DOWN: &str = "icons/chevrons-up-down.svg";
+    pub const COLUMNS_2: &str = "icons/columns-2.svg";
+    pub const BOT: &str = "icons/bot.svg";
+    pub const SEARCH: &str = "icons/search.svg";
+    pub const PALETTE: &str = "icons/palette.svg";
+    pub const TERMINAL: &str = "icons/terminal.svg";
+    pub const X: &str = "icons/x.svg";
+    pub const GIT_BRANCH: &str = "icons/git-branch.svg";
+    pub const SQUARE_TERMINAL: &str = "icons/square-terminal.svg";
+    pub const GIT_FORK: &str = "icons/git-fork.svg";
+    pub const GIT_BRANCH_PLUS: &str = "icons/git-branch-plus.svg";
+    pub const TRASH: &str = "icons/trash.svg";
 }
