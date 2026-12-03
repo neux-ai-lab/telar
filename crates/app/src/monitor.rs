@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use telarterm_agents::Registry;
 use telarterm_sys::{self as sys, ProcInfo};
 
 #[derive(Clone, Copy)]
@@ -56,7 +57,7 @@ pub fn is_shell(name: &str) -> bool {
     SHELLS.contains(&name.trim_start_matches('-'))
 }
 
-pub fn scan(targets: &[ScanTarget]) -> ScanResult {
+pub fn scan(targets: &[ScanTarget], registry: &Registry) -> ScanResult {
     let mut res = ScanResult::default();
     let mut pid_owner: HashMap<u32, i64> = HashMap::new();
     for t in targets {
@@ -107,6 +108,11 @@ pub fn scan(targets: &[ScanTarget]) -> ScanResult {
         let Some(info) = sys::info(lp.pid) else {
             continue;
         };
+        // Agent harnesses (claude, codex, opencode…) open internal ports (IDE/MCP bridges):
+        // they are not the user's servers, so they never show up as ports.
+        if is_harness(registry, &info) {
+            continue;
+        }
         let Some(identity) = sys::identity(lp.pid) else {
             continue;
         };
@@ -131,9 +137,38 @@ pub fn scan(targets: &[ScanTarget]) -> ScanResult {
     res
 }
 
+/// True when the process is a known coding agent from `agents.toml`.
+fn is_harness(registry: &Registry, process: &ProcInfo) -> bool {
+    registry.match_process(process).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_harness_ports_are_hidden() {
+        let registry = Registry::builtin();
+        let process = |name: &str, args: &[&str]| ProcInfo {
+            pid: 7,
+            ppid: 1,
+            name: name.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+        };
+        assert!(is_harness(&registry, &process("claude", &["claude"])));
+        assert!(is_harness(
+            &registry,
+            &process("node", &["node", "/x/bin/codex.js"])
+        ));
+        assert!(!is_harness(
+            &registry,
+            &process("node", &["node", "server.js"])
+        ));
+        assert!(!is_harness(
+            &registry,
+            &process("bun", &["bun", "run", "dev"])
+        ));
+    }
     #[test]
     fn process_labels_never_include_secret_arguments() {
         let process = ProcInfo {

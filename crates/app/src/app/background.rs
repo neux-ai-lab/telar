@@ -25,15 +25,17 @@ impl Telar {
     }
 
     pub(super) fn start_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let registry = self.registry.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(SCAN_EVERY).await;
                 let Ok(targets) = this.update(cx, |t, cx| t.scan_targets(cx)) else {
                     break;
                 };
+                let registry = registry.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { monitor::scan(&targets) })
+                    .spawn(async move { monitor::scan(&targets, &registry) })
                     .await;
                 if this
                     .update_in(cx, |t, window, cx| t.apply_scan(result, window, cx))
@@ -114,6 +116,11 @@ impl Telar {
             }
         }
         self.ports = result.ports;
+        // Fallback for programs that start or stop without producing output.
+        let ids: Vec<i64> = self.terms.keys().copied().collect();
+        for id in ids {
+            self.refresh_interactive(id, window, cx);
+        }
         self.refresh_repos(false, cx);
         self.save_layouts();
         for (id, _, to) in transitions {
