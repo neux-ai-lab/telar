@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Clone, Debug, PartialEq)]
 /// A named group of terminals. Not tied to a directory: each terminal has its own cwd.
@@ -51,6 +51,7 @@ pub fn default_data_dir() -> PathBuf {
 
 /// Most history rows kept on disk; older rows are pruned on insert.
 pub const HISTORY_LIMIT: i64 = 50_000;
+const PROJECT_REFERENCE_LIMIT: i64 = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryRecord {
@@ -133,6 +134,14 @@ impl Store {
             }
         }
         Self::migrate_stable_ids(&mut conn)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS project_runtime_references(
+                workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                cwd TEXT NOT NULL,
+                runtimes TEXT NOT NULL,
+                recency INTEGER NOT NULL,
+                PRIMARY KEY(workspace_id, cwd));",
+        )?;
         Ok(Self { conn })
     }
 
@@ -267,6 +276,43 @@ impl Store {
     pub fn remove_workspace(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM workspaces WHERE id=?1", params![id])?;
+        Ok(())
+    }
+
+    /// Saved runtime identifiers only. Versions and shell environment stay session-local.
+    pub fn project_runtime_reference(&self, workspace: i64, cwd: &Path) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT runtimes FROM project_runtime_references WHERE workspace_id=?1 AND cwd=?2",
+                params![workspace, path_value(cwd)],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn save_project_runtime_reference(
+        &self,
+        workspace: i64,
+        cwd: &Path,
+        runtimes: &str,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO project_runtime_references(workspace_id, cwd, runtimes, recency)
+             VALUES (?1, ?2, ?3, (SELECT coalesce(max(recency), 0) + 1
+                FROM project_runtime_references WHERE workspace_id=?1))
+             ON CONFLICT(workspace_id, cwd) DO UPDATE SET
+                 runtimes=excluded.runtimes, recency=excluded.recency",
+            params![workspace, path_value(cwd), runtimes],
+        )?;
+        tx.execute(
+            "DELETE FROM project_runtime_references WHERE workspace_id=?1 AND cwd IN (
+                SELECT cwd FROM project_runtime_references WHERE workspace_id=?1
+                ORDER BY recency DESC LIMIT -1 OFFSET ?2)",
+            params![workspace, PROJECT_REFERENCE_LIMIT],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -407,6 +453,89 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_references_survive_restart_and_workspace_close_but_not_delete() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("telar.db");
+        let cwd = temp.path().join("checkout");
+        let (workspace, other) = {
+            let store = Store::open(&db).unwrap();
+            let workspace = store.add_workspace("Project").unwrap().id;
+            let other = store.add_workspace("Other workspace").unwrap().id;
+            store
+                .save_project_runtime_reference(workspace, &cwd, "rust,node")
+                .unwrap();
+            store
+                .save_project_runtime_reference(other, &cwd, "python")
+                .unwrap();
+            store.set_workspace_closed(workspace, true).unwrap();
+            (workspace, other)
+        };
+        let store = Store::open(&db).unwrap();
+        assert_eq!(
+            store
+                .project_runtime_reference(workspace, &cwd)
+                .unwrap()
+                .as_deref(),
+            Some("rust,node"),
+        );
+        store.set_workspace_closed(workspace, false).unwrap();
+        store
+            .save_project_runtime_reference(workspace, &cwd, "go")
+            .unwrap();
+        assert_eq!(
+            store
+                .project_runtime_reference(workspace, &cwd)
+                .unwrap()
+                .as_deref(),
+            Some("go"),
+        );
+        store.remove_workspace(workspace).unwrap();
+        assert_eq!(
+            store.project_runtime_reference(workspace, &cwd).unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .project_runtime_reference(other, &cwd)
+                .unwrap()
+                .as_deref(),
+            Some("python"),
+        );
+    }
+
+    #[test]
+    fn project_reference_pruning_retains_recently_refreshed_directory() {
+        let store = Store::in_memory().unwrap();
+        let id = store.add_workspace("Project").unwrap().id;
+        for i in 0..PROJECT_REFERENCE_LIMIT {
+            let path = PathBuf::from(format!("/fixtures/{i}"));
+            store
+                .save_project_runtime_reference(id, &path, "rust")
+                .unwrap();
+        }
+        let first = Path::new("/fixtures/0");
+        store
+            .save_project_runtime_reference(id, first, "go")
+            .unwrap();
+        store
+            .save_project_runtime_reference(id, Path::new("/new"), "")
+            .unwrap();
+        assert_eq!(
+            store
+                .project_runtime_reference(id, first)
+                .unwrap()
+                .as_deref(),
+            Some("go")
+        );
+        assert_eq!(
+            store
+                .project_runtime_reference(id, Path::new("/fixtures/1"))
+                .unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn terminal_paths_roundtrip_as_os_bytes_and_accept_legacy_text() {
