@@ -11,7 +11,9 @@ pub mod provider;
 pub mod providers;
 pub mod quote;
 pub mod rank;
+pub mod runtimes;
 pub mod sidecar;
+pub mod time;
 
 pub use context::{ShellContext, ShellKind};
 pub use engine::{Engine, EngineConfig, Response};
@@ -19,6 +21,7 @@ pub use highlight::{Highlight, HlKind};
 pub use history::{HistoryEntry, HistoryIndex};
 pub use parse::{LineInfo, TokenKind, Word};
 pub use provider::{
-    Batch, Cancellation, Candidate, CompletionProvider, Kind, Latency, Request, Suggestion,
+    Action, AltAction, Batch, Cancellation, Candidate, CompletionProvider, Detail, Kind, Latency,
+    Lazy, Request, Suggestion, Tone,
 };
 pub use providers::agents::{AgentSpec, SessionSource};

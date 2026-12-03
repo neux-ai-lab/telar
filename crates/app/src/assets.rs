@@ -1,4 +1,4 @@
-//! Embedded Lucide icons (https://lucide.dev, ISC — see assets/icons/LICENSE-lucide),
+//! Embedded SVG icons, including Lucide icons (see assets/icons/LICENSE-lucide),
 //! served to GPUI's `svg()` element.
 use std::borrow::Cow;
 
@@ -22,6 +22,7 @@ icons!(
     "search",
     "palette",
     "terminal",
+    "folder",
     "x",
     "git-branch",
     "square-terminal",

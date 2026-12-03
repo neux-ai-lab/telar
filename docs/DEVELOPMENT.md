@@ -29,16 +29,24 @@ cargo run -p telarterm-app --bin telar
 
 ### Composer completions
 
+The composer shows the current directory and Git branch as badges above the command line, along with a **Worktree** badge when the terminal is in a linked worktree.
+It also detects Rust, Node.js, Python, and Go from markers in the nearest project. Telar saves runtime names by workspace and directory so the composer can show a reference before the next shell finishes starting. A new terminal checks the project and its own versions in the background once it reaches its first prompt; directory or PATH changes trigger a new check, not a timer. Versions are not shared between terminals or saved to disk. Deleting a workspace deletes its references; closing and reopening it preserves them. Hover over **+N** to see additional runtimes. No prompt engine is required.
+
 | Key | Action |
 |---|---|
-| Tab | Complete a single match or the common prefix; otherwise open the menu. In the menu: accept |
+| Tab | Complete a plain single match or the common prefix; otherwise open the menu. In the menu: accept |
 | ↑ / ↓ · ⌃P / ⌃N · ⇧Tab | Move in the menu |
-| Enter | Accept the highlighted item (menu open); otherwise send to the terminal |
-| Esc | Close the menu |
+| Enter | Menu open: run the highlighted item when it is runnable (checkout, `cd`, scripts, hosts, `kill`), else complete it; otherwise send to the terminal |
+| ⌥Enter | Secondary action of the highlighted item (open as worktree, run in a new terminal, open in Zed, `RUST_LOG=debug`, go to terminal) |
+| → / ← · ⌘. | Open / close the detail panel, or toggle it with ⌘. (also opens after hovering over a completion for 500 ms) |
+| ⌘I or ✦ | Switch the composer between Command and AI mode (AI mode sends the prompt to the first installed agent, e.g. `claude '…'`) |
+| Esc | Close the detail panel first, then close the menu |
 | → / End | Accept the ghost suggestion (⌥→: one word) |
 | ↑ / ↓ (empty draft) | Browse history |
 | ⌃R | Search history |
 | ⌃C | Clear the draft (empty draft: send ⌃C to the shell) |
+
+The detail panel opens by default with the completion menu once a suggestion is selected. Use **Hide details** or **Details** in the footer to toggle it, or click outside the menu to dismiss both. Single matches with details (such as a Git branch) open the menu before you accept them; directory matches still complete directly so you can keep drilling down.
 
 Ghost text prefers a whole-line history match (same directory, frequent, recent and successful runs rank higher), then the top completion. Sources: commands on the session's PATH and builtins, aliases, `$VARIABLES` (names only), paths (`.gitignore`d entries last), Carapace subcommands/flags/values, agent CLIs from `agents.toml` (`[agent.completions]`) and resumable Claude sessions (`claude --resume <Tab>`). Commands are highlighted green/red by whether they exist in that terminal's session. `TELAR_DEBUG_COMPLETE=1` prints per-provider timings to stderr.
 
@@ -73,7 +81,7 @@ Telar overrides Ghostty's background with pure black (`#000000`) and uses native
 - **Agent detection:** foreground PTY process (`tcgetpgrp`) plus `crates/agents/src/agents.toml`. Add or override agents in `~/.config/telar/agents.toml`.
 - **Agent state:** hooks (`telar-hook`) are the source of truth. Screen heuristics are used without hooks. Install hooks from the sidebar footer; installation asks for confirmation and saves a `.telar-backup`.
 - **Ports:** listening TCP ports are discovered in each terminal's process tree. A terminal serving a port moves to the “Ports” section.
-- **Shell integration:** zsh, bash and fish (your login shell or Ghostty's `command`) load a small prompt hook so completions follow each terminal's real cwd, PATH, aliases and exit status. Your startup files still run unchanged. The hook writes `sessions/<id>.state` with variable names only, never values. Turn it off with “Disable shell integration” in the command palette.
+- **Shell integration:** zsh, bash and fish (your login shell or Ghostty's `command`) load a small prompt hook so completions follow each terminal's real cwd, PATH, aliases, shell function names, and exit status, including shortcuts loaded by shell plugins. Fish also supports literal command-position abbreviations; accepting one inserts its expansion into the draft. Telar does not run plugin code itself or evaluate regex/function-backed abbreviations. The hook writes `sessions/<id>.state` with variable names only, never values. Turn it off with “Disable shell integration” in the command palette.
 - **Data:** `~/Library/Application Support/Telar/` contains `telar.db` (including command history), `telar.sock`, `shell/` (integration scripts), `sessions/` and `cache/` (Carapace). Override with `TELAR_DATA_DIR` for testing.
 
 ## Crates

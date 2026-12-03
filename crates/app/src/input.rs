@@ -92,6 +92,21 @@ impl TextInput {
         let (line, _, scroll) = self.layout.as_ref()?;
         Some((line.x_for_index(offset.min(self.model.text.len())) - *scroll).max(px(0.)))
     }
+    /// Window-space bounds of the text area in the last frame.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.layout.as_ref().map(|(_, bounds, _)| *bounds)
+    }
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = placeholder.into();
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder;
+            cx.notify();
+        }
+    }
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(InputEvent::Changed);
         cx.notify();
@@ -306,7 +321,7 @@ impl Render for TextInput {
                             window.paint_quad(fill(
                                 Bounds::new(
                                     point(origin.x + line.x_for_index(cursor), origin.y),
-                                    size(px(1.5), bounds.size.height),
+                                    size(px(2.), bounds.size.height),
                                 ),
                                 c(theme::p().blue),
                             ));

@@ -19,6 +19,102 @@ pub enum Kind {
     Variable,
     History,
     Agent,
+    Branch,
+    Script,
+    Host,
+    Process,
+    /// Build/run target (cargo binaries, examples, profiles).
+    Target,
+}
+
+impl Kind {
+    /// Default menu section for candidates that don't name one.
+    pub fn group(self) -> &'static str {
+        match self {
+            Kind::Command => "Commands",
+            Kind::Subcommand => "Subcommands",
+            Kind::Flag => "Options",
+            Kind::Argument => "Arguments",
+            Kind::File | Kind::Directory => "Files",
+            Kind::Alias => "Aliases",
+            Kind::Variable => "Variables",
+            Kind::History => "History",
+            Kind::Agent => "Agents",
+            Kind::Branch => "Branches",
+            Kind::Script => "Scripts",
+            Kind::Host => "Hosts",
+            Kind::Process => "Processes",
+            Kind::Target => "Targets",
+        }
+    }
+}
+
+/// Something the app does for a candidate besides inserting text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Replace the whole line and run it in this terminal.
+    Run(String),
+    /// Run a line in a new terminal opened in the same directory.
+    RunInNewTerminal(String),
+    /// Open (or create) a worktree for `branch` and a terminal in it.
+    OpenWorktree {
+        repo: std::path::PathBuf,
+        branch: String,
+    },
+    OpenInZed(std::path::PathBuf),
+    /// Show the Telar terminal with this id.
+    FocusTerminal(i64),
+    /// Switch the composer to AI mode with this prompt.
+    AskAi(String),
+}
+
+/// Secondary action (⌥↵) with its label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AltAction {
+    pub label: String,
+    pub action: Action,
+}
+
+impl AltAction {
+    pub fn new(label: impl Into<String>, action: Action) -> Self {
+        Self {
+            label: label.into(),
+            action,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Neutral,
+    Good,
+    Warn,
+    Accent,
+}
+
+/// A value that is costly to compute and only shown in the detail panel.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Lazy {
+    /// `git diff --shortstat base...branch` in `repo`.
+    GitDiff {
+        repo: std::path::PathBuf,
+        base: String,
+        branch: String,
+    },
+}
+
+/// Content of the detail panel for one candidate.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Detail {
+    pub title: String,
+    pub badges: Vec<(String, Tone)>,
+    /// (label, value); a field without label continues the previous one.
+    pub fields: Vec<(Option<String>, String)>,
+    /// Field computed when the panel opens: (label, how).
+    pub lazy: Option<(String, Lazy)>,
+    /// Label of ↵ ("Checkout here").
+    pub primary: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +139,15 @@ pub struct Candidate {
     pub boost: i32,
     /// Text matched against the needle when it differs from `display`.
     pub filter: Option<String>,
+    /// Menu section ("Local branches"); `None` uses the kind's default.
+    pub group: Option<String>,
+    /// Small badge after the text ("worktree").
+    pub tag: Option<String>,
+    /// ↵ runs the line after inserting (checkout, `cd`, scripts…) instead of
+    /// only completing the token.
+    pub run: bool,
+    pub alt: Option<AltAction>,
+    pub detail: Option<Arc<Detail>>,
 }
 
 impl Candidate {
@@ -56,7 +161,16 @@ impl Candidate {
             append_space: true,
             boost: 0,
             filter: None,
+            group: None,
+            tag: None,
+            run: false,
+            alt: None,
+            detail: None,
         }
+    }
+    pub fn group(mut self, group: impl Into<String>) -> Self {
+        self.group = Some(group.into());
+        self
     }
     pub fn describe(mut self, description: impl Into<String>) -> Self {
         let description = description.into();
@@ -132,4 +246,13 @@ pub struct Suggestion {
     pub score: i64,
     /// Char indices of `display` that matched the needle, for highlighting.
     pub indices: Vec<u32>,
+}
+
+impl Suggestion {
+    pub fn group(&self) -> &str {
+        self.candidate
+            .group
+            .as_deref()
+            .unwrap_or_else(|| self.candidate.kind.group())
+    }
 }

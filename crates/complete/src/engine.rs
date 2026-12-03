@@ -12,9 +12,15 @@ use crate::providers::{
     agents::{AgentSpec, Agents},
     alias::Aliases,
     carapace::Carapace,
+    cargo::Cargo,
     commands::Commands,
     env::EnvVars,
     files::Files,
+    git::Git,
+    processes::{Processes, SharedProcesses},
+    recent::RecentDirs,
+    scripts::Scripts,
+    ssh::Ssh,
 };
 use crate::rank::{self, MAX_SUGGESTIONS};
 use crate::sidecar::Sidecar;
@@ -27,6 +33,8 @@ pub struct EngineConfig {
     pub carapace: Option<Sidecar>,
     pub agents: Vec<AgentSpec>,
     pub history: Option<Arc<RwLock<HistoryIndex>>>,
+    /// Programs running in the app's terminals, for `kill`.
+    pub terminal_processes: Option<SharedProcesses>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,6 +77,14 @@ impl Engine {
             Arc::new(EnvVars),
             Arc::new(Files),
             Arc::new(Agents::new(config.agents)),
+            Arc::new(Git::default()),
+            Arc::new(Scripts),
+            Arc::new(Cargo::default()),
+            Arc::new(Ssh),
+            Arc::new(RecentDirs::new(history.clone())),
+            Arc::new(Processes::new(
+                config.terminal_processes.unwrap_or_default(),
+            )),
         ];
         if let Some(sidecar) = config.carapace {
             providers.push(Arc::new(Carapace::new(sidecar)));
@@ -168,7 +184,7 @@ impl Engine {
     }
 
     pub fn respond(&self, req: &Request, batches: &[Batch], pending: usize) -> Response {
-        let items = rank::rank(batches, MAX_SUGGESTIONS);
+        let items = rank::group(rank::rank(batches, MAX_SUGGESTIONS));
         let ghost = self.ghost(req, &items);
         Response {
             generation: req.generation,
@@ -253,7 +269,11 @@ fn expand_alias(info: &crate::parse::LineInfo, ctx: &ShellContext) -> Option<Exp
         return None;
     }
     let index = info.command?;
-    let value = ctx.aliases.get(&info.words[index].value)?;
+    let name = &info.words[index].value;
+    let value = ctx
+        .abbreviations
+        .get(name)
+        .or_else(|| ctx.aliases.get(name))?;
     let mut words = shell_words::split(value).ok()?;
     if words.is_empty() {
         return None;
@@ -340,5 +360,38 @@ mod tests {
         let commands: Vec<_> = hl.iter().filter(|h| h.1 == HlKind::Command).collect();
         assert!(commands[0].2);
         assert!(!commands[1].2);
+    }
+
+    #[test]
+    fn completes_live_shell_aliases_functions_and_fish_abbreviations() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::new(EngineConfig::default());
+        let state = format!(
+            "shell\tfish\ncwd\t{}\naliasdef-begin\nalias zz_alias 'git status'\naliasdef-end\nfunction-begin\nzz_helper\nzz_alias\n_hidden_helper\nfunction-end\nabbr\tzz_checkout\tgit checkout\nend\n",
+            dir.path().display()
+        );
+        let ctx = Arc::new(ShellContext::from_state(&state, None).unwrap());
+        let response = complete(&engine, "zz_", ctx.clone());
+        let rows: Vec<_> = response
+            .items
+            .iter()
+            .map(|item| {
+                assert_eq!(item.replace, 0..3);
+                (
+                    item.group(),
+                    item.candidate.display.as_str(),
+                    item.candidate.replacement.as_str(),
+                )
+            })
+            .collect();
+        assert!(rows.contains(&("Aliases", "zz_alias", "zz_alias")));
+        assert!(rows.contains(&("Shell functions", "zz_helper", "zz_helper")));
+        assert!(rows.contains(&("Abbreviations", "zz_checkout", "git checkout")));
+        assert_eq!(rows.iter().filter(|row| row.1 == "zz_alias").count(), 1);
+        assert!(engine.is_command("zz_helper", &ctx));
+        assert!(engine.is_command("zz_checkout", &ctx));
+        let req = engine.request("zz_checkout ma", 14, ctx, 1);
+        assert_eq!(req.command(), Some("git"));
+        assert_eq!(req.args(), ["checkout"]);
     }
 }

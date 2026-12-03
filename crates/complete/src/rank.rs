@@ -112,6 +112,28 @@ pub fn rank(batches: &[Batch], limit: usize) -> Vec<Suggestion> {
     out
 }
 
+/// Orders sections by their best item, keeping the rank order inside each one,
+/// so the flat list matches what the grouped menu shows.
+pub fn group(items: Vec<Suggestion>) -> Vec<Suggestion> {
+    let mut order: Vec<String> = Vec::new();
+    for s in &items {
+        if !order.iter().any(|g| g == s.group()) {
+            order.push(s.group().to_string());
+        }
+    }
+    if order.len() < 2 {
+        return items;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut rest = items;
+    for g in &order {
+        let (mut mine, other): (Vec<_>, Vec<_>) = rest.into_iter().partition(|s| s.group() == g);
+        out.append(&mut mine);
+        rest = other;
+    }
+    out
+}
+
 /// Longest common prefix of all replacements (Tab with several matches).
 pub fn common_prefix(items: &[Suggestion]) -> Option<String> {
     let first = items.first()?;

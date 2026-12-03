@@ -199,7 +199,7 @@ impl Telar {
             .or_else(|| self.ws_agents(ws).first().map(|(id, _)| *id))
     }
 
-    fn open_in_zed(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn open_in_zed(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()

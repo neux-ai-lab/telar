@@ -6,25 +6,69 @@
 //! and cancelled by the next edit. Results of stale generations are ignored.
 use super::*;
 use crate::input::Decorations;
+use crate::input::InputEvent;
 use gpui::{KeyDownEvent, ScrollHandle};
 use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
+use telarterm_complete::providers::processes::{SharedProcesses, TerminalProcess};
 use telarterm_complete::{
-    self as complete, AgentSpec, Batch, Cancellation, Engine, EngineConfig, HistoryEntry,
-    HistoryIndex, HlKind, Kind, Response, SessionSource, ShellContext, ShellKind,
+    self as complete, Action, AgentSpec, Batch, Cancellation, Engine, EngineConfig, HistoryEntry,
+    HistoryIndex, HlKind, Kind, Lazy, Response, SessionSource, ShellContext, ShellKind,
 };
 
 /// While the menu is closed, async results only feed ghost text: wait for a pause.
 const GHOST_DEBOUNCE: Duration = Duration::from_millis(90);
 const HISTORY_LOAD: usize = 10_000;
 const BROWSE_LIMIT: usize = 500;
+/// Resting on a row this long opens the detail panel.
+const HOVER_DETAIL: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub struct MenuState {
     pub open: bool,
+    /// Index over completion rows followed by action rows.
     pub selected: usize,
     /// Ctrl-R: whole-line history instead of token completions.
     pub history: bool,
+    /// Detail panel next to the list; on by default when the menu opens.
+    pub detail: bool,
+}
+
+impl MenuState {
+    pub(crate) fn opened() -> Self {
+        Self {
+            open: true,
+            detail: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// What the composer sends: shell commands, or a prompt for a coding agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ComposerMode {
+    #[default]
+    Command,
+    Ai,
+}
+
+/// A row of the menu's "Actions" section.
+#[derive(Clone, Debug)]
+pub struct MenuAction {
+    pub glyph: &'static str,
+    pub color: u32,
+    pub label: String,
+    pub key: &'static str,
+    pub action: Action,
+}
+
+/// Menu rows in display order (section headers included), shared by rendering
+/// and keyboard scrolling so both agree on child indices.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuRow {
+    Header(String),
+    Item(usize),
+    Action(usize),
 }
 
 pub struct Completion {
@@ -43,6 +87,13 @@ pub struct Completion {
     keep_browse: bool,
     /// Submitted commands waiting for their exit status: terminal → (row, command, sent).
     awaiting_exit: HashMap<i64, (i64, String, SystemTime)>,
+    pub mode: ComposerMode,
+    /// Programs in Telar terminals, read by the `kill` provider.
+    pub processes: SharedProcesses,
+    /// Detail-panel values computed on demand (`None` while running).
+    pub lazy: HashMap<Lazy, Option<String>>,
+    /// Only the row that armed the dwell timer may cancel it on pointer exit.
+    hover: Option<(usize, Task<()>)>,
 }
 
 impl Completion {
@@ -79,11 +130,13 @@ impl Completion {
                     .and_then(SessionSource::parse),
             })
             .collect();
+        let processes = SharedProcesses::default();
         Self {
             engine: Arc::new(Engine::new(EngineConfig {
                 carapace,
                 agents,
                 history: Some(Arc::new(RwLock::new(index))),
+                terminal_processes: Some(processes.clone()),
             })),
             generation: 0,
             cancel: Cancellation::default(),
@@ -97,7 +150,63 @@ impl Completion {
             browse: None,
             keep_browse: false,
             awaiting_exit: HashMap::new(),
+            mode: ComposerMode::default(),
+            processes,
+            lazy: HashMap::new(),
+            hover: None,
         }
+    }
+
+    /// Context actions after the completions: the focused row's secondary action
+    /// and asking the AI about the current line.
+    pub fn actions(&self, line: &str) -> Vec<MenuAction> {
+        if self.menu.history {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let items = &self.response.items;
+        let focus = self.menu.selected.min(items.len().saturating_sub(1));
+        if let Some(s) = items.get(focus)
+            && let Some(alt) = &s.candidate.alt
+            && let Action::OpenWorktree { branch, .. } = &alt.action
+        {
+            out.push(MenuAction {
+                glyph: "+",
+                color: crate::theme::ui::GREEN,
+                label: format!("Create worktree from {branch}"),
+                key: "⌥↵",
+                action: alt.action.clone(),
+            });
+        }
+        let line = line.trim();
+        if !line.is_empty() {
+            out.push(MenuAction {
+                glyph: "✦",
+                color: crate::theme::ui::PURPLE,
+                label: format!("Ask AI: \"{line}\""),
+                key: "⌘I",
+                action: Action::AskAi(line.to_string()),
+            });
+        }
+        out
+    }
+
+    /// Rows in display order: sections of completions, then actions.
+    pub fn rows(&self, actions: &[MenuAction]) -> Vec<MenuRow> {
+        let mut rows = Vec::new();
+        let mut group: Option<&str> = None;
+        for (i, s) in self.response.items.iter().enumerate() {
+            if group != Some(s.group()) {
+                group = Some(s.group());
+                rows.push(MenuRow::Header(s.group().to_string()));
+            }
+            rows.push(MenuRow::Item(i));
+        }
+        if !actions.is_empty() {
+            rows.push(MenuRow::Header("Actions".into()));
+            rows.extend((0..actions.len()).map(MenuRow::Action));
+        }
+        rows
     }
 
     fn cancel(&mut self) {
@@ -115,6 +224,7 @@ impl Completion {
         self.response = Response::default();
         self.menu = MenuState::default();
         self.browse = None;
+        self.hover = None;
     }
 
     pub fn awaiting_exit_remove(&mut self, id: i64) {
@@ -234,12 +344,23 @@ impl Telar {
 
     /// Recomputes highlights, ghost text and menu items after any composer edit.
     pub(crate) fn composer_changed(&mut self, cx: &mut Context<Self>) {
+        self.completion.hover = None;
         if !std::mem::take(&mut self.completion.keep_browse) {
             self.completion.browse = None;
         }
         let Some(id) = self.active_ws().and_then(|ws| ws.active_terminal()) else {
             return;
         };
+        if self.completion.mode == ComposerMode::Ai {
+            // Prompts are prose: no shell completion or highlighting.
+            self.completion.cancel();
+            self.completion.generation += 1;
+            self.completion.request = None;
+            self.completion.batches.clear();
+            self.completion.highlights.clear();
+            self.completion.menu = MenuState::default();
+            return self.apply_response(Response::default(), cx);
+        }
         let (text, cursor) = {
             let input = self.command_input.read(cx);
             (input.text().to_string(), input.cursor())
@@ -326,14 +447,22 @@ impl Telar {
     fn apply_response(&mut self, response: Response, cx: &mut Context<Self>) {
         let menu = &mut self.completion.menu;
         if menu.open && response.items.is_empty() && response.pending == 0 && !menu.history {
-            menu.open = false;
+            *menu = MenuState::default();
         }
-        menu.selected = menu.selected.min(response.items.len().saturating_sub(1));
+        if let Some((index, _)) = &self.completion.hover
+            && (!menu.open
+                || self.completion.response.items.get(*index) != response.items.get(*index))
+        {
+            self.completion.hover = None;
+        }
         let ghost = (!menu.open)
             .then(|| response.ghost.clone())
             .flatten()
             .map(Into::into);
         self.completion.response = response;
+        let len = self.menu_len(cx);
+        self.completion.menu.selected = self.completion.menu.selected.min(len.saturating_sub(1));
+        self.request_lazy(cx);
         let decorations = Decorations {
             highlights: self.completion.highlights.clone(),
             ghost,
@@ -344,17 +473,32 @@ impl Telar {
     }
 
     /// Composer keys handled before the text input. Returns true if consumed.
-    pub(crate) fn composer_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn composer_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.command_input.read(cx).is_composing() {
             return false;
         }
         let ks = &ev.keystroke;
         let m = &ks.modifiers;
         let plain = !m.platform && !m.control && !m.alt && !m.function;
+        if ks.key == "i" && m.platform && !m.alt && !m.control {
+            self.toggle_composer_mode(cx);
+            return true;
+        }
+        if self.completion.mode == ComposerMode::Ai {
+            return false;
+        }
         let open = self.completion.menu.open;
-        let has_items = !self.completion.response.items.is_empty();
+        let has_rows = self.menu_len(cx) > 0;
         let browsing = self.completion.browse.is_some();
         let empty = self.command_input.read(cx).text().is_empty();
+        let detail = self.completion.menu.detail;
+        let showing_detail =
+            detail && self.completion.menu.selected < self.completion.response.items.len();
         match ks.key.as_str() {
             "tab" if plain && m.shift => {
                 if !open {
@@ -362,13 +506,20 @@ impl Telar {
                 }
                 self.move_selection(-1, cx);
             }
-            "tab" if plain => self.tab(cx),
+            "tab" if plain => self.tab(window, cx),
             "down" if open && plain => self.move_selection(1, cx),
             "up" if open && plain => self.move_selection(-1, cx),
             "n" if open && m.control => self.move_selection(1, cx),
             "p" if open && m.control => self.move_selection(-1, cx),
-            "enter" if open && plain && has_items => self.accept(self.completion.menu.selected, cx),
+            "enter" if open && m.alt && !m.platform && has_rows => self.secondary(window, cx),
+            "enter" if open && plain && has_rows => {
+                self.activate(self.completion.menu.selected, window, cx)
+            }
+            "escape" if open && showing_detail => self.set_detail(false, cx),
             "escape" if open => self.close_menu(cx),
+            "right" if open && plain && !m.shift => self.set_detail(true, cx),
+            "left" if open && plain && !m.shift && detail => self.set_detail(false, cx),
+            "." if open && m.platform && !m.alt && !m.control => self.set_detail(!detail, cx),
             "right" | "end" if !open && plain && self.command_input.read(cx).has_ghost() => {
                 self.accept_ghost(false, cx)
             }
@@ -382,9 +533,8 @@ impl Telar {
                     self.move_selection(1, cx);
                 } else {
                     self.completion.menu = MenuState {
-                        open: true,
-                        selected: 0,
                         history: true,
+                        ..MenuState::opened()
                     };
                     self.composer_changed(cx);
                 }
@@ -408,20 +558,304 @@ impl Telar {
         true
     }
 
+    /// Completion rows plus action rows.
+    fn menu_len(&self, cx: &gpui::App) -> usize {
+        let text = self.command_input.read(cx).text();
+        self.completion.response.items.len() + self.completion.actions(text).len()
+    }
+
+    pub(crate) fn toggle_composer_mode(&mut self, cx: &mut Context<Self>) {
+        let mode = match self.completion.mode {
+            ComposerMode::Command => ComposerMode::Ai,
+            ComposerMode::Ai => ComposerMode::Command,
+        };
+        self.set_composer_mode(mode, cx);
+    }
+
+    pub(crate) fn set_composer_mode(&mut self, mode: ComposerMode, cx: &mut Context<Self>) {
+        self.completion.mode = mode;
+        self.completion.menu = MenuState::default();
+        let placeholder = match mode {
+            ComposerMode::Command => "Type a command…",
+            ComposerMode::Ai => "Ask the AI…",
+        };
+        self.command_input
+            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        self.composer_changed(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_detail(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.completion.hover = None;
+        // Allow an early shortcut to arm the panel while Tab loads its first rows,
+        // but don't open details for an Actions row.
+        if open
+            && (self.completion.menu.selected >= self.completion.response.items.len()
+                && !(self.completion.response.items.is_empty()
+                    && self.completion.response.pending > 0))
+        {
+            return;
+        }
+        self.completion.menu.detail = open;
+        self.request_lazy(cx);
+        cx.notify();
+    }
+
+    /// Starts computing the selected row's on-demand detail value, once.
+    fn request_lazy(&mut self, cx: &mut Context<Self>) {
+        if !self.completion.menu.open || !self.completion.menu.detail {
+            return;
+        }
+        let Some((_, lazy)) = self
+            .completion
+            .response
+            .items
+            .get(self.completion.menu.selected)
+            .and_then(|s| s.candidate.detail.as_ref())
+            .and_then(|d| d.lazy.clone())
+        else {
+            return;
+        };
+        if self.completion.lazy.contains_key(&lazy) {
+            return;
+        }
+        self.completion.lazy.insert(lazy.clone(), None);
+        cx.spawn(async move |this, cx| {
+            let key = lazy.clone();
+            let value = cx
+                .background_executor()
+                .spawn(async move {
+                    match &lazy {
+                        Lazy::GitDiff { repo, base, branch } => {
+                            complete::providers::git::diff_summary(repo, base, branch)
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|| "—".into());
+            let _ = this.update(cx, |this, cx| {
+                this.completion.lazy.insert(key, Some(value));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Hovering a row for a moment selects it and opens its details.
+    pub(crate) fn hover_row(&mut self, index: usize, hovered: bool, cx: &mut Context<Self>) {
+        if !hovered {
+            if self
+                .completion
+                .hover
+                .as_ref()
+                .is_some_and(|(row, _)| *row == index)
+            {
+                self.completion.hover = None;
+            }
+            return;
+        }
+        if !self.completion.menu.open
+            || (self.completion.menu.detail && self.completion.menu.selected == index)
+        {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HOVER_DETAIL).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.completion.menu.open && index < this.completion.response.items.len() {
+                    this.completion.menu.selected = index;
+                    this.set_detail(true, cx);
+                }
+            });
+        });
+        self.completion.hover = Some((index, task));
+    }
+
+    /// ↵ on a row: run it (checkout, cd, scripts…), complete it, or do the action.
+    pub(crate) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let items = self.completion.response.items.len();
+        if index >= items {
+            let text = self.command_input.read(cx).text().to_string();
+            if let Some(a) = self.completion.actions(&text).get(index - items) {
+                let action = a.action.clone();
+                self.perform(action, window, cx);
+            }
+            return;
+        }
+        let s = self.completion.response.items[index].clone();
+        if !s.candidate.run {
+            return self.accept(index, cx);
+        }
+        let text = self.command_input.read(cx).text().to_string();
+        let mut line = text.clone();
+        if line.get(s.replace.clone()).is_some() {
+            line.replace_range(s.replace.clone(), &s.candidate.replacement);
+        }
+        self.submit_line(line.trim_end().to_string(), cx);
+    }
+
+    /// ⌥↵: the selected row's secondary action.
+    fn secondary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.completion.menu.selected;
+        let items = &self.completion.response.items;
+        match items.get(index) {
+            Some(s) => {
+                if let Some(alt) = s.candidate.alt.clone() {
+                    self.perform(alt.action, window, cx);
+                }
+            }
+            None => self.activate(index, window, cx),
+        }
+    }
+
+    /// Replaces the draft with `line` and sends it like ↵ would.
+    pub(crate) fn submit_line(&mut self, line: String, cx: &mut Context<Self>) {
+        self.completion.menu = MenuState::default();
+        self.command_input.update(cx, |input, cx| {
+            input.set_text(&line, cx);
+            cx.emit(InputEvent::Submit(line.clone()));
+        });
+    }
+
+    pub(crate) fn perform(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.completion.menu = MenuState::default();
+        let clear = |this: &mut Self, cx: &mut Context<Self>| {
+            this.completion.reset();
+            this.command_input.update(cx, |input, cx| input.clear(cx));
+        };
+        match action {
+            Action::Run(line) => self.submit_line(line, cx),
+            Action::RunInNewTerminal(line) => {
+                clear(self, cx);
+                let cwd = self.active_cwd();
+                self.new_terminal(cwd, window, cx);
+                if let Some(id) = self.active_ws().and_then(|ws| ws.active_terminal())
+                    && let Some(e) = self.terms.get(&id)
+                    && e.view.read(cx).write_str(&format!("{line}\r"))
+                {
+                    self.record_submitted(id, &line);
+                }
+            }
+            Action::OpenWorktree { repo, branch } => {
+                clear(self, cx);
+                let existing = self.repos.get(&repo).and_then(|trees| {
+                    trees
+                        .iter()
+                        .find(|w| w.branch.as_deref() == Some(branch.as_str()))
+                        .map(|w| w.path.clone())
+                });
+                match existing {
+                    Some(path) => self.new_terminal(Some(path), window, cx),
+                    None => self.create_worktree(repo, branch, window, cx),
+                }
+            }
+            Action::OpenInZed(path) => {
+                clear(self, cx);
+                self.open_in_zed(path, cx);
+            }
+            Action::FocusTerminal(id) => {
+                clear(self, cx);
+                self.show_terminal(id, window, cx);
+            }
+            Action::AskAi(prompt) => {
+                self.command_input
+                    .update(cx, |input, cx| input.set_text(&prompt, cx));
+                self.set_composer_mode(ComposerMode::Ai, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn active_cwd(&self) -> Option<std::path::PathBuf> {
+        self.active_ws()
+            .and_then(|ws| ws.active_terminal())
+            .and_then(|id| self.terms.get(&id))
+            .map(|e| e.cwd.clone())
+    }
+
+    /// The agent command line for an AI-mode prompt: the first installed agent
+    /// of the registry, with the prompt as one quoted argument.
+    pub(crate) fn ai_command(&mut self, id: i64, prompt: &str) -> Option<String> {
+        let ctx = self.shell_context(id);
+        let engine = self.completion.engine.clone();
+        let binary = self
+            .registry
+            .agents
+            .iter()
+            .flat_map(|a| a.binaries.iter())
+            .find(|b| engine.is_command(b, &ctx))?
+            .clone();
+        Some(format!("{binary} '{}'", prompt.replace('\'', "'\\''")))
+    }
+
+    /// Publishes each terminal's foreground program for `kill` completions.
+    pub(crate) fn publish_processes(&mut self, cx: &gpui::App) {
+        let list: Vec<TerminalProcess> = self
+            .terms
+            .iter()
+            .filter_map(|(id, e)| {
+                let fg = e.fg.as_ref()?;
+                let command = if fg.args.is_empty() {
+                    fg.name.clone()
+                } else {
+                    fg.args.join(" ")
+                };
+                Some(TerminalProcess {
+                    pid: fg.pid,
+                    command: command.chars().take(80).collect(),
+                    terminal: self.display_name(*id, cx),
+                    terminal_id: *id,
+                })
+            })
+            .collect();
+        *self
+            .completion
+            .processes
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = list;
+    }
+
     fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let len = self.completion.response.items.len();
+        self.completion.hover = None;
+        let text = self.command_input.read(cx).text().to_string();
+        let actions = self.completion.actions(&text);
+        let items = self.completion.response.items.len();
+        let len = items + actions.len();
         if len == 0 {
             return;
         }
-        let selected = (self.completion.menu.selected as isize + delta).rem_euclid(len as isize);
-        self.completion.menu.selected = selected as usize;
-        self.completion.scroll.scroll_to_item(selected as usize);
+        let selected =
+            (self.completion.menu.selected as isize + delta).rem_euclid(len as isize) as usize;
+        self.completion.menu.selected = selected;
+        let target = if selected < items {
+            MenuRow::Item(selected)
+        } else {
+            MenuRow::Action(selected - items)
+        };
+        let rows = self.completion.rows(&actions);
+        if let Some(child) = rows.iter().position(|r| *r == target) {
+            // Keep the section header in view above the first row of a section.
+            let child = if child > 0 && matches!(rows[child - 1], MenuRow::Header(_)) {
+                child - 1
+            } else {
+                child
+            };
+            self.completion.scroll.scroll_to_item(child);
+            if selected == len - 1 || matches!(target, MenuRow::Action(_)) {
+                self.completion.scroll.scroll_to_item(rows.len() - 1);
+            }
+            if selected == 0 {
+                self.completion.scroll.scroll_to_item(0);
+            }
+        }
+        self.request_lazy(cx);
         cx.notify();
     }
 
     pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
         let was_history = self.completion.menu.history;
         self.completion.menu = MenuState::default();
+        self.completion.hover = None;
         if was_history {
             self.composer_changed(cx);
         } else {
@@ -431,23 +865,36 @@ impl Telar {
         }
     }
 
-    /// Tab: complete a single match or the common prefix, otherwise open the menu.
-    fn tab(&mut self, cx: &mut Context<Self>) {
+    /// Tab: complete a plain single match or the common prefix, otherwise open the menu.
+    fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = &self.completion.response.items;
         if self.completion.menu.open {
-            if !items.is_empty() {
-                self.accept(self.completion.menu.selected, cx);
+            let selected = self.completion.menu.selected;
+            if selected < items.len() {
+                self.accept(selected, cx);
+            } else {
+                self.activate(selected, window, cx);
             }
             return;
         }
+        let single_with_detail = matches!(items.as_slice(), [item]
+            if item.candidate.detail.is_some() && item.candidate.kind != Kind::Directory);
         if items.len() == 1 && self.completion.response.pending == 0 {
-            return self.accept(0, cx);
+            if !single_with_detail {
+                return self.accept(0, cx);
+            }
+            // Keep the draft intact so the user can inspect the sole match
+            // before accepting it. All providers have already answered.
+            self.completion.menu = MenuState::opened();
+            let response = std::mem::take(&mut self.completion.response);
+            return self.apply_response(response, cx);
         }
-        if let Some(prefix) = telarterm_complete::rank::common_prefix(items) {
+        if !single_with_detail && let Some(prefix) = telarterm_complete::rank::common_prefix(items)
+        {
             let range = items[0].replace.clone();
             let typed = self.command_input.read(cx).text().get(range.clone());
             if typed.is_some_and(|t| prefix.len() > t.len() && prefix.starts_with(t)) {
-                self.completion.menu.open = true;
+                self.completion.menu = MenuState::opened();
                 self.command_input
                     .update(cx, |input, cx| input.replace_range(range, &prefix, cx));
                 return;
@@ -456,8 +903,7 @@ impl Telar {
         if items.is_empty() && self.completion.response.pending == 0 {
             return;
         }
-        self.completion.menu.open = true;
-        self.completion.menu.selected = 0;
+        self.completion.menu = MenuState::opened();
         // Restart now without the ghost debounce so async results arrive promptly.
         self.composer_changed(cx);
     }
@@ -474,10 +920,13 @@ impl Telar {
             insert.push(' ');
         }
         // Keep drilling into directories; anything else completes the token.
-        self.completion.menu = MenuState {
-            open: s.candidate.kind == Kind::Directory,
-            selected: 0,
-            history: false,
+        self.completion.menu = if s.candidate.kind == Kind::Directory {
+            MenuState {
+                detail: !self.completion.menu.open || self.completion.menu.detail,
+                ..MenuState::opened()
+            }
+        } else {
+            MenuState::default()
         };
         self.command_input
             .update(cx, |input, cx| input.replace_range(s.replace, &insert, cx));

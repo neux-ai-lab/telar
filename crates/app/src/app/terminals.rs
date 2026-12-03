@@ -47,12 +47,14 @@ impl Telar {
         };
         env.insert(hooks::ENV_TOKEN.into(), hook_token.clone());
         let mut program = self.config.command.clone();
+        let mut expect_integration = false;
         // The login shell or a configured shell command (zsh/bash/fish) gets the hook;
         // any other configured program runs untouched.
         if let Some(integration) = &self.integration {
             let shell = std::env::var("SHELL").unwrap_or_default();
             match integration.launch(&shell, self.config.command.as_ref(), rec.id) {
                 Ok(Some(launch)) => {
+                    expect_integration = true;
                     env.extend(launch.env);
                     program = launch.program;
                 }
@@ -114,6 +116,12 @@ impl Telar {
                 }
             },
         );
+        let project_runtimes = project_runtimes::ProjectRuntimes::load(
+            &self.store,
+            rec.workspace_id,
+            &cwd,
+            expect_integration,
+        );
         self.terms.insert(
             id,
             TermEntry {
@@ -126,6 +134,7 @@ impl Telar {
                 raw_input: false,
                 shell: None,
                 state_mtime: None,
+                project_runtimes,
                 _sub: sub,
                 hook_token,
             },

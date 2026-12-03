@@ -2,6 +2,7 @@
 mod background;
 pub mod completion;
 mod operations;
+mod project_runtimes;
 mod repositories;
 mod terminals;
 mod workspaces;
@@ -67,6 +68,7 @@ pub struct TermEntry {
     /// Latest shell context for completions (integration state or fallback).
     pub shell: Option<std::sync::Arc<telarterm_complete::ShellContext>>,
     state_mtime: Option<std::time::SystemTime>,
+    project_runtimes: project_runtimes::ProjectRuntimes,
     _sub: Subscription,
     hook_token: String,
 }
@@ -250,9 +252,26 @@ impl Telar {
                         this.command_target = target;
                         return;
                     }
+                    let mut text = text.clone();
+                    if this.completion.mode == completion::ComposerMode::Ai
+                        && let Some(id) = target
+                    {
+                        match this.ai_command(id, &text) {
+                            Some(command) => text = command,
+                            None => {
+                                this.banner = Some((
+                                    true,
+                                    "No AI agent found on PATH (claude, codex, opencode…)".into(),
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                        }
+                        this.set_composer_mode(completion::ComposerMode::Command, cx);
+                    }
                     if let Some((id, e)) = target.and_then(|id| Some((id, this.terms.get(&id)?))) {
                         if e.view.read(cx).write_str(&format!("{text}\r")) {
-                            this.record_submitted(id, text);
+                            this.record_submitted(id, &text);
                             input.update(cx, |input, cx| input.clear(cx));
                         } else {
                             this.banner = Some((
@@ -342,6 +361,9 @@ impl Telar {
         this._quit = Some(cx.on_app_quit(|this, _cx| {
             this.quitting = true;
             this.git.cancel();
+            for term in this.terms.values_mut() {
+                term.project_runtimes.cancel();
+            }
             this.notifications.take();
             this.save_layouts();
             this._hook_server.take();

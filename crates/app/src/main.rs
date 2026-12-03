@@ -223,7 +223,11 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                 let t = view.read(cx);
                 println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text().is_empty());
                 let r = &t.completion.response;
-                println!("composer text={:?} menu_open={} selected={} ghost={:?} pending={} items={:?}", t.command_input.read(cx).text(), t.completion.menu.open, t.completion.menu.selected, r.ghost, r.pending, r.items.iter().take(6).map(|s| (s.source, s.candidate.replacement.as_str())).collect::<Vec<_>>());
+                println!("composer text={:?} menu_open={} selected={} ghost={:?} pending={} items={:?}", t.command_input.read(cx).text(), t.completion.menu.open, t.completion.menu.selected, r.ghost, r.pending, r.items.iter().take(6).map(|s| (s.group(), s.candidate.replacement.as_str(), s.candidate.description.as_deref())).collect::<Vec<_>>());
+                println!("composer mode={:?} detail={} actions={:?}", t.completion.mode, t.completion.menu.detail, t.completion.actions(t.command_input.read(cx).text()).iter().map(|a| a.label.clone()).collect::<Vec<_>>());
+                if let Some(id) = t.active_ws().and_then(|ws| ws.active_terminal()) {
+                    println!("runtimes={:?}", t.runtime_badges(id));
+                }
                 for (i, ws) in t.workspaces.iter().enumerate() {
                     println!("ws[{i}] {} terms={:?} panes={:?} focused={}{}", ws.rec.name, ws.terminals, ws.panes, ws.focused_pane, if i == t.active { " (active)" } else { "" });
                     for r in t.ws_repos(ws) {

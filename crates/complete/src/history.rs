@@ -156,6 +156,21 @@ impl HistoryIndex {
             .collect()
     }
 
+    /// Directories commands ran in, most recent first, with their last use.
+    pub fn recent_dirs(&self, limit: usize) -> Vec<(&Path, i64)> {
+        let mut seen: HashMap<&Path, i64> = HashMap::new();
+        for item in &self.items {
+            for dir in &item.dirs {
+                let last = seen.entry(dir.as_path()).or_insert(item.last);
+                *last = (*last).max(item.last);
+            }
+        }
+        let mut out: Vec<_> = seen.into_iter().collect();
+        out.sort_by_key(|(p, t)| (std::cmp::Reverse(*t), *p));
+        out.truncate(limit);
+        out
+    }
+
     /// Frecency with a same-directory bonus and a penalty for last-run failures.
     fn rank(&self, item: &Item, cwd: &Path, now: i64) -> f64 {
         let age_hours = ((now - item.last).max(0) as f64) / 3600.0;
@@ -217,6 +232,7 @@ mod tests {
         assert_eq!(h.suggest("git status", Path::new("/a"), 50), None);
         assert_eq!(h.command_uses("git"), 3);
         assert_eq!(h.recent(2), ["cargo test", "git status"]);
+        assert_eq!(h.recent_dirs(5)[0], (Path::new("/a"), 40));
         h.set_exit("git stash pop", 1);
         h.push(entry("git stash pop", "/a", 31));
         assert_eq!(h.suggest("git st", Path::new("/a"), 50), Some("git status"));

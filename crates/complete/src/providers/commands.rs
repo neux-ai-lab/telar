@@ -86,7 +86,11 @@ impl Commands {
 
     /// Whether `name` runs as a command in this session (for highlighting).
     pub fn is_command(&self, name: &str, ctx: &ShellContext) -> bool {
-        if ctx.shell.builtins().contains(&name) || ctx.aliases.contains_key(name) {
+        if ctx.shell.builtins().contains(&name)
+            || ctx.aliases.contains_key(name)
+            || ctx.functions.contains(name)
+            || ctx.abbreviations.contains_key(name)
+        {
             return true;
         }
         if !name.contains('/')

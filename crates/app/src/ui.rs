@@ -289,7 +289,7 @@ impl Render for Telar {
                 .children(self.render_banner(cx))
                 .child(self.render_panes(ws, cx))
                 .when(!self.program_owns_active(ws), |d| {
-                    d.child(self.render_composer(ws, cx))
+                    d.child(self.render_composer(ws, window, cx))
                 }),
             None => div()
                 .flex_1()

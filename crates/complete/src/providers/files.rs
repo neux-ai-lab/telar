@@ -11,6 +11,21 @@ const MAX_ENTRIES: usize = 2_000;
 const DIR_COMMANDS: &[&str] = &["cd", "pushd", "rmdir", "z", "zoxide", "mkdir"];
 const IGNORED_PENALTY: i32 = -300;
 const HIDDEN_PENALTY: i32 = -50;
+/// Commands that move into the directory: ↵ runs them, rows show entry counts.
+const ENTER_COMMANDS: &[&str] = &["cd", "pushd", "z"];
+const MAX_COUNTED: usize = 200;
+const COUNT_CAP: usize = 999;
+
+fn entry_count(dir: &std::path::Path) -> Option<usize> {
+    Some(std::fs::read_dir(dir).ok()?.take(COUNT_CAP + 1).count())
+}
+
+/// "12 files" / "999+ files".
+pub fn count_label(n: usize) -> String {
+    let plus = if n > COUNT_CAP { "+" } else { "" };
+    let n = n.min(COUNT_CAP);
+    format!("{n}{plus} {}", if n == 1 { "item" } else { "items" })
+}
 
 pub struct Files;
 
@@ -50,6 +65,9 @@ impl CompletionProvider for Files {
             && req.command().is_some_and(|c| DIR_COMMANDS.contains(&c));
         let executables_only = req.info.kind == TokenKind::Command;
         let show_hidden = base.starts_with('.');
+        let enter = req.info.kind == TokenKind::Argument
+            && req.command().is_some_and(|c| ENTER_COMMANDS.contains(&c));
+        let mut counted = 0;
 
         // Pass 1: what `ignore` keeps (gitignore, global excludes, .ignore files).
         let mut kept: HashSet<OsString> = HashSet::new();
@@ -103,6 +121,31 @@ impl CompletionProvider for Files {
             }
             if hidden {
                 c.boost += HIDDEN_PENALTY;
+            }
+            if enter {
+                let path = entry.path();
+                c.group = Some("In this folder".into());
+                c.run = true;
+                let count = (counted < MAX_COUNTED)
+                    .then(|| entry_count(&path))
+                    .flatten();
+                counted += 1;
+                c.description = count.map(count_label);
+                c.alt = Some(AltAction::new(
+                    "Open in Zed",
+                    Action::OpenInZed(path.clone()),
+                ));
+                let mut fields = vec![(Some("Path".to_string()), path.display().to_string())];
+                if let Some(n) = count {
+                    fields.push((Some("Contents".into()), count_label(n)));
+                }
+                c.detail = Some(std::sync::Arc::new(Detail {
+                    title: c.display.clone(),
+                    badges: vec![("folder".into(), Tone::Neutral)],
+                    fields,
+                    lazy: None,
+                    primary: "Enter".into(),
+                }));
             }
             items.push(c);
         }

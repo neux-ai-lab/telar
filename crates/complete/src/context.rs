@@ -3,7 +3,7 @@
 //! With shell integration the context comes from the session state file written
 //! by the shell's prompt hook (see `telarterm_term::shell_integration`). Without
 //! it, the app builds a fallback from the polled cwd and Telar's own `PATH`.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -159,6 +159,9 @@ pub struct ShellContext {
     pub home: Option<PathBuf>,
     pub path: Arc<[PathBuf]>,
     pub aliases: Arc<BTreeMap<String, String>>,
+    pub functions: Arc<BTreeSet<String>>,
+    /// Literal command-position abbreviations from Fish.
+    pub abbreviations: Arc<BTreeMap<String, String>>,
     /// Exported variable names. Values are never collected.
     pub env_names: Arc<[String]>,
     pub last_status: Option<i32>,
@@ -184,6 +187,8 @@ impl ShellContext {
             home: std::env::var_os("HOME").map(PathBuf::from),
             path: split_path(path_var.unwrap_or_default()).into(),
             aliases: Default::default(),
+            functions: Default::default(),
+            abbreviations: Default::default(),
             env_names: env_names.into(),
             last_status: None,
             integrated: false,
@@ -194,29 +199,43 @@ impl ShellContext {
     ///
     /// Format, one record per line, tab-separated:
     /// `shell <name>` · `cwd <path>` · `path <PATH>` · `status <n>` · `env <NAME>` ·
-    /// `alias <name> <value>` · `aliasdef <shell alias syntax>` · `end`, plus raw
-    /// `env-begin`/`aliasdef-begin` … `-end` sections of builtin output.
+    /// `alias <name> <value>` · `aliasdef <shell alias syntax>` · `function <name>` ·
+    /// `abbr <name> <value>` · `end`, plus raw builtin output in
+    /// `env-begin` / `aliasdef-begin` / `function-begin` … `-end` sections.
     pub fn from_state(text: &str, home: Option<PathBuf>) -> Option<Self> {
+        if text.lines().last() != Some(STATE_END) {
+            return None;
+        }
         let mut ctx = Self {
             home,
             integrated: true,
             ..Self::default()
         };
         let mut aliases = BTreeMap::new();
+        let mut functions = BTreeSet::new();
+        let mut abbreviations = BTreeMap::new();
         let mut env = Vec::new();
-        let mut complete = false;
         let mut has_cwd = false;
-        // `env-begin`…`env-end` / `aliasdef-begin`…`aliasdef-end` hold raw builtin
-        // output (bash `compgen -e`/`alias -p`, fish `set -xn`/`alias`).
         let mut section = None;
         for line in text.lines() {
+            if line == STATE_END && section.is_none() {
+                continue;
+            }
             match (section, line) {
                 (None, "env-begin") => section = Some("env"),
                 (None, "aliasdef-begin") => section = Some("aliasdef"),
-                (Some(_), "env-end" | "aliasdef-end") => section = None,
+                (None, "function-begin") => section = Some("function"),
+                (Some("env"), "env-end")
+                | (Some("aliasdef"), "aliasdef-end")
+                | (Some("function"), "function-end") => section = None,
                 (Some("env"), name) => {
                     if valid_name(name) {
                         env.push(name.to_string());
+                    }
+                }
+                (Some("function"), name) => {
+                    if valid_shortcut_name(name) {
+                        functions.insert(name.to_string());
                     }
                 }
                 (Some(_), def) => {
@@ -251,16 +270,28 @@ impl ShellContext {
                         aliases.insert(name, value);
                     }
                 }
-                STATE_END => complete = true,
+                "function" if valid_shortcut_name(rest) => {
+                    functions.insert(rest.to_string());
+                }
+                "abbr" if ctx.shell == ShellKind::Fish => {
+                    if let Some((name, value)) = rest.split_once('\t')
+                        && valid_shortcut_name(name)
+                        && !value.is_empty()
+                    {
+                        abbreviations.insert(name.to_string(), value.to_string());
+                    }
+                }
                 _ => {}
             }
         }
-        if !complete || !has_cwd {
+        if section.is_some() || !has_cwd {
             return None;
         }
         env.sort();
         env.dedup();
         ctx.aliases = Arc::new(aliases);
+        ctx.functions = Arc::new(functions);
+        ctx.abbreviations = Arc::new(abbreviations);
         ctx.env_names = env.into();
         Some(ctx)
     }
@@ -301,6 +332,14 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn valid_shortcut_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_-.:+@".contains(c))
 }
 
 /// `alias ll='ls -l'` (bash), `ll='ls -l'` (zsh) or `alias ll 'ls -l'` (fish).
