@@ -1,0 +1,302 @@
+//! Terminal lifecycle, focus and command target coordination.
+use super::*;
+
+impl Telar {
+    // ---------- terminals ----------
+
+    pub fn spawn_terminal(
+        &mut self,
+        ws_idx: usize,
+        home: PathBuf,
+        rec: Option<TerminalRecord>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<i64> {
+        let ws = self.workspaces.get(ws_idx)?;
+        let is_new = rec.is_none();
+        let rec = match rec {
+            Some(r) => r,
+            None => match self.store.add_terminal(ws.rec.id, &home, None) {
+                Ok(r) => r,
+                Err(e) => {
+                    self.banner = Some((true, format!("Could not create terminal: {e}")));
+                    return None;
+                }
+            },
+        };
+        let cwd = if rec.cwd.is_dir() {
+            rec.cwd.clone()
+        } else if home.is_dir() {
+            home.clone()
+        } else {
+            dirs::home_dir().unwrap_or_default()
+        };
+        let mut env = HashMap::new();
+        env.insert(hooks::ENV_TERM_ID.to_string(), rec.id.to_string());
+        env.insert(hooks::ENV_SOCK.to_string(), self.sock.display().to_string());
+        env.insert("TELAR_WORKSPACE".into(), ws.rec.name.clone());
+        let hook_token = match hooks::new_token() {
+            Ok(token) => token,
+            Err(err) => {
+                if is_new {
+                    let _ = self.store.remove_terminal(rec.id);
+                }
+                self.banner = Some((true, format!("Could not create terminal capability: {err}")));
+                return None;
+            }
+        };
+        env.insert(hooks::ENV_TOKEN.into(), hook_token.clone());
+        let opts = SpawnOptions {
+            cwd: cwd.clone(),
+            env,
+            program: self.config.command.clone(),
+            cursor: telarterm_term::cursor_style(&self.config),
+        };
+        let (backend, rx) = match Backend::spawn(opts) {
+            Ok(x) => x,
+            Err(e) => {
+                if is_new && let Err(err) = self.store.remove_terminal(rec.id) {
+                    eprintln!("telar: could not roll back failed terminal: {err}");
+                }
+                self.banner = Some((true, format!("Could not start shell: {e}")));
+                return None;
+            }
+        };
+        let style = self.style.clone();
+        let view = cx.new(|cx| TerminalView::from_backend(backend, rx, style, cx));
+        let id = rec.id;
+        let sub = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _view, ev: &TerminalEvent, window, cx| match ev {
+                TerminalEvent::Exited => this.close_terminal(id, window, cx),
+                TerminalEvent::TitleChanged | TerminalEvent::Bell => cx.notify(),
+                TerminalEvent::Activity => {}
+                TerminalEvent::Overloaded(count) => {
+                    this.banner = Some((
+                        true,
+                        format!("Terminal event overload: {count} protocol events rejected"),
+                    ));
+                    cx.notify();
+                }
+            },
+        );
+        self.terms.insert(
+            id,
+            TermEntry {
+                rec,
+                view,
+                tracker: AgentTracker::default(),
+                fg: None,
+                cwd,
+                _sub: sub,
+                hook_token,
+            },
+        );
+        self.refresh_repos(false, cx);
+        let ws = &mut self.workspaces[ws_idx];
+        ws.terminals.push(id);
+        if ws.panes.is_empty() {
+            ws.panes.push(id);
+            ws.focused_pane = 0;
+        }
+        cx.notify();
+        Some(id)
+    }
+
+    /// New terminal next to the focused one (same worktree), shown in the focused pane.
+    pub fn new_terminal(
+        &mut self,
+        home: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let idx = self.active;
+        let Some(ws) = self.workspaces.get(idx) else {
+            return;
+        };
+        let home = home.unwrap_or_else(|| {
+            ws.active_terminal()
+                .and_then(|id| self.terms.get(&id))
+                .map(|e| e.cwd.clone())
+                .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
+        });
+        if let Some(id) = self.spawn_terminal(idx, home, None, window, cx) {
+            self.show_terminal(id, window, cx);
+        }
+    }
+
+    pub fn split_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let idx = self.active;
+        let Some(ws) = self.workspaces.get(idx) else {
+            return;
+        };
+        if ws.panes.len() >= MAX_PANES {
+            return;
+        }
+        let home = ws
+            .active_terminal()
+            .and_then(|id| self.terms.get(&id))
+            .map(|e| e.cwd.clone())
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default());
+        if let Some(id) = self.spawn_terminal(idx, home, None, window, cx) {
+            let ws = &mut self.workspaces[idx];
+            if !ws.panes.contains(&id) {
+                ws.panes.push(id);
+            }
+            ws.focused_pane = ws.panes.iter().position(|p| *p == id).unwrap_or(0);
+            self.focus_active_pane(window, cx);
+        }
+    }
+
+    /// Put `id` in the focused pane of its workspace (switching workspace if needed).
+    pub fn show_terminal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws_idx) = self
+            .workspaces
+            .iter()
+            .position(|w| w.terminals.contains(&id))
+        else {
+            return;
+        };
+        if self.active_ws().and_then(|ws| ws.active_terminal()) != Some(id) {
+            self.command_input.update(cx, |input, cx| {
+                input.clear(cx);
+            });
+        }
+        if ws_idx != self.active {
+            self.activate_workspace(ws_idx, window, cx);
+        }
+        let ws = &mut self.workspaces[ws_idx];
+        if let Some(pos) = ws.panes.iter().position(|p| *p == id) {
+            ws.focused_pane = pos;
+        } else if ws.panes.is_empty() {
+            ws.panes.push(id);
+            ws.focused_pane = 0;
+        } else {
+            let fp = ws.focused_pane.min(ws.panes.len() - 1);
+            ws.panes[fp] = id;
+            ws.focused_pane = fp;
+        }
+        if let Some(e) = self.terms.get_mut(&id) {
+            e.tracker.acknowledge();
+        }
+        self.focus_active_pane(window, cx);
+        cx.notify();
+    }
+
+    pub fn close_terminal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quitting {
+            return;
+        }
+        if let Err(err) = self.store.remove_terminal(id) {
+            self.banner = Some((true, format!("Could not close saved terminal: {err}")));
+            cx.notify();
+            return;
+        }
+        self.terms.remove(&id);
+        for ws in &mut self.workspaces {
+            ws.remove_terminal(id);
+        }
+        self.focus_active_pane(window, cx);
+        cx.notify();
+    }
+
+    pub fn close_pane(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get_mut(self.active) else {
+            return;
+        };
+        if ws.hide_pane(pane) {
+            self.focus_active_pane(window, cx);
+        }
+    }
+
+    pub fn cycle_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.workspaces.get(self.active) else {
+            return;
+        };
+        let n = ws.terminals.len() as isize;
+        if n == 0 {
+            return;
+        }
+        let cur = ws
+            .active_terminal()
+            .and_then(|a| ws.terminals.iter().position(|t| *t == a))
+            .unwrap_or(0) as isize;
+        let id = ws.terminals[(cur + delta).rem_euclid(n) as usize];
+        self.show_terminal(id, window, cx);
+    }
+
+    pub fn focus_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() || self.show_commands || self.show_workspace_menu {
+            return;
+        }
+        let Some(id) = self.active_ws().and_then(|w| w.active_terminal()) else {
+            window.focus(&self.focus);
+            return;
+        };
+        if let Some(e) = self.terms.get(&id) {
+            window.focus(&e.view.focus_handle(cx));
+        }
+    }
+
+    /// Terminal whose view currently has keyboard focus.
+    pub fn focused_terminal(&self, window: &Window, cx: &gpui::App) -> Option<i64> {
+        let ws = self.active_ws()?;
+        ws.panes.iter().copied().find(|id| {
+            self.terms
+                .get(id)
+                .is_some_and(|e| e.view.focus_handle(cx).is_focused(window))
+        })
+    }
+
+    /// Keep `focused_pane` in sync when the user clicks into a pane.
+    pub fn sync_focused_pane(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.focused_terminal(window, cx) {
+            let ws = &mut self.workspaces[self.active];
+            if let Some(p) = ws.panes.iter().position(|x| *x == id) {
+                ws.focused_pane = p;
+            }
+        }
+        // Covers every route to a different target: pane clicks, splits, closes,
+        // workspace changes and tabs. Never carry a draft into another process.
+        let target = self.active_ws().and_then(|ws| ws.active_terminal());
+        if self.command_target != target {
+            self.command_target = target;
+            self.command_input.update(cx, |input, cx| {
+                input.clear(cx);
+            });
+        }
+    }
+
+    pub fn display_name(&self, id: i64, cx: &gpui::App) -> String {
+        let Some(e) = self.terms.get(&id) else {
+            return "?".into();
+        };
+        if let Some(n) = &e.rec.name {
+            return n.clone();
+        }
+        if let Some(a) = e.agent_name(&self.registry) {
+            return a.to_string();
+        }
+        if let Some(fg) = &e.fg {
+            return fg
+                .args
+                .first()
+                .map(|a| a.rsplit('/').next().unwrap_or(a).to_string())
+                .unwrap_or_else(|| fg.name.clone());
+        }
+        let title = &e.view.read(cx).title;
+        if !title.is_empty() {
+            return title.clone();
+        }
+        e.cwd
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "shell".into())
+    }
+
+    /// Ports owned by terminal `id`.
+    pub fn ports_of(&self, id: i64) -> Vec<&PortInfo> {
+        self.ports.iter().filter(|p| p.owner == Some(id)).collect()
+    }
+}

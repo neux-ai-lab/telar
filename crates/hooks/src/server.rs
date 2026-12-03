@@ -1,7 +1,8 @@
 //! Bounded, private Unix transport with an explicitly owned worker lifetime.
 
 use std::io::{self, Read};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -29,6 +30,7 @@ pub struct HookServer {
     worker: Option<JoinHandle<()>>,
     path: PathBuf,
     identity: (u64, u64),
+    _lock: std::fs::File,
 }
 
 impl Drop for HookServer {
@@ -45,11 +47,41 @@ impl Drop for HookServer {
     }
 }
 
-/// Bind without unlinking an existing file or another application's listener.
-/// After an unclean exit, remove a stale socket explicitly before restarting.
+/// Exclusively lock an instance before recovering an owned, refused stale
+/// socket. Never unlink live listeners, symlinks or ordinary files.
 pub fn serve(path: &Path) -> Result<(HookServer, Receiver<HookMessage>)> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
+    }
+    let lock_path = path.with_extension("sock.lock");
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(lock_path)?;
+    let metadata = lock.metadata()?;
+    // SAFETY: geteuid has no preconditions; flock borrows an owned live FD.
+    anyhow::ensure!(
+        metadata.is_file() && metadata.uid() == unsafe { libc::geteuid() },
+        "invalid instance lock owner or type"
+    );
+    anyhow::ensure!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+        "another Telar instance owns this data directory"
+    );
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
+        anyhow::ensure!(
+            metadata.file_type().is_socket() && metadata.uid() == unsafe { libc::geteuid() },
+            "refusing to replace non-owned socket path"
+        );
+        match crate::connect_with_timeout(path, Duration::from_millis(100)) {
+            Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
+                std::fs::remove_file(path)?
+            }
+            _ => anyhow::bail!("another listener owns the hook socket"),
+        }
     }
     let listener = UnixListener::bind(path)?;
     let metadata = std::fs::symlink_metadata(path)?;
@@ -58,6 +90,7 @@ pub fn serve(path: &Path) -> Result<(HookServer, Receiver<HookMessage>)> {
         worker: None,
         path: path.to_path_buf(),
         identity: (metadata.dev(), metadata.ino()),
+        _lock: lock,
     };
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
@@ -148,6 +181,7 @@ mod tests {
     fn message() -> HookMessage {
         HookMessage {
             term_id: 7,
+            token: "test".into(),
             source: "claude".into(),
             event: serde_json::json!({"hook_event_name":"Stop"}),
         }
@@ -179,6 +213,21 @@ mod tests {
         drop(server);
         assert!(!path.exists());
         assert!(futures::executor::block_on(rx.next()).is_none());
+    }
+
+    #[test]
+    fn recovers_stale_socket_but_not_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        let (server, _rx) = serve(&path).unwrap();
+        assert!(serve(&path).is_err());
+        drop(server);
+        let file = dir.path().join("file");
+        std::fs::write(&file, "keep").unwrap();
+        std::os::unix::fs::symlink(&file, &path).unwrap();
+        assert!(serve(&path).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
     }
 
     #[test]

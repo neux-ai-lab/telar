@@ -23,6 +23,7 @@ pub struct TermScan {
 pub struct PortInfo {
     pub port: u16,
     pub pid: u32,
+    pub identity: sys::ProcessIdentity,
     pub name: String,
     /// Short command line for display.
     pub cmd: String,
@@ -38,28 +39,13 @@ pub struct ScanResult {
 }
 
 fn short_cmd(p: &ProcInfo) -> String {
-    let args: Vec<String> = p
-        .args
-        .iter()
-        .take(4)
-        .enumerate()
-        .map(|(i, a)| {
-            if i == 0 || a.contains('/') {
-                std::path::Path::new(a)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| a.clone())
-            } else {
-                a.clone()
-            }
-        })
-        .collect();
-    let s = args.join(" ");
-    if s.is_empty() {
-        p.name.clone()
-    } else {
-        s.chars().take(48).collect()
-    }
+    // Arguments frequently contain API keys, bearer tokens or private prompts.
+    // Process identity and ports remain available without displaying argv.
+    p.args
+        .first()
+        .and_then(|arg| std::path::Path::new(arg).file_name())
+        .map(|name| name.to_string_lossy().chars().take(48).collect())
+        .unwrap_or_else(|| p.name.chars().take(48).collect())
 }
 
 const SHELLS: &[&str] = &[
@@ -121,6 +107,9 @@ pub fn scan(targets: &[ScanTarget]) -> ScanResult {
         let Some(info) = sys::info(lp.pid) else {
             continue;
         };
+        let Some(identity) = sys::identity(lp.pid) else {
+            continue;
+        };
         let owner = pid_owner
             .get(&lp.pid)
             .copied()
@@ -128,6 +117,7 @@ pub fn scan(targets: &[ScanTarget]) -> ScanResult {
         res.ports.push(PortInfo {
             port: lp.port,
             pid: lp.pid,
+            identity,
             name: info.name.clone(),
             cmd: short_cmd(&info),
             owner,
@@ -139,4 +129,23 @@ pub fn scan(targets: &[ScanTarget]) -> ScanResult {
     res.ports
         .dedup_by(|a, b| a.port == b.port && a.owner == b.owner);
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn process_labels_never_include_secret_arguments() {
+        let process = ProcInfo {
+            pid: 42,
+            ppid: 1,
+            name: "agent".into(),
+            args: vec![
+                "/bin/agent".into(),
+                "--token=secret".into(),
+                "private-prompt".into(),
+            ],
+        };
+        assert_eq!(short_cmd(&process), "agent");
+    }
 }

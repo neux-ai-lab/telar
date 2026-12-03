@@ -69,13 +69,19 @@ Telar overrides Ghostty's background with pure black (`#000000`) and uses native
 Run `scripts/check.sh` for formatting, all-target checks, strict Clippy, unit/integration tests and doctests with the locked dependency graph. For an isolated macOS runtime check:
 
 ```sh
-cargo build --workspace --all-targets --locked
+cargo build --workspace --bins --locked
 python3 scripts/smoke.py
 ```
 
 The smoke test uses a disposable database and hidden windows, executes a harmless composer command in a real PTY, splits panes, closes/reopens a workspace, restarts, and checks SQLite integrity and socket cleanup. It does not validate visual layout, live agent integrations, frame latency or throughput.
 
-Hook transport accepts one newline-delimited JSON message (at most 256 KiB) per connection, uses a bounded ordered queue, restricts socket permissions to `0600`, and shuts down with the application. Existing socket paths are never unlinked on startup. After a crash, verify no Telar instance is running before manually removing its stale `telar.sock`; otherwise hooks remain disabled with an error. Large or timed-out hook messages are rejected rather than buffered indefinitely.
+The runtime is built separately with `--bins` so GPUI's dev-only test support is not unified into the smoke binary. Input tests use GPUI's deterministic test platform, but runtime smoke uses the real application/PTY path.
+
+Hook transport accepts one newline-delimited JSON message (at most 256 KiB) per connection and uses a bounded ordered queue. The app acquires an exclusive instance lock **before** database access, restricts the socket to `0600`, safely recovers owned refused stale sockets and joins its worker at shutdown. Live listeners, ordinary files and symlinks are never unlinked. Each spawned PTY gets a fresh capability in `TELAR_HOOK_TOKEN`; hooks without the matching capability are ignored. Tokens are not persisted or logged. Existing opencode integrations need the user-confirmed hook installer to upgrade their owned plugin with a backup. Hook stdin/connect/write stages have 300 ms limits; oversized/time-out messages fail silently.
+
+Git uses deadline-bound, cancellable subprocesses with bounded capture. Native notifications run on a bounded worker and all browser/editor/notification children are reaped. Terminal control events use bounded nonblocking delivery: redraw/title/bell coalesce, exit has reserved delivery, and excess protocol requests are counted/rejected rather than buffered indefinitely. Terminal output itself remains in the emulator grid.
+
+The input supports cursor/selection editing, Unicode grapheme deletion and range-based IME composition. Repository cache and subagent history are bounded to current sessions. Store writes report errors before changing durable UI state; directory writes retry after failure. See [architecture](ARCHITECTURE.md) for ownership and budgets.
 
 Terminal-originated OSC 52 clipboard **reads** are denied; explicit user paste still works. Terminal-originated clipboard writes remain supported. Persisted terminal/workspace IDs are migrated transactionally to non-reusing IDs; this keeps late events from addressing newly created sessions. See [the code review](CODE_REVIEW.md) for findings and remaining validation gaps.
 

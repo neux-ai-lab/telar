@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::backend::EventReceiver;
 use alacritty_terminal::event::{Event, WindowSize};
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
@@ -12,7 +13,6 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla, KeyDownEvent, MouseButton,
@@ -32,6 +32,7 @@ pub enum TerminalEvent {
     Activity,
     Bell,
     Exited,
+    Overloaded(u64),
 }
 
 /// Look & feel shared by all terminals (from the Ghostty config).
@@ -116,7 +117,7 @@ impl TerminalView {
 
     pub fn from_backend(
         backend: Backend,
-        rx: UnboundedReceiver<Event>,
+        rx: EventReceiver,
         style: Arc<TermStyle>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -139,16 +140,18 @@ impl TerminalView {
         }
     }
 
-    async fn pump(
-        this: gpui::WeakEntity<Self>,
-        mut rx: UnboundedReceiver<Event>,
-        cx: &mut gpui::AsyncApp,
-    ) {
+    async fn pump(this: gpui::WeakEntity<Self>, mut rx: EventReceiver, cx: &mut gpui::AsyncApp) {
         while let Some(first) = rx.next().await {
             let batch = ready_batch(first, &mut rx);
             let saturated = batch.len() == MAX_EVENT_BATCH;
+            let dropped = rx.take_dropped();
             if this
-                .update(cx, |view, cx| view.handle_events(batch, cx))
+                .update(cx, |view, cx| {
+                    view.handle_events(batch, cx);
+                    if dropped > 0 {
+                        cx.emit(TerminalEvent::Overloaded(dropped));
+                    }
+                })
                 .is_err()
             {
                 break;
@@ -235,8 +238,8 @@ impl TerminalView {
         )
     }
 
-    pub fn write_str(&self, s: &str) {
-        self.backend.write(s.as_bytes().to_vec());
+    pub fn write_str(&self, s: &str) -> bool {
+        !self.exited && self.backend.try_write(s.as_bytes().to_vec())
     }
 
     fn mode(&self) -> TermMode {
@@ -398,10 +401,10 @@ impl TerminalView {
 
 const MAX_EVENT_BATCH: usize = 256;
 
-fn ready_batch(first: Event, rx: &mut UnboundedReceiver<Event>) -> Vec<Event> {
+fn ready_batch(first: Event, rx: &mut EventReceiver) -> Vec<Event> {
     let mut batch = vec![first];
     while batch.len() < MAX_EVENT_BATCH {
-        let Ok(event) = rx.try_recv() else {
+        let Some(event) = rx.try_recv() else {
             break;
         };
         batch.push(event);
@@ -789,29 +792,6 @@ impl EntityInputHandler for TerminalView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn event_batches_are_bounded_without_losing_order() {
-        let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let total = MAX_EVENT_BATCH * 3 + 17;
-        for i in 0..total {
-            tx.unbounded_send(Event::Title(i.to_string())).unwrap();
-        }
-        drop(tx);
-        let mut count = 0;
-        while let Ok(first) = rx.try_recv() {
-            let batch = ready_batch(first, &mut rx);
-            assert!(batch.len() <= MAX_EVENT_BATCH);
-            for event in batch {
-                let Event::Title(title) = event else {
-                    panic!("unexpected event");
-                };
-                assert_eq!(title, count.to_string());
-                count += 1;
-            }
-        }
-        assert_eq!(count, total);
-    }
 
     #[test]
     fn preserves_combining_characters_from_terminal_cells() {

@@ -55,11 +55,13 @@ pub struct AgentTracker {
     /// Short context: current tool, notification text...
     pub detail: Option<String>,
     pub subagents: Vec<SubAgent>,
+    pub omitted_subagents: usize,
     /// Successful file edit/write hooks observed in this session (not a Git diff).
     pub touched_files: Vec<String>,
     pub last_hook: Option<String>,
     /// Hooks are authoritative once one has been received for the current agent session.
     pub hooks_active: bool,
+    last_hook_at: Option<Instant>,
     pub since: Instant,
 }
 
@@ -71,9 +73,11 @@ impl Default for AgentTracker {
             state: AgentState::Idle,
             detail: None,
             subagents: vec![],
+            omitted_subagents: 0,
             touched_files: vec![],
             last_hook: None,
             hooks_active: false,
+            last_hook_at: None,
             since: Instant::now(),
         }
     }
@@ -165,6 +169,7 @@ impl AgentTracker {
         self.subagents
             .retain(|s| s.running || s.finished.is_some_and(|f| f.elapsed() < SUBAGENT_LINGER));
         self.hooks_active = true;
+        self.last_hook_at = Some(Instant::now());
         self.last_hook = ev["hook_event_name"]
             .as_str()
             .or_else(|| ev["type"].as_str())
@@ -180,6 +185,21 @@ impl AgentTracker {
         }
     }
 
+    fn record_subagent(&mut self, subagent: SubAgent) {
+        if self.subagents.iter().any(|s| s.key == subagent.key) {
+            return;
+        }
+        if self.subagents.len() >= 256 {
+            if let Some(completed) = self.subagents.iter().position(|s| !s.running) {
+                self.subagents.remove(completed);
+            } else {
+                self.omitted_subagents = self.omitted_subagents.saturating_add(1);
+                return;
+            }
+        }
+        self.subagents.push(subagent);
+    }
+
     fn on_claude(&mut self, ev: &Value) -> bool {
         let name = ev["hook_event_name"].as_str().unwrap_or_default();
         let tool = ev["tool_name"].as_str().unwrap_or_default();
@@ -187,6 +207,7 @@ impl AgentTracker {
         match name {
             "SessionStart" => {
                 self.subagents.clear();
+                self.omitted_subagents = 0;
                 self.touched_files.clear();
                 self.detail = None;
                 self.set_state(AgentState::Idle);
@@ -203,7 +224,7 @@ impl AgentTracker {
                 .filter(|t| !t.is_empty());
                 if is_task {
                     let input = &ev["tool_input"];
-                    self.subagents.push(SubAgent {
+                    self.record_subagent(SubAgent {
                         key: ev["tool_use_id"]
                             .as_str()
                             .map(Into::into)
@@ -254,7 +275,7 @@ impl AgentTracker {
                         s.kind = kind;
                     }
                 } else {
-                    self.subagents.push(SubAgent {
+                    self.record_subagent(SubAgent {
                         key: id.clone(),
                         agent_id: Some(id),
                         label: kind.clone().unwrap_or_else(|| "subagent".into()),
@@ -267,10 +288,9 @@ impl AgentTracker {
             }
             "SubagentStop" => {
                 let id = ev["agent_id"].as_str().map(String::from);
-                let matched = id
-                    .as_ref()
-                    .is_some_and(|id| self.finish_subagent(|s| s.agent_id.as_deref() == Some(id)));
-                if !matched {
+                if let Some(id) = id {
+                    self.finish_subagent(|s| s.agent_id.as_deref() == Some(&id));
+                } else if self.running_subagents() == 1 {
                     self.finish_subagent(|s| s.running);
                 }
             }
@@ -339,7 +359,13 @@ impl AgentTracker {
 
     /// Screen-based fallback for agents without hooks (or before the first hook).
     pub fn on_screen(&mut self, def: &AgentDef, tail: &[String], since_output: Duration) -> bool {
-        if self.hooks_active {
+        let completion_only = def.hook.as_deref() == Some("codex");
+        if self.hooks_active
+            && (!completion_only
+                || self
+                    .last_hook_at
+                    .is_none_or(|hook| since_output >= hook.elapsed()))
+        {
             return false;
         }
         let recent: Vec<&String> = tail.iter().rev().take(14).collect();
@@ -349,9 +375,11 @@ impl AgentTracker {
         };
         let next = if has(&def.waiting_patterns) {
             AgentState::Waiting
-        } else if has(&def.busy_patterns) || since_output < Duration::from_millis(1500) {
+        } else if has(&def.busy_patterns)
+            || (!self.hooks_active && since_output < Duration::from_millis(1500))
+        {
             AgentState::Running
-        } else if self.state == AgentState::Running {
+        } else if !self.hooks_active && self.state == AgentState::Running {
             AgentState::Done
         } else {
             self.state
@@ -384,6 +412,49 @@ mod tests {
     use super::*;
     use crate::registry::Registry;
     use serde_json::json;
+
+    #[test]
+    fn completion_only_hooks_do_not_disable_subsequent_codex_activity() {
+        let registry = Registry::builtin();
+        let definition = registry.get("codex").unwrap();
+        let mut tracker = AgentTracker::default();
+        tracker.on_detect(Some(("codex", 42)));
+        tracker.on_hook("codex", &json!({"type":"agent-turn-complete"}));
+        tracker.last_hook_at = Some(Instant::now() - Duration::from_secs(10));
+        // Output older than completion must not override the authoritative hook.
+        assert!(!tracker.on_screen(
+            definition,
+            &["Working (esc to interrupt)".into()],
+            Duration::from_secs(20)
+        ));
+        assert_eq!(tracker.state, AgentState::Done);
+        assert!(tracker.on_screen(
+            definition,
+            &["Working (esc to interrupt)".into()],
+            Duration::from_secs(1)
+        ));
+        assert_eq!(tracker.state, AgentState::Running);
+        // Mere quietness never substitutes for the next completion hook.
+        tracker.on_screen(definition, &[">".into()], Duration::from_secs(5));
+        assert_eq!(tracker.state, AgentState::Running);
+    }
+
+    #[test]
+    fn subagent_metadata_is_bounded_and_unknown_stop_does_not_finish_another_agent() {
+        let mut tracker = AgentTracker::default();
+        for i in 0..1000 {
+            tracker.on_hook("claude", &json!({"hook_event_name":"PreToolUse", "tool_name":"Agent", "tool_use_id":format!("tool-{i}")}));
+        }
+        assert_eq!(tracker.subagents.len(), 256);
+        assert_eq!(tracker.omitted_subagents, 744);
+        tracker.on_hook(
+            "claude",
+            &json!({"hook_event_name":"SubagentStop", "agent_id":"unknown"}),
+        );
+        assert_eq!(tracker.running_subagents(), 256);
+        tracker.on_hook("claude", &json!({"hook_event_name":"SessionStart"}));
+        assert_eq!(tracker.omitted_subagents, 0);
+    }
 
     #[test]
     fn custom_agent_ids_can_use_a_builtin_hook_protocol() {

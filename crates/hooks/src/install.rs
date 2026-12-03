@@ -145,7 +145,7 @@ pub fn install_codex(config: &Path, hook_bin: &Path) -> Result<Outcome> {
 }
 
 pub fn opencode_installed(plugin: &Path) -> bool {
-    plugin.exists()
+    std::fs::read_to_string(plugin).is_ok_and(|source| source == OPENCODE_PLUGIN)
 }
 
 pub const OPENCODE_PLUGIN: &str = r#"// Telar — reports opencode session state to the Telar terminal.
@@ -155,12 +155,14 @@ import net from "node:net"
 export const TelarPlugin = async () => {
   const sock = process.env.TELAR_SOCK
   const term = Number(process.env.TELAR_TERM_ID)
+  const token = process.env.TELAR_HOOK_TOKEN
   const send = (type) => {
-    if (!sock || !term) return
+    if (!sock || !term || !token) return
     try {
       const c = net.createConnection(sock, () => {
-        c.end(JSON.stringify({ term_id: term, source: "opencode", event: { type } }) + "\n")
+        c.end(JSON.stringify({ term_id: term, token, source: "opencode", event: { type } }) + "\n")
       })
+      c.setTimeout(300, () => c.destroy())
       c.on("error", () => {})
     } catch {}
   }
@@ -184,7 +186,15 @@ export const TelarPlugin = async () => {
 
 pub fn install_opencode(plugin: &Path) -> Result<Outcome> {
     if plugin.exists() {
-        return Ok(Outcome::AlreadyInstalled);
+        let source = std::fs::read_to_string(plugin)?;
+        if source == OPENCODE_PLUGIN {
+            return Ok(Outcome::AlreadyInstalled);
+        }
+        anyhow::ensure!(
+            source.starts_with("// Telar — reports opencode session state"),
+            "refusing to replace an unrelated plugin"
+        );
+        backup(plugin)?;
     }
     if let Some(dir) = plugin.parent() {
         std::fs::create_dir_all(dir)?;

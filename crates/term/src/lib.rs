@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod colors;
+mod events;
 pub mod keys;
 pub mod view;
 

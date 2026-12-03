@@ -1,31 +1,30 @@
-//! Minimal single-line text input (IME-aware, so accents work).
-
-use std::ops::Range;
-
-use gpui::{
-    App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, KeyDownEvent, MouseButton, Pixels, Point, SharedString, UTF16Selection, Window,
-    canvas, div, prelude::*, px,
-};
+//! Single-line native input; storage and IME/selection rules are a pure model.
+mod model;
 
 use crate::theme::{self, c};
+use gpui::{
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point, ShapedLine, SharedString,
+    TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px,
+    size,
+};
+use model::Editor;
+use std::ops::Range;
 
 pub enum InputEvent {
     Submit(String),
     Cancel,
 }
-
 pub struct TextInput {
     focus: FocusHandle,
-    pub text: String,
-    marked: Option<String>,
+    model: Editor,
     placeholder: SharedString,
+    layout: Option<(ShapedLine, Bounds<Pixels>, Pixels)>,
+    selecting: bool,
 }
-
 impl EventEmitter<InputEvent> for TextInput {}
-
 impl Focusable for TextInput {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
 }
@@ -38,97 +37,228 @@ impl TextInput {
     ) -> Self {
         Self {
             focus: cx.focus_handle(),
-            text: initial.into(),
-            marked: None,
+            model: Editor::new(initial),
             placeholder: placeholder.into(),
+            layout: None,
+            selecting: false,
         }
     }
-
-    pub fn clear(&mut self, cx: &mut Context<Self>) {
-        self.text.clear();
-        self.marked = None;
+    pub fn text(&self) -> &str {
+        &self.model.text
+    }
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.model = Editor::new(text);
+        self.layout = None;
         cx.notify();
     }
-
-    fn on_key(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.set_text("", cx);
+    }
+    fn index_for_point(&self, position: Point<Pixels>) -> usize {
+        self.layout
+            .as_ref()
+            .map(|(line, bounds, scroll)| {
+                line.closest_index_for_x(position.x - bounds.left() + *scroll)
+            })
+            .unwrap_or(0)
+    }
+    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         match ks.key.as_str() {
-            "enter" => cx.emit(InputEvent::Submit(self.text.trim().to_string())),
+            "enter" if self.model.marked.is_some() => return, // IME commits before submitting.
+            "enter" => cx.emit(InputEvent::Submit(self.text().to_string())),
+            "escape" if self.model.marked.is_some() => self.model.replace(None, "", false, None),
             "escape" => cx.emit(InputEvent::Cancel),
-            "backspace" => {
-                if ks.modifiers.platform || ks.modifiers.alt {
-                    self.text.clear();
+            "left" | "right" if ks.modifiers.platform => self.model.move_to(
+                if ks.key == "left" {
+                    0
                 } else {
-                    self.text.pop();
+                    self.text().len()
+                },
+                ks.modifiers.shift,
+            ),
+            "left" | "right" => self.model.horizontal(ks.key == "right", ks.modifiers.shift),
+            "home" | "end" => self.model.move_to(
+                if ks.key == "home" {
+                    0
+                } else {
+                    self.text().len()
+                },
+                ks.modifiers.shift,
+            ),
+            "backspace" if ks.modifiers.platform => {
+                self.model.move_to(0, true);
+                self.model.delete(false);
+            }
+            "backspace" => self.model.delete(false),
+            "delete" => self.model.delete(true),
+            "a" if ks.modifiers.platform => self.model.select_all(),
+            "c" | "x" if ks.modifiers.platform => {
+                let selection = self.model.selection();
+                if !selection.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(self.text()[selection].into()));
+                    if ks.key == "x" {
+                        self.model.replace(None, "", false, None);
+                    }
                 }
-                cx.notify();
             }
             "v" if ks.modifiers.platform => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    self.text.push_str(&single_line(&t));
-                    cx.notify();
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.model.replace(None, &text, false, None);
                 }
             }
             _ => return,
         }
         cx.stop_propagation();
+        cx.notify();
     }
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let entity = cx.entity();
-        let focus = self.focus.clone();
-        let empty = self.text.is_empty() && self.marked.is_none();
-        let shown = if empty {
-            self.placeholder.to_string()
-        } else {
-            format!("{}{}", self.text, self.marked.clone().unwrap_or_default())
-        };
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let input = cx.entity();
+        let paint_input = input.clone();
         div()
             .id("text-input")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     window.focus(&this.focus);
+                    this.model
+                        .move_to(this.index_for_point(event.position), event.modifiers.shift);
+                    if event.click_count >= 2 {
+                        this.model.select_all();
+                    }
+                    this.selecting = true;
                     cx.stop_propagation();
+                    cx.notify();
                 }),
             )
-            .relative()
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.selecting && event.pressed_button == Some(MouseButton::Left) {
+                    this.model
+                        .move_to(this.index_for_point(event.position), true);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.selecting = false),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.selecting = false),
+            )
             .w_full()
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(theme::surface(theme::p().crust))
+            .bg(theme::surface(0))
             .border_1()
             .border_color(c(theme::p().blue))
             .font_family(theme::mono())
             .text_sm()
-            .flex()
-            .items_center()
-            .child(
-                div()
-                    .text_color(c(if empty {
-                        theme::p().overlay0
-                    } else {
-                        theme::p().text
-                    }))
-                    .child(shown),
-            )
-            .when(self.focus.is_focused(_window), |d| {
-                d.child(div().w(px(1.5)).h(px(16.)).bg(c(theme::p().blue)))
-            })
+            .overflow_hidden()
             .child(
                 canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, cx| {
-                        window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx);
+                    move |bounds, window, cx| {
+                        let this = input.read(cx);
+                        let style = window.text_style();
+                        let empty = this.text().is_empty();
+                        let text = if empty {
+                            this.placeholder.clone()
+                        } else {
+                            this.text().to_string().into()
+                        };
+                        let run = TextRun {
+                            len: text.len(),
+                            font: style.font(),
+                            color: c(if empty {
+                                theme::p().overlay0
+                            } else {
+                                theme::p().text
+                            }),
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let runs = match &this.model.marked {
+                            Some(mark) => vec![
+                                TextRun {
+                                    len: mark.start,
+                                    ..run.clone()
+                                },
+                                TextRun {
+                                    len: mark.len(),
+                                    underline: Some(UnderlineStyle {
+                                        thickness: px(1.),
+                                        color: Some(run.color),
+                                        wavy: false,
+                                    }),
+                                    ..run.clone()
+                                },
+                                TextRun {
+                                    len: text.len() - mark.end,
+                                    ..run
+                                },
+                            ]
+                            .into_iter()
+                            .filter(|run| run.len > 0)
+                            .collect(),
+                            None => vec![run],
+                        };
+                        let line = window.text_system().shape_line(
+                            text,
+                            style.font_size.to_pixels(window.rem_size()),
+                            &runs,
+                            None,
+                        );
+                        let scroll = (line.x_for_index(this.model.cursor) - bounds.size.width
+                            + px(4.))
+                        .max(px(0.));
+                        (line, scroll)
+                    },
+                    move |bounds, (line, scroll), window, cx| {
+                        let this = paint_input.read(cx);
+                        let selection = this.model.selection();
+                        let focused = this.focus.is_focused(window);
+                        let focus = this.focus.clone();
+                        let cursor = this.model.cursor;
+                        let origin = point(bounds.left() - scroll, bounds.top());
+                        if focused && !selection.is_empty() {
+                            let start = line.x_for_index(selection.start);
+                            let end = line.x_for_index(selection.end);
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(origin.x + start, origin.y),
+                                    size(end - start, bounds.size.height),
+                                ),
+                                theme::glass(0.18),
+                            ));
+                        }
+                        let _ = line.paint(origin, bounds.size.height, window, cx);
+                        if focused && selection.is_empty() {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(origin.x + line.x_for_index(cursor), origin.y),
+                                    size(px(1.5), bounds.size.height),
+                                ),
+                                c(theme::p().blue),
+                            ));
+                        }
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, paint_input.clone()),
+                            cx,
+                        );
+                        paint_input
+                            .update(cx, |this, _| this.layout = Some((line, bounds, scroll)));
                     },
                 )
-                .absolute()
-                .size_full(),
+                .h(px(20.))
+                .w_full(),
             )
     }
 }
@@ -136,93 +266,124 @@ impl Render for TextInput {
 impl EntityInputHandler for TextInput {
     fn text_for_range(
         &mut self,
-        _r: Range<usize>,
-        _a: &mut Option<Range<usize>>,
-        _w: &mut Window,
-        _cx: &mut Context<Self>,
+        range: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Option<String> {
-        None
+        let bytes = self.model.range_from_utf16(range);
+        *actual = Some(self.model.utf16(bytes.start)..self.model.utf16(bytes.end));
+        Some(self.text()[bytes].into())
     }
     fn selected_text_range(
         &mut self,
-        _i: bool,
-        _w: &mut Window,
-        _cx: &mut Context<Self>,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let n = self.text.encode_utf16().count();
+        let selection = self.model.selection();
         Some(UTF16Selection {
-            range: n..n,
-            reversed: false,
+            range: self.model.utf16(selection.start)..self.model.utf16(selection.end),
+            reversed: self.model.cursor < self.model.anchor,
         })
     }
-    fn marked_text_range(&self, _w: &mut Window, _cx: &mut Context<Self>) -> Option<Range<usize>> {
-        let start = self.text.encode_utf16().count();
-        self.marked
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.model
+            .marked
             .as_ref()
-            .map(|m| start..start + m.encode_utf16().count())
+            .map(|r| self.model.utf16(r.start)..self.model.utf16(r.end))
     }
-    fn unmark_text(&mut self, _w: &mut Window, _cx: &mut Context<Self>) {
-        self.marked = None;
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.model.marked = None;
+        cx.notify();
     }
     fn replace_text_in_range(
         &mut self,
-        _r: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
-        _w: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.marked = None;
-        self.text.push_str(&single_line(text));
+        self.model.replace(range, text, false, None);
         cx.notify();
     }
     fn replace_and_mark_text_in_range(
         &mut self,
-        _r: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
-        _s: Option<Range<usize>>,
-        _w: &mut Window,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = single_line(text);
-        self.marked = (!text.is_empty()).then_some(text);
+        self.model.replace(range, text, true, selected);
         cx.notify();
     }
     fn bounds_for_range(
         &mut self,
-        _r: Range<usize>,
-        bounds: Bounds<Pixels>,
-        _w: &mut Window,
-        _cx: &mut Context<Self>,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(bounds)
+        let (line, bounds, scroll) = self.layout.as_ref()?;
+        let bytes = self.model.range_from_utf16(range);
+        Some(Bounds::new(
+            point(
+                bounds.left() - *scroll + line.x_for_index(bytes.start),
+                bounds.top(),
+            ),
+            size(
+                line.x_for_index(bytes.end) - line.x_for_index(bytes.start),
+                bounds.size.height,
+            ),
+        ))
     }
     fn character_index_for_point(
         &mut self,
-        _p: Point<Pixels>,
-        _w: &mut Window,
-        _cx: &mut Context<Self>,
+        position: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        Some(self.model.utf16(self.index_for_point(position)))
     }
-}
-
-fn single_line(text: &str) -> String {
-    text.lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TestAppContext;
 
-    #[test]
-    fn input_cannot_inject_newlines_or_terminal_controls() {
-        assert_eq!(single_line("echo safe\nrm unsafe"), "echo safe");
-        assert_eq!(single_line("hello\r\nworld"), "hello");
-        assert_eq!(single_line("é\x1b[31m\0"), "é[31m");
+    #[gpui::test(iterations = 4)]
+    fn native_input_selection_and_composition(cx: &mut TestAppContext) {
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let input = TextInput::new("Command", "A🙂Z", cx);
+            window.focus(&input.focus);
+            input
+        });
+        cx.update(|window, cx| {
+            input.update(cx, |input, cx| {
+                input.replace_and_mark_text_in_range(Some(1..3), "日本", Some(1..2), window, cx);
+                assert_eq!(input.marked_text_range(window, cx), Some(1..3));
+                assert_eq!(
+                    input.selected_text_range(false, window, cx).unwrap().range,
+                    2..3
+                );
+                input.replace_text_in_range(None, "語", window, cx);
+                assert_eq!(input.text(), "A語Z");
+                let mut adjusted = None;
+                assert_eq!(
+                    input
+                        .text_for_range(1..2, &mut adjusted, window, cx)
+                        .as_deref(),
+                    Some("語")
+                );
+                input.clear(cx);
+                assert!(input.model.marked.is_none());
+            })
+        });
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("left backspace");
+        cx.update(|_, cx| assert_eq!(input.read(cx).text(), "helo"));
     }
 }

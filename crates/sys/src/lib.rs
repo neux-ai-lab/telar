@@ -1,5 +1,7 @@
 //! macOS process inspection: process trees, argv, cwd and listening TCP ports.
 
+pub mod command;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -268,6 +270,46 @@ pub fn owning_root<T: Copy>(pid: u32, roots: &HashMap<u32, T>) -> Option<T> {
     None
 }
 
+/// A PID alone is reusable; keep the kernel birth timestamp with UI actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    started_seconds: u64,
+    started_micros: u64,
+}
+
+pub fn identity(pid: u32) -> Option<ProcessIdentity> {
+    let signed = i32::try_from(pid).ok().filter(|pid| *pid > 1)?;
+    let bsd = pidinfo::<BSDInfo>(signed, 0).ok()?;
+    Some(ProcessIdentity {
+        pid,
+        started_seconds: bsd.pbi_start_tvsec,
+        started_micros: bsd.pbi_start_tvusec,
+    })
+}
+
+pub fn terminate_listener(expected: ProcessIdentity, port: u16) -> std::io::Result<()> {
+    if identity(expected.pid) != Some(expected)
+        || !listening_ports(expected.pid).iter().any(|p| p.port == port)
+    {
+        return Err(std::io::Error::other(
+            "listener exited or process identity changed",
+        ));
+    }
+    signal_if_same(expected, libc::SIGTERM)
+}
+
+fn signal_if_same(expected: ProcessIdentity, signal: i32) -> std::io::Result<()> {
+    if identity(expected.pid) != Some(expected) {
+        return Err(std::io::Error::other("process identity changed"));
+    }
+    if kill(expected.pid, signal) {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 pub fn kill(pid: u32, sig: i32) -> bool {
     // kill(0, ...) and negative PIDs target process groups, not one process.
     let Ok(pid) = i32::try_from(pid) else {
@@ -287,6 +329,23 @@ pub fn kill_term(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_process_identity_cannot_signal_a_replacement() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let expected = identity(child.id()).unwrap();
+        let changed = ProcessIdentity {
+            started_seconds: expected.started_seconds + 1,
+            ..expected
+        };
+        assert!(signal_if_same(changed, libc::SIGTERM).is_err());
+        assert!(child.try_wait().unwrap().is_none());
+        signal_if_same(expected, libc::SIGTERM).unwrap();
+        assert!(!child.wait().unwrap().success());
+    }
 
     #[test]
     fn rejects_process_group_pids() {

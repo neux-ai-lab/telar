@@ -1,5 +1,6 @@
 //! SQLite persistence for workspaces and terminal sessions.
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -44,6 +45,29 @@ pub fn default_db_path() -> PathBuf {
         .join("telar.db")
 }
 
+fn path_value(path: &Path) -> rusqlite::types::Value {
+    // Keep ordinary paths TEXT for compatibility with existing readers. Only
+    // paths that cannot be represented in UTF-8 require a lossless BLOB value.
+    match path.to_str() {
+        Some(text) => rusqlite::types::Value::Text(text.into()),
+        None => rusqlite::types::Value::Blob(path.as_os_str().as_bytes().to_vec()),
+    }
+}
+
+fn read_path(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<PathBuf> {
+    use rusqlite::types::ValueRef;
+    match row.get_ref(index)? {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            Ok(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+        }
+        value => Err(rusqlite::Error::InvalidColumnType(
+            index,
+            "path".into(),
+            value.data_type(),
+        )),
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(dir) = path.parent() {
@@ -57,6 +81,9 @@ impl Store {
     }
 
     fn init(mut conn: Connection) -> Result<Self> {
+        // The UI can report/retry contention instead of stalling for SQLite's
+        // multi-second default busy wait. This is not a filesystem I/O deadline.
+        conn.busy_timeout(std::time::Duration::from_millis(50))?;
         conn.execute_batch("PRAGMA journal_mode=WAL;")?;
         Self::migrate_v1(&conn)?;
         conn.execute_batch(
@@ -229,8 +256,8 @@ impl Store {
             Ok(TerminalRecord {
                 id: r.get(0)?,
                 workspace_id: r.get(1)?,
-                home: PathBuf::from(r.get::<_, String>(2)?),
-                cwd: PathBuf::from(r.get::<_, String>(3)?),
+                home: read_path(r, 2)?,
+                cwd: read_path(r, 3)?,
                 name: r.get(4)?,
                 sort: r.get(5)?,
             })
@@ -249,7 +276,7 @@ impl Store {
             [workspace_id],
             |r| r.get(0),
         )?;
-        let h = home.to_string_lossy();
+        let h = path_value(home);
         self.conn.execute(
             "INSERT INTO terminals(workspace_id,home,cwd,name,sort) VALUES(?1,?2,?2,?3,?4)",
             params![workspace_id, h, name, sort],
@@ -267,7 +294,7 @@ impl Store {
     pub fn update_terminal_cwd(&self, id: i64, cwd: &Path) -> Result<()> {
         self.conn.execute(
             "UPDATE terminals SET cwd=?1 WHERE id=?2",
-            params![cwd.to_string_lossy(), id],
+            params![path_value(cwd), id],
         )?;
         Ok(())
     }
@@ -304,6 +331,44 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_paths_roundtrip_as_os_bytes_and_accept_legacy_text() {
+        let store = Store::in_memory().unwrap();
+        let workspace = store.add_workspace("paths").unwrap();
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/non-utf8-\xff"));
+        let terminal = store.add_terminal(workspace.id, path, None).unwrap();
+        let cwd = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/cwd-\xfe\n "));
+        store.update_terminal_cwd(terminal.id, cwd).unwrap();
+        let saved = &store.terminals(workspace.id).unwrap()[0];
+        assert_eq!(saved.home, path);
+        assert_eq!(saved.cwd, cwd);
+        store
+            .conn
+            .execute(
+                "UPDATE terminals SET home='/legacy',cwd='/text' WHERE id=?1",
+                [terminal.id],
+            )
+            .unwrap();
+        let saved = &store.terminals(workspace.id).unwrap()[0];
+        assert_eq!(saved.home, Path::new("/legacy"));
+        assert_eq!(saved.cwd, Path::new("/text"));
+    }
+
+    #[test]
+    fn locked_database_write_fails_without_mutating_saved_state_and_can_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("test.db");
+        let store = Store::open(&db).unwrap();
+        let workspace = store.add_workspace("before").unwrap();
+        let locker = Connection::open(&db).unwrap();
+        locker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(store.rename_workspace(workspace.id, "after").is_err());
+        assert_eq!(store.workspaces().unwrap()[0].name, "before");
+        locker.execute_batch("ROLLBACK").unwrap();
+        store.rename_workspace(workspace.id, "after").unwrap();
+        assert_eq!(store.workspaces().unwrap()[0].name, "after");
+    }
 
     #[test]
     fn deleted_ids_are_not_reused_after_reopen() {

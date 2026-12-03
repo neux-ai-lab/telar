@@ -1,32 +1,61 @@
 #!/usr/bin/env python3
 """macOS runtime smoke test. Uses disposable data, never the user's Telar DB.
 
-Requires `cargo build --workspace --all-targets --locked` first.
+Requires `cargo build --workspace --bins --locked` first.
 Hidden windows test PTY/state/persistence, not visual correctness or performance.
 """
 import os
 from pathlib import Path
 import sqlite3
+import socket
+import time
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(env):
-    result = subprocess.run(
-        [str(ROOT / "target/debug/telar")],
-        cwd=ROOT,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=True,
+def run(env, check_singleton=False):
+    process = subprocess.Popen(
+        [str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
-    assert "command_buffer_empty=true" in result.stdout, "Uncleared command draft"
-    assert "Review" in result.stdout, "Missing reopened workspace"
-    assert not (Path(env["TELAR_DATA_DIR"]) / "telar.sock").exists(), "Leaked socket"
-    return result.stdout
+    try:
+        if check_singleton:
+            deadline = time.monotonic() + 10
+            while not (Path(env["TELAR_DATA_DIR"]) / "telar.sock.lock").exists():
+                assert process.poll() is None, "Primary app exited before binding socket"
+                assert time.monotonic() < deadline, "App startup timed out"
+                time.sleep(0.01)
+            while True:
+                probe = socket.socket(socket.AF_UNIX)
+                try:
+                    probe.connect(str(Path(env["TELAR_DATA_DIR"]) / "telar.sock"))
+                    break
+                except (ConnectionRefusedError, FileNotFoundError):
+                    assert process.poll() is None, "Primary app exited during startup"
+                    assert time.monotonic() < deadline, "Listener startup timed out"
+                    time.sleep(0.01)
+                finally:
+                    probe.close()
+            duplicate_env = dict(env, TELAR_DUMP_AFTER="100")
+            duplicate_env.pop("TELAR_DEBUG_OPS", None)
+            duplicate = subprocess.run(
+                [str(ROOT / "target/debug/telar")], cwd=ROOT, env=duplicate_env,
+                text=True, capture_output=True, timeout=5,
+            )
+            assert duplicate.returncode != 0, "Duplicate instance was allowed to open data"
+            assert "another Telar instance" in duplicate.stderr, "Unexpected duplicate failure"
+        stdout, stderr = process.communicate(timeout=30)
+        assert process.returncode == 0, stderr
+        assert "command_buffer_empty=true" in stdout, "Uncleared command draft"
+        assert "Review" in stdout, "Missing reopened workspace"
+        assert not (Path(env["TELAR_DATA_DIR"]) / "telar.sock").exists(), "Leaked socket"
+        return stdout
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate(timeout=5)
 
 
 def terminal_records(db):
@@ -47,10 +76,15 @@ def main():
         env.update(
             TELAR_DATA_DIR=directory,
             TELAR_TEST_HIDDEN="1",
-            TELAR_DEBUG_OPS="split,input:echo review-smoke-ok,new_ws:Review,close,reopen:Review",
+            TELAR_DEBUG_OPS="split,input:yes smoke | head -n 20000; echo review-smoke-ok,new_ws:Review,close,reopen:Review",
             TELAR_DUMP_AFTER="6500",
         )
-        first = run(env)
+        # A refused stale socket must be recoverable without manual deletion.
+        stale_path = Path(directory) / "telar.sock"
+        stale = socket.socket(socket.AF_UNIX)
+        stale.bind(str(stale_path))
+        stale.close()
+        first = run(env, check_singleton=True)
         assert "| review-smoke-ok" in first, "Composer command did not execute in PTY"
         db = Path(directory) / "telar.db"
         before = terminal_records(db)
@@ -59,7 +93,7 @@ def main():
         env["TELAR_DUMP_AFTER"] = "2500"
         run(env)
         assert terminal_records(db) == before, "Terminal records changed after restart"
-    print("PASS: composer, split, close/reopen, restart, socket cleanup and SQLite integrity")
+    print("PASS: PTY flood/composer, split, close/reopen, restart, exclusive startup, stale recovery, socket cleanup and SQLite integrity")
 
 
 if __name__ == "__main__":

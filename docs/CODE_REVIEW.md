@@ -43,14 +43,38 @@ python3 scripts/smoke.py
 
 The check script covers format, all-target/all-feature compilation, strict Clippy, workspace tests and doctests. The smoke test uses disposable data and real PTYs to verify composer output, draft clearing, splitting, workspace close/reopen, restart record parity, socket cleanup and SQLite integrity/FKs. It has a 30-second timeout per app invocation. No user database or agent configuration is modified by the tests.
 
-## Remaining limits and follow-up work
+## Follow-up hardening and architecture (after `edaa5d2`)
 
-- Hidden-window smoke is not visual acceptance, live Claude/Codex/opencode integration coverage or an IME/accessibility interaction suite. Pure state tests do not replace GPUI scheduler tests.
-- No Criterion, frame-time, throughput, RSS, Instruments or xctrace measurements were made. Event batch assertions prove bounded foreground work per batch, not bounded terminal-channel memory; Alacritty's event channel remains unbounded. A sustained-output profile/benchmark is appropriate follow-up before redesigning event coalescing.
-- Miri/sanitizers were not run; Miri is not installed on the local stable toolchain, and the real macOS FFI / GPUI rendering path requires platform tests.
-- `block 0.1.6` and `proc-macro-error2 2.0.1` emit upstream future-incompatibility warnings. They were not broadly upgraded during this correctness review.
-- Existing/stale sockets are deliberately not removed on startup. After a crash, verify that no instance is using the path before removing the stale socket; otherwise the app reports hooks disabled.
-- Git commands run off-thread but do not yet have subprocess deadlines/cancellation. PID-based port termination still has an OS PID-reuse race; a native process identity/revalidation design is separate follow-up work.
-- Terminal/workspace identity stability does not authenticate hook clients. The socket is user-private, but another process under the same account could still send spoofed messages.
-- The minimal input widget still does not implement full cursor/selection-based editing. The single-line and draft-target fixes are not a claim of full IME conformance.
-- The `.claude/skills` symlinks are intentionally local-machine links to the installed Codex skills, not a portable vendored skill bundle.
+The original remaining-work list above is historical. This follow-up resolves the verified runtime/design gaps rather than claiming that every possible application or upstream bug is eliminated.
+
+| Problem | Implemented correction and evidence |
+|---|---|
+| Unbounded Alacritty event channel | Nonblocking bounded bridge with 128 protocol slots and 16 KiB string payload limits; coalesced redraw/latest title/bell and reserved exit delivery. Overload is counted and shown globally. Flood/concurrent-producer/closure tests verify bounds. The emulator grid retains PTY output; excessive control/protocol requests are explicitly rejected, not buffered forever. |
+| Git subprocess hangs and cancellation | Shared `sys::command` boundary with nonblocking stdout/stderr, 1 MiB per-pipe budgets, per-command 30-second Git deadlines, cancellation and owned child cleanup. App/window drop and quit cancel the Git client. Tests cover both pipes, exit status, flood, timeout, cancellation and refusing cancelled Git mutations. |
+| Zombie or stuck external helpers | Native notifications use a bounded actor with owned cancellation/join and two-second subprocess deadlines. Browser/Zed launches are reaped with five-second deadlines. Notifications pass strings as AppleScript arguments instead of interpolating source. |
+| Stale sockets / concurrent instances | Acquire a user-owned, no-follow exclusive instance lock before DB open/migration. Recover only an owned socket whose connection is refused; never replace an active listener, symlink or ordinary file. Cleanup checks inode identity. Startup errors return before constructing GPUI instead of panicking or pretending persisted data is empty. Tests and smoke cover exclusive startup, failed startup and stale recovery. |
+| Spoofed or previous-generation hook messages | Fresh 256-bit per-PTY capability, inherited only through its child environment. Binary and opencode plugin carry it; receiver rejects missing/mismatched capabilities. Tokens are neither persisted nor included in Debug. Actual executable/wire integration test verifies the protocol. Opencode's older owned plugin can be upgraded with backup after user confirmation. |
+| Hook client stalls | Bound stdin read, socket connect and write stages to 300 ms each. The Node plugin also has a connection timeout. Missing/invalid/oversized payloads fail silently without disturbing agents. |
+| Oversized stateful root/UI modules | Separate root orchestration into background, repositories, workspaces, terminals and operations. Separate presentation into chrome, inspector, workspaces, tree, ports, sidebar, panes and overlays. Keep pure layout/input rules outside GPUI ownership and prepare fallible startup I/O separately. See [architecture](ARCHITECTURE.md). |
+| Input selection / IME corruption | Pure grapheme-aware editor with bounded UTF-8 storage and explicit UTF-16 conversion, marked-range replacement, relative composition selection, cursor/selection editing, copy/cut/paste and horizontal scrolling. A native GPUI input test exercises range handlers and keyboard editing over four scheduler seeds, alongside Unicode/model tests. |
+| Persisted UI diverges on failure | Rename/close/preferences commit before applying in-memory changes. Failed terminal reads do not create replacement sessions. Live cwd is separate from last persisted cwd so failed writes retry. All banners remain visible with the sidebar hidden. SQLite busy contention fails after 50 ms for reporting/retry, not a multi-second UI wait. This is not a filesystem I/O deadline. |
+| Path corruption | Git filesystem arguments/output retain OS bytes and do not strip legitimate trailing whitespace. SQLite keeps valid UTF-8 paths as legacy-compatible TEXT and only non-UTF8 paths as BLOB; both forms are read losslessly. Tests cover byte paths, legacy values and real Git worktrees under Unicode/newline/space paths. |
+| Historical cache/subagent growth | Repository cache is pruned to live terminal directories and stale async results are discarded. Subagent tracking is capped at 256 with explicit omitted counts; unknown stops never finish unrelated agents. |
+| Stale port stop / sensitive argv | Port actions carry the kernel process birth timestamp and revalidate identity/listening port before signalling. Failed stops remain visible instead of optimistically hiding the port. Process labels omit arbitrary command arguments. Tests cover stale identity and secret argument omission. |
+| Completion-only hooks freeze Codex status | Fresh explicit screen activity can start the next Codex turn after a completion-only hook; older output cannot override completion and quietness is not treated as a replacement completion event. Full lifecycle integrations remain hook-authoritative. |
+
+### Follow-up validation
+
+- `scripts/check.sh`: format, all-target/all-feature check, strict Clippy, **75 tests**, and doctests pass. The native GPUI test runs four internal seeds (one Rust test, not four separately counted tests).
+- A separate `cargo build --workspace --bins --locked` produces the real runtime without GPUI `test-support`; Cargo artifact feature metadata is checked separately from the dev/test graph.
+- `python3 scripts/smoke.py` verifies real PTY output flood/composer delivery, cleared draft, split, workspace close/reopen, restart record parity, exclusive-instance rejection, stale-socket recovery, cleanup and SQLite integrity/FKs using disposable data. No user DB or agent configuration is changed.
+- No speculative crate split or new async runtime was introduced. New direct production dependencies (`socket2`, `unicode-segmentation`) were already in the dependency graph; native GPUI test support adds dev-only transitive dependencies.
+
+### Remaining verification boundaries
+
+- No exhaustive claim of zero bugs: live agent CLI integration, macOS IME/accessibility acceptance and visual acceptance still require their real environments. The hook executable/wire and GPUI input are tested, not every upstream CLI release or OS interaction.
+- No Criterion, frame-time, throughput, RSS, Instruments or xctrace measurements were made; correctness/flood bounds are not performance numbers. Any future benchmark must exclude GPUI `test-support`.
+- Miri/sanitizers were not run. Miri is not installed on the local stable toolchain, and real macOS FFI/GPUI needs platform verification.
+- macOS birth/listener revalidation prevents stale prompt actions but cannot make the final PID-based signal syscall atomic with that check. Capabilities also cannot sandbox a compromised OS account or programs already authorized inside the same terminal.
+- `block 0.1.6` and `proc-macro-error2 2.0.1` still emit upstream future-incompatibility warnings. No broad third-party upgrade or local dependency fork was presented as an application fix.
+- The 17 `.claude/skills` links remain local-machine links as requested, not a portable vendored bundle.

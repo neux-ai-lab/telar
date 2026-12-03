@@ -5,7 +5,8 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use alacritty_terminal::event::{Event, EventListener, WindowSize};
+pub use crate::events::{EventReceiver, Listener};
+use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point};
@@ -13,18 +14,6 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty;
 use anyhow::{Context as _, Result};
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-
-/// Forwards alacritty events to the UI thread.
-#[derive(Clone)]
-pub struct Listener(UnboundedSender<Event>);
-
-impl EventListener for Listener {
-    fn send_event(&self, event: Event) {
-        let _ = self.0.unbounded_send(event);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GridSize {
     pub cols: usize,
@@ -62,9 +51,8 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub fn spawn(opts: SpawnOptions) -> Result<(Self, UnboundedReceiver<Event>)> {
-        let (tx, rx) = unbounded();
-        let listener = Listener(tx);
+    pub fn spawn(opts: SpawnOptions) -> Result<(Self, EventReceiver)> {
+        let (listener, rx) = crate::events::channel();
 
         let mut env = opts.env;
         env.entry("TERM".into())
@@ -118,10 +106,13 @@ impl Backend {
     }
 
     pub fn write(&self, bytes: impl Into<std::borrow::Cow<'static, [u8]>>) {
+        let _ = self.try_write(bytes);
+    }
+
+    /// Whether input was accepted by the PTY event loop (not a delivery ACK).
+    pub fn try_write(&self, bytes: impl Into<std::borrow::Cow<'static, [u8]>>) -> bool {
         let bytes = bytes.into();
-        if !bytes.is_empty() {
-            let _ = self.sender.send(Msg::Input(bytes));
-        }
+        bytes.is_empty() || self.sender.send(Msg::Input(bytes)).is_ok()
     }
 
     pub fn size(&self) -> GridSize {

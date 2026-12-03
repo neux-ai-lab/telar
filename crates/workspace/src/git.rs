@@ -4,6 +4,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use telarterm_sys::command::{self, Cancellation};
+
+#[derive(Clone, Debug, Default)]
+pub struct Client {
+    cancellation: Cancellation,
+}
+
+impl Client {
+    pub fn cancel(&self) {
+        self.cancellation.cancel();
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worktree {
@@ -21,7 +33,7 @@ impl Worktree {
     pub fn label(&self) -> String {
         match (&self.branch, &self.head) {
             (Some(b), _) => b.clone(),
-            (None, Some(h)) => format!("detached {}", &h[..h.len().min(7)]),
+            (None, Some(h)) => format!("detached {}", h.chars().take(7).collect::<String>()),
             _ => self
                 .path
                 .file_name()
@@ -65,56 +77,22 @@ pub fn parse_worktree_porcelain(out: &str) -> Vec<Worktree> {
     list
 }
 
-fn git(dir: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .with_context(|| format!("git {args:?}"))?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
-}
-
 pub fn is_repo(dir: &Path) -> bool {
     dir.join(".git").exists()
 }
 
 /// Main working tree of the repository containing `dir` (same for all its worktrees).
 pub fn main_repo(dir: &Path) -> Option<PathBuf> {
-    let common = git(
-        dir,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )
-    .ok()?;
-    let common = PathBuf::from(common.trim());
-    if common.file_name().is_some_and(|n| n == ".git") {
-        common.parent().map(Path::to_path_buf)
-    } else {
-        // bare repo or unusual layout
-        toplevel(dir)
-    }
+    Client::default().main_repo(dir)
 }
 
 /// Top-level of the repository containing `dir`.
 pub fn toplevel(dir: &Path) -> Option<PathBuf> {
-    git(dir, &["rev-parse", "--show-toplevel"])
-        .ok()
-        .map(|s| PathBuf::from(s.trim()))
+    Client::default().toplevel(dir)
 }
 
 pub fn worktrees(repo: &Path) -> Vec<Worktree> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["worktree", "list", "--porcelain", "-z"])
-        .output();
-    match output {
-        Ok(out) if out.status.success() => parse_worktree_nul(&out.stdout),
-        _ => Vec::new(),
-    }
+    Client::default().worktrees(repo)
 }
 
 fn parse_worktree_nul(out: &[u8]) -> Vec<Worktree> {
@@ -156,65 +134,30 @@ fn parse_worktree_nul(out: &[u8]) -> Vec<Worktree> {
 }
 
 pub fn current_branch(dir: &Path) -> Option<String> {
-    git(dir, &["branch", "--show-current"])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    Client::default().current_branch(dir)
 }
 
 /// Default location for new worktrees: `<parent>/<repo>.worktrees/<branch>`.
 pub fn default_worktree_path(repo: &Path, branch: &str) -> PathBuf {
-    let name = repo
+    let mut name = repo
         .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "repo".into());
+        .unwrap_or(std::ffi::OsStr::new("repo"))
+        .to_os_string();
+    name.push(".worktrees");
     let safe: String = branch
         .chars()
         .map(|c| if c == '/' { '-' } else { c })
         .collect();
-    repo.parent()
-        .unwrap_or(repo)
-        .join(format!("{name}.worktrees"))
-        .join(safe)
+    repo.parent().unwrap_or(repo).join(name).join(safe)
 }
 
 /// `git worktree add`, creating `branch` if it doesn't exist yet.
 pub fn add_worktree(repo: &Path, branch: &str) -> Result<PathBuf> {
-    // Validate before deriving a filesystem path or passing branch as an option.
-    // This rejects traversal (..), absolute names, empty names and leading '-'.
-    git(repo, &["check-ref-format", "--branch", branch])?;
-    anyhow::ensure!(
-        !branch.starts_with('@'),
-        "branch shorthand is not supported"
-    );
-    let path = default_worktree_path(repo, branch);
-    let p = path.to_string_lossy().to_string();
-    let exists = git(
-        repo,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .is_ok();
-    if exists {
-        git(repo, &["worktree", "add", &p, branch])?;
-    } else {
-        git(repo, &["worktree", "add", "-b", branch, &p])?;
-    }
-    Ok(path)
+    Client::default().add_worktree(repo, branch)
 }
 
 pub fn remove_worktree(repo: &Path, path: &Path, force: bool) -> Result<()> {
-    let p = path.to_string_lossy().to_string();
-    let mut args = vec!["worktree", "remove"];
-    if force {
-        args.push("--force");
-    }
-    args.push(&p);
-    git(repo, &args).map(|_| ())
+    Client::default().remove_worktree(repo, path, force)
 }
 
 /// Git repositories directly inside `folder` (depth 1, plus `folder` itself).
@@ -240,9 +183,133 @@ pub fn discover_repos(folder: &Path) -> Vec<PathBuf> {
     out
 }
 
+impl Client {
+    fn execute(&self, command: &mut Command) -> Result<Vec<u8>> {
+        let output = command::run(
+            command.env("GIT_TERMINAL_PROMPT", "0"),
+            std::time::Duration::from_secs(30),
+            &self.cancellation,
+        )
+        .context("git subprocess failed")?;
+        if !output.status.success() {
+            bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+        }
+        Ok(output.stdout)
+    }
+    fn output(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
+        self.execute(Command::new("git").arg("-C").arg(dir).args(args))
+    }
+    fn git(&self, dir: &Path, args: &[&str]) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.output(dir, args)?).into_owned())
+    }
+    fn path(&self, dir: &Path, args: &[&str]) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut bytes = self.output(dir, args).ok()?;
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        }
+        Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+    }
+    pub fn main_repo(&self, dir: &Path) -> Option<PathBuf> {
+        let common = self.path(
+            dir,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?;
+        if common.file_name().is_some_and(|n| n == ".git") {
+            common.parent().map(Path::to_path_buf)
+        } else {
+            // bare repo or unusual layout
+            self.toplevel(dir)
+        }
+    }
+    pub fn toplevel(&self, dir: &Path) -> Option<PathBuf> {
+        self.path(dir, &["rev-parse", "--show-toplevel"])
+    }
+    pub fn worktrees(&self, repo: &Path) -> Vec<Worktree> {
+        let output = command::run(
+            Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["worktree", "list", "--porcelain", "-z"])
+                .env("GIT_TERMINAL_PROMPT", "0"),
+            std::time::Duration::from_secs(30),
+            &self.cancellation,
+        );
+        match output {
+            Ok(out) if out.status.success() => parse_worktree_nul(&out.stdout),
+            _ => Vec::new(),
+        }
+    }
+    pub fn current_branch(&self, dir: &Path) -> Option<String> {
+        self.git(dir, &["branch", "--show-current"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+    pub fn add_worktree(&self, repo: &Path, branch: &str) -> Result<PathBuf> {
+        // Validate before deriving a filesystem path or passing branch as an option.
+        // This rejects traversal (..), absolute names, empty names and leading '-'.
+        self.git(repo, &["check-ref-format", "--branch", branch])?;
+        anyhow::ensure!(
+            !branch.starts_with('@'),
+            "branch shorthand is not supported"
+        );
+        let path = default_worktree_path(repo, branch);
+        let exists = self
+            .git(
+                repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/heads/{branch}"),
+                ],
+            )
+            .is_ok();
+        if exists {
+            self.execute(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(repo)
+                    .args(["worktree", "add"])
+                    .arg(&path)
+                    .arg(branch),
+            )?;
+        } else {
+            self.execute(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(repo)
+                    .args(["worktree", "add", "-b", branch])
+                    .arg(&path),
+            )?;
+        }
+        Ok(path)
+    }
+    pub fn remove_worktree(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(repo).args(["worktree", "remove"]);
+        if force {
+            command.arg("--force");
+        }
+        command.arg(path);
+        self.execute(&mut command).map(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_cancellation_is_shared_and_refuses_mutation() {
+        let client = Client::default();
+        let worker = client.clone();
+        client.cancel();
+        let dir = tempfile::tempdir().unwrap();
+        assert!(worker.add_worktree(dir.path(), "feature").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn nul_porcelain_preserves_non_utf8_and_quoted_paths() {
@@ -277,7 +344,7 @@ mod tests {
     #[test]
     fn real_git_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("demo");
+        let repo = dir.path().join("demo-日本\n ");
         std::fs::create_dir(&repo).unwrap();
         let run = |args: &[&str]| {
             assert!(
@@ -315,6 +382,7 @@ mod tests {
         assert_eq!(list[1].branch.as_deref(), Some("feat/a"));
         assert_eq!(discover_repos(dir.path()), vec![repo.clone()]);
         let canon = repo.canonicalize().unwrap();
+        assert_eq!(toplevel(&repo).unwrap().canonicalize().unwrap(), canon);
         assert_eq!(main_repo(&wt).unwrap().canonicalize().unwrap(), canon);
         assert_eq!(
             main_repo(repo.join(".git").parent().unwrap())

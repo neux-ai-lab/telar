@@ -9,6 +9,7 @@ name = "telar"
 path = "src/main.rs"
 
 [dependencies]
+unicode-segmentation = "1"
 gpui.workspace = true
 anyhow.workspace = true
 futures.workspace = true
@@ -19,3 +20,7 @@ telarterm-sys = { path = "../sys" }
 telarterm-agents = { path = "../agents" }
 telarterm-hooks = { path = "../hooks" }
 telarterm-workspace = { path = "../workspace" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile = "3"

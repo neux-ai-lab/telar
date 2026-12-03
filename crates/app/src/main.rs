@@ -2,6 +2,7 @@ mod app;
 mod input;
 mod monitor;
 mod notify;
+mod startup;
 mod theme;
 mod ui;
 mod workspace_state;
@@ -13,7 +14,7 @@ use gpui::{
 
 use app::*;
 
-fn main() {
+fn main() -> anyhow::Result<()> {
     let mut config = telarterm_config::Config::load();
     // Keep Ghostty's fonts and ANSI palette, with Telar's black glass treatment.
     config.background = telarterm_config::Rgb(0, 0, 0);
@@ -22,6 +23,10 @@ fn main() {
     if std::env::var_os("TELAR_PRINT_CONFIG").is_some() {
         println!("{config:#?}");
     }
+    let startup = startup::Startup::prepare(
+        &telarterm_workspace::default_db_path(),
+        &telarterm_hooks::default_socket_path(),
+    )?;
     Application::new().run(move |cx: &mut App| {
         cx.bind_keys([
             KeyBinding::new("cmd-t", NewTerminal, None),
@@ -79,7 +84,7 @@ fn main() {
 
         let hidden = std::env::var_os("TELAR_TEST_HIDDEN").is_some();
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        cx.open_window(
+        let result = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 show: !hidden,
@@ -98,17 +103,21 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| Telar::new(config.clone(), window, cx));
+                let view = cx.new(|cx| Telar::new(config.clone(), startup, window, cx));
                 debug_hooks(&view, cx);
                 debug_workspace_ops(&view, window, cx);
                 view
             },
-        )
-        .unwrap();
+        );
+        if let Err(err) = result {
+            eprintln!("telar: could not open window: {err}");
+            cx.quit();
+        }
         if !hidden {
             cx.activate(true);
         }
     });
+    Ok(())
 }
 
 /// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup.
@@ -129,7 +138,7 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                         ("input", command) => {
                             t.sync_focused_pane(window, cx);
                             t.command_input.update(cx, |input, cx| {
-                                input.text = command.to_string();
+                                input.set_text(command, cx);
                                 cx.emit(crate::input::InputEvent::Submit(command.to_string()));
                             });
                         }
@@ -185,7 +194,7 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
             cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
             let _ = cx.update(|cx| {
                 let t = view.read(cx);
-                println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text.is_empty());
+                println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text().is_empty());
                 for (i, ws) in t.workspaces.iter().enumerate() {
                     println!("ws[{i}] {} terms={:?} panes={:?} focused={}{}", ws.rec.name, ws.terminals, ws.panes, ws.focused_pane, if i == t.active { " (active)" } else { "" });
                     for r in t.ws_repos(ws) {
