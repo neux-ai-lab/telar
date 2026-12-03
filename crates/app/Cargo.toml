@@ -20,6 +20,7 @@ telarterm-sys = { path = "../sys" }
 telarterm-agents = { path = "../agents" }
 telarterm-hooks = { path = "../hooks" }
 telarterm-workspace = { path = "../workspace" }
+telarterm-complete = { path = "../complete" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

@@ -52,6 +52,7 @@ fn main() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
                 KeyBinding::new("cmd-alt-i", ToggleInspector, None),
                 KeyBinding::new("cmd-shift-e", OpenInZed, None),
+                KeyBinding::new("cmd-shift-i", ToggleRawInput, None),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.set_menus(vec![
@@ -65,6 +66,7 @@ fn main() -> anyhow::Result<()> {
                         MenuItem::action("New terminal", NewTerminal),
                         MenuItem::action("Split right", SplitRight),
                         MenuItem::action("Close terminal", CloseTerminal),
+                        MenuItem::action("Toggle raw shell input", ToggleRawInput),
                         MenuItem::separator(),
                         MenuItem::action("Next tab", NextTab),
                         MenuItem::action("Previous tab", PrevTab),
@@ -130,7 +132,8 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup.
+/// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup;
+/// `type:<text>` types into the composer and `key:<keystroke>` dispatches a key.
 fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx: &mut App) {
     let Ok(ops) = std::env::var("TELAR_DEBUG_OPS") else {
         return;
@@ -142,6 +145,15 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(500))
                     .await;
+                // `key:tab` dispatches a real keystroke (outside the view update).
+                if let Some(key) = op.strip_prefix("key:") {
+                    let _ = cx.update(|window, cx| {
+                        if let Ok(keystroke) = gpui::Keystroke::parse(key) {
+                            window.dispatch_keystroke(keystroke, cx);
+                        }
+                    });
+                    continue;
+                }
                 let _ = cx.update(|window, cx| {
                     view.update(cx, |t, cx| match op.split_once(':').unwrap_or((op, "")) {
                         ("split", _) => t.split_right(window, cx),
@@ -151,6 +163,11 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                                 input.set_text(command, cx);
                                 cx.emit(crate::input::InputEvent::Submit(command.to_string()));
                             });
+                        }
+                        ("type", text) => {
+                            t.focus_active_pane(window, cx);
+                            t.command_input
+                                .update(cx, |input, cx| input.insert(text, cx));
                         }
                         ("new_ws", name) => t.add_workspace(name, window, cx),
                         ("close", _) => t.do_close_workspace(t.active, false, window, cx),
@@ -205,6 +222,8 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
             let _ = cx.update(|cx| {
                 let t = view.read(cx);
                 println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text().is_empty());
+                let r = &t.completion.response;
+                println!("composer text={:?} menu_open={} selected={} ghost={:?} pending={} items={:?}", t.command_input.read(cx).text(), t.completion.menu.open, t.completion.menu.selected, r.ghost, r.pending, r.items.iter().take(6).map(|s| (s.source, s.candidate.replacement.as_str())).collect::<Vec<_>>());
                 for (i, ws) in t.workspaces.iter().enumerate() {
                     println!("ws[{i}] {} terms={:?} panes={:?} focused={}{}", ws.rec.name, ws.terminals, ws.panes, ws.focused_pane, if i == t.active { " (active)" } else { "" });
                     for r in t.ws_repos(ws) {

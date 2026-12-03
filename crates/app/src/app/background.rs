@@ -120,6 +120,8 @@ impl Telar {
         let ids: Vec<i64> = self.terms.keys().copied().collect();
         for id in ids {
             self.refresh_interactive(id, window, cx);
+            // Picks up shell-integration state (cwd, exit status) between keystrokes.
+            self.shell_context(id);
         }
         self.refresh_repos(false, cx);
         self.save_layouts();

@@ -266,8 +266,9 @@ impl Telar {
     pub(super) fn render_composer(
         &self,
         ws: &WorkspaceState,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let menu = self.render_completion_menu(cx);
         let id = ws.active_terminal();
         let context = id.map(|id| self.terminal_context(id));
         let chip = |text: String, bg: Hsla, fg: u32| {
@@ -306,6 +307,14 @@ impl Telar {
             .child(
                 div()
                     .id("composer")
+                    .relative()
+                    // Completion keys (Tab, ↑↓, →, ⌃R…) run before the text input's own.
+                    .capture_key_down(cx.listener(|this, ev, _, cx| {
+                        if this.composer_key(ev, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .children(menu)
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -348,6 +357,9 @@ impl Telar {
         let agents = ws.map(|ws| self.ws_agents(ws).len()).unwrap_or(0);
         let ports = ws.map(|ws| self.ws_ports(ws).0.len()).unwrap_or(0);
         let branch = id.and_then(|id| self.terminal_context(id).1);
+        let raw = id
+            .and_then(|id| self.terms.get(&id))
+            .is_some_and(|e| e.raw_input && !e.interactive);
         let grid = id
             .and_then(|id| self.terms.get(&id))
             .map(|e| e.view.read(cx).backend.size());
@@ -381,6 +393,13 @@ impl Telar {
                         .max_w(px(210.))
                         .truncate()
                         .child(format!("⎇ {branch}")),
+                )
+            })
+            .when(raw, |d| {
+                d.child(
+                    div()
+                        .text_color(c(ui::ORANGE))
+                        .child("raw shell input · ⌘⇧I"),
                 )
             })
             .child(
