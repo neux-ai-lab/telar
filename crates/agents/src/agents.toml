@@ -10,6 +10,11 @@ hook = "claude"
 busy_patterns = ["esc to interrupt", "· thinking", "tokens ·"]
 waiting_patterns = ["Do you want to", "❯ 1. Yes", "Would you like to proceed", "Esc to cancel"]
 
+# Carapace completes Claude's flags; Telar adds resumable sessions.
+[agent.completions]
+sessions = "claude"
+session_flags = ["--resume", "-r"]
+
 [[agent]]
 id = "codex"
 name = "Codex"
@@ -19,6 +24,37 @@ hook = "codex"
 busy_patterns = ["esc to interrupt", "Working ("]
 waiting_patterns = ["Allow command?", "Approve", "[y/n]", "Yes, proceed"]
 
+[agent.completions.subcommands]
+exec = "Run Codex non-interactively"
+review = "Run a code review non-interactively"
+resume = "Resume a previous interactive session"
+fork = "Fork a previous interactive session"
+apply = "Apply the latest diff produced by Codex"
+login = "Manage login"
+logout = "Remove stored authentication credentials"
+mcp = "Manage external MCP servers"
+plugin = "Manage Codex plugins"
+sandbox = "Run commands within a Codex-provided sandbox"
+completion = "Generate shell completion scripts"
+update = "Update Codex"
+doctor = "Diagnose the local Codex installation"
+cloud = "Browse tasks from Codex Cloud"
+features = "Inspect feature flags"
+[agent.completions.flags]
+"--model" = "Model the agent should use"
+"--config" = "Override a configuration value (key=value)"
+"--profile" = "Configuration profile"
+"--sandbox" = "Sandbox policy for model-generated commands"
+"--ask-for-approval" = "When to ask for approval"
+"--cd" = "Working root directory"
+"--add-dir" = "Additional writable directory"
+"--image" = "Attach image(s) to the initial prompt"
+"--search" = "Enable web search"
+"--oss" = "Use a local open source model provider"
+"--enable" = "Enable a feature"
+"--disable" = "Disable a feature"
+"--dangerously-bypass-approvals-and-sandbox" = "Skip all confirmations and sandboxing"
+
 [[agent]]
 id = "opencode"
 name = "opencode"
@@ -27,6 +63,33 @@ color = "#fab283"
 hook = "opencode"
 busy_patterns = ["esc interrupt", "esc to interrupt", "Working..."]
 waiting_patterns = ["Permission required", "Allow once", "Accept"]
+
+[agent.completions.subcommands]
+run = "Run opencode with a message"
+serve = "Start a headless opencode server"
+web = "Start the server and open the web interface"
+attach = "Attach to a running opencode server"
+models = "List available models"
+providers = "Manage AI providers and credentials"
+agent = "Manage agents"
+mcp = "Manage MCP servers"
+session = "Manage sessions"
+stats = "Token usage and cost statistics"
+export = "Export session data as JSON"
+import = "Import session data from JSON"
+upgrade = "Upgrade opencode"
+pr = "Check out a GitHub PR branch, then run opencode"
+[agent.completions.flags]
+"--model" = "Model to use (provider/model)"
+"--continue" = "Continue the last session"
+"--session" = "Session id to continue"
+"--fork" = "Fork the session when continuing"
+"--prompt" = "Prompt to use"
+"--agent" = "Agent to use"
+"--port" = "Port to listen on"
+"--hostname" = "Hostname to listen on"
+"--log-level" = "Log level"
+"--print-logs" = "Print logs to stderr"
 
 [[agent]]
 id = "gemini"

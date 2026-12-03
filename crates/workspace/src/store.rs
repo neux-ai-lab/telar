@@ -36,13 +36,31 @@ pub struct Store {
 }
 
 pub fn default_db_path() -> PathBuf {
+    default_data_dir().join("telar.db")
+}
+
+/// `$TELAR_DATA_DIR`, else the platform data dir's `Telar` folder.
+pub fn default_data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("TELAR_DATA_DIR") {
-        return PathBuf::from(d).join("telar.db");
+        return PathBuf::from(d);
     }
     dirs::data_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Telar")
-        .join("telar.db")
+}
+
+/// Most history rows kept on disk; older rows are pruned on insert.
+pub const HISTORY_LIMIT: i64 = 50_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryRecord {
+    pub id: i64,
+    pub command: String,
+    pub cwd: Option<PathBuf>,
+    pub terminal_id: Option<i64>,
+    pub exit: Option<i32>,
+    /// Unix seconds.
+    pub ts: i64,
 }
 
 fn path_value(path: &Path) -> rusqlite::types::Value {
@@ -94,7 +112,11 @@ impl Store {
                 id INTEGER PRIMARY KEY,
                 workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
                 home TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT, sort INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS command_history(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, command TEXT NOT NULL, cwd TEXT,
+                terminal_id INTEGER, exit INTEGER, ts INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS command_history_ts ON command_history(ts);",
         )?;
         for (col, def) in [
             ("closed", "INTEGER NOT NULL DEFAULT 0"),
@@ -326,6 +348,60 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// Records a submitted command; returns its row id. Prunes beyond `HISTORY_LIMIT`.
+    pub fn add_history(
+        &self,
+        command: &str,
+        cwd: Option<&Path>,
+        terminal_id: Option<i64>,
+        ts: i64,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO command_history(command, cwd, terminal_id, ts) VALUES(?1,?2,?3,?4)",
+            params![command, cwd.map(path_value), terminal_id, ts],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        if id % 256 == 0 {
+            self.conn.execute(
+                "DELETE FROM command_history WHERE id <= ?1",
+                params![id - HISTORY_LIMIT],
+            )?;
+        }
+        Ok(id)
+    }
+
+    pub fn set_history_exit(&self, id: i64, exit: i32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE command_history SET exit=?1 WHERE id=?2",
+            params![exit, id],
+        )?;
+        Ok(())
+    }
+
+    /// The newest `limit` rows, oldest first.
+    pub fn recent_history(&self, limit: usize) -> Result<Vec<HistoryRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, command, cwd, terminal_id, exit, ts FROM
+               (SELECT * FROM command_history ORDER BY id DESC LIMIT ?1)
+             ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            let cwd = match r.get_ref(2)? {
+                rusqlite::types::ValueRef::Null => None,
+                _ => Some(read_path(r, 2)?),
+            };
+            Ok(HistoryRecord {
+                id: r.get(0)?,
+                command: r.get(1)?,
+                cwd,
+                terminal_id: r.get(3)?,
+                exit: r.get(4)?,
+                ts: r.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 #[cfg(test)]
@@ -443,6 +519,23 @@ mod tests {
         assert_eq!(terminal.name.as_deref(), Some("shell"));
         store.remove_workspace(7).unwrap();
         assert!(store.terminals(7).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_roundtrip_order_and_exit() {
+        let store = Store::in_memory().unwrap();
+        let a = store
+            .add_history("ls", Some(Path::new("/tmp")), Some(1), 10)
+            .unwrap();
+        store.add_history("git status", None, None, 20).unwrap();
+        store.set_history_exit(a, 2).unwrap();
+        let rows = store.recent_history(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].command, "ls");
+        assert_eq!(rows[0].cwd.as_deref(), Some(Path::new("/tmp")));
+        assert_eq!(rows[0].exit, Some(2));
+        assert_eq!(rows[1].cwd, None);
+        assert_eq!(store.recent_history(1).unwrap()[0].command, "git status");
     }
 
     #[test]

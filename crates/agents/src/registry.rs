@@ -21,6 +21,25 @@ pub struct AgentDef {
     /// Screen text that means the agent is waiting for the user (permission, choice...).
     #[serde(default)]
     pub waiting_patterns: Vec<String>,
+    /// Composer completions for the agent's CLI (beyond what Carapace knows).
+    #[serde(default)]
+    pub completions: AgentCompletions,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct AgentCompletions {
+    /// Subcommand → description.
+    #[serde(default)]
+    pub subcommands: std::collections::BTreeMap<String, String>,
+    /// Flag → description.
+    #[serde(default)]
+    pub flags: std::collections::BTreeMap<String, String>,
+    /// Flags whose value is a session id (e.g. `--resume`).
+    #[serde(default)]
+    pub session_flags: Vec<String>,
+    /// Where sessions are listed from: `"claude"`.
+    #[serde(default)]
+    pub sessions: Option<String>,
 }
 
 fn default_color() -> String {
@@ -138,6 +157,18 @@ mod tests {
             "opencode"
         );
         assert!(r.match_process(&proc("vim", &["vim", "a.rs"])).is_none());
+    }
+
+    #[test]
+    fn builtin_completion_specs() {
+        let r = Registry::builtin();
+        let claude = &r.get("claude").unwrap().completions;
+        assert_eq!(claude.sessions.as_deref(), Some("claude"));
+        assert!(claude.session_flags.contains(&"--resume".to_string()));
+        let codex = &r.get("codex").unwrap().completions;
+        assert!(codex.subcommands.contains_key("exec"));
+        assert!(codex.flags.contains_key("--model"));
+        assert!(r.get("gemini").unwrap().completions.flags.is_empty());
     }
 
     #[test]
