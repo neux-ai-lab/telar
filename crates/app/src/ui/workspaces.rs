@@ -11,8 +11,9 @@ impl Telar {
     ) -> impl IntoElement {
         let on = i == self.active;
         let color = self.ws_color(ws.rec.id);
-        div()
-            .id(("ws-tab", ws.rec.id as u64))
+        let id = ws.rec.id;
+        let row = div()
+            .id(("ws-tab", id as u64))
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -32,12 +33,25 @@ impl Telar {
                     .text_color(c(ui::MUTED))
                     .hover(|s| s.bg(theme::glass(0.06)))
             })
-            .child(swatch(color, 10.))
+            .child(self.workspace_marker(&ws.rec, 10.))
             .child(div().whitespace_nowrap().child(ws.rec.name.clone()))
             .children(self.agent_dots(ws))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    this.open_workspace_context_menu(id, ev.position, window, cx);
+                }),
+            )
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.activate_workspace(i, window, cx)
-            }))
+            }));
+        self.reorder_row(
+            row,
+            reorder::Row::Workspace(id),
+            ws.rec.name.clone(),
+            reorder::List::Tabs,
+            cx,
+        )
     }
 
     /// "Grouped" mode: the active workspace plus a count of the hidden ones.
@@ -47,6 +61,7 @@ impl Telar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let color = self.ws_color(ws.rec.id);
+        let id = ws.rec.id;
         let hidden = self.workspaces.len().saturating_sub(1);
         div()
             .id("workspace-menu")
@@ -63,7 +78,7 @@ impl Telar {
             .bg(c(color).opacity(0.18))
             .cursor_pointer()
             .hover(|s| s.bg(c(color).opacity(0.24)))
-            .child(swatch(color, 10.))
+            .child(self.workspace_marker(&ws.rec, 10.))
             .child(
                 div()
                     .max_w(px(220.))
@@ -82,6 +97,12 @@ impl Telar {
                 )
             })
             .child(icon(icons::CHEVRON_DOWN, 13., c(ui::MUTED)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    this.open_workspace_context_menu(id, ev.position, window, cx);
+                }),
+            )
             .on_click(cx.listener(|this, _, window, cx| this.toggle_workspace_menu(window, cx)))
     }
 
@@ -91,8 +112,9 @@ impl Telar {
             let active = i == self.active;
             let color = self.ws_color(ws.rec.id);
             let ports = self.ws_ports(ws).0.len();
-            div()
-                .id(("ws", ws.rec.id as u64))
+            let id = ws.rec.id;
+            let row = div()
+                .id(("ws", id as u64))
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -103,7 +125,7 @@ impl Telar {
                 .cursor_pointer()
                 .when(active, |d| d.bg(c(color).opacity(0.18)))
                 .hover(|s| s.bg(theme::glass(0.06)))
-                .child(swatch(color, 10.))
+                .child(self.workspace_marker(&ws.rec, 10.))
                 .child(div().flex_1().truncate().child(ws.rec.name.clone()))
                 .children(self.agent_dots(ws))
                 .when(ports > 0, |d| {
@@ -112,10 +134,23 @@ impl Telar {
                         if ports == 1 { "port" } else { "ports" }
                     )))
                 })
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                        this.open_workspace_context_menu(id, ev.position, window, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.show_workspace_menu = false;
                     this.activate_workspace(i, window, cx)
-                }))
+                }));
+            self.reorder_row(
+                row,
+                reorder::Row::Workspace(id),
+                ws.rec.name.clone(),
+                reorder::List::Switcher,
+                cx,
+            )
         });
         let show_closed = self.show_closed;
         div()
@@ -179,7 +214,7 @@ impl Telar {
                             .cursor_pointer()
                             .text_color(c(ui::TEXT2))
                             .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::TEXT)))
-                            .child(swatch(self.ws_color(id), 10.))
+                            .child(self.workspace_marker(w, 10.))
                             .child(div().flex_1().truncate().child(w.name.clone()))
                             .child(kbd("reopen"))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {

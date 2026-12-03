@@ -3,8 +3,10 @@ mod overlays;
 mod palette;
 mod panes;
 mod ports;
+pub(crate) mod reorder;
 mod sidebar;
 mod tree;
+pub(crate) mod workspace_menu;
 mod workspaces;
 
 mod chrome;
@@ -277,6 +279,7 @@ impl Telar {
 impl Render for Telar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_focused_pane(window, cx);
+        self.remember_visible_sidebar_rows();
         let main = match self.active_ws() {
             Some(ws) => div()
                 .flex_1()
@@ -326,6 +329,12 @@ impl Render for Telar {
             .overflow_hidden()
             .text_color(c(ui::TEXT))
             .text_size(px(13.))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                    this.reorder.cancel();
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     && (this.show_commands || this.show_workspace_menu || this.show_color_menu)
@@ -381,6 +390,7 @@ impl Render for Telar {
             )
             .child(self.render_statusbar(cx))
             .children(self.render_workspace_menu(cx))
+            .children(self.render_workspace_context_menu(window, cx))
             .children(self.render_commands(cx))
             .children(self.render_modal(cx))
     }

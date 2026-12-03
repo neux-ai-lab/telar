@@ -17,7 +17,14 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(swatch(color, 14.))
+                    .id(("workspace-header", id as u64))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                            this.open_workspace_context_menu(id, ev.position, window, cx);
+                        }),
+                    )
+                    .child(self.workspace_marker(&ws.rec, 14.))
                     .child(
                         div()
                             .id("ws-name")
@@ -105,6 +112,7 @@ impl Telar {
             .px_2()
             .py_3()
             .overflow_y_scroll()
+            .track_scroll(&self.reorder.sidebar)
             .bg(c(ui::PANEL).opacity(0.25))
             .border_r_1()
             .border_color(ui::divider());

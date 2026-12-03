@@ -23,7 +23,9 @@ cargo run -p telarterm-app --bin telar
 | ⌘⇧P | Open commands |
 | ⌘⌥B / ⌘⌥I | Toggle sidebar / agent inspector |
 
-Double-click a terminal or workspace name to rename it.
+Double-click a terminal or workspace name to rename it. Right-click a workspace tab, an open row in the grouped workspace selector, or the workspace header for workspace actions and appearance. A color swatch is the default marker; the icon picker can replace it with a Nerd Font glyph.
+
+Drag workspace tabs, open workspace selector rows, or sidebar rows to reorder them before or after a sibling. A terminal parent carries its worktree rows; worktree rows only move within that parent. Ports and agent cards have independent, in-memory ordering. Workspace, terminal, and worktree order are saved across restarts.
 
 ## Interface
 

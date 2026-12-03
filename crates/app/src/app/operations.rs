@@ -13,6 +13,7 @@ impl Telar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.workspace_menu = None;
         self.show_workspace_menu = false;
         self.show_commands = false;
         let input = cx.new(|cx| TextInput::new(placeholder.to_string(), initial, cx));

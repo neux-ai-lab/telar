@@ -51,7 +51,7 @@ impl Telar {
         ws: &WorkspaceState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let agents = self.ws_agents(ws);
+        let agents = self.ordered_agents(ws);
         let selected = self.inspected_agent(ws);
         div()
             .flex()
@@ -76,7 +76,7 @@ impl Telar {
                 let (_, branch) = self.terminal_context(id);
                 let subs = tracker.visible_subagents().count();
                 let purple = c(ui::PURPLE);
-                div()
+                let row = div()
                     .id(("agent-card", id as u64))
                     .flex()
                     .flex_col()
@@ -184,7 +184,18 @@ impl Telar {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_inspector(true, cx);
                         this.show_terminal(id, window, cx)
-                    }))
+                    }));
+                let label = entry
+                    .agent_name(&self.registry)
+                    .unwrap_or("Agent")
+                    .to_owned();
+                self.reorder_row(
+                    row,
+                    reorder::Row::Agent(ws.rec.id, id),
+                    label,
+                    reorder::List::Sidebar,
+                    cx,
+                )
             }))
     }
 

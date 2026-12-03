@@ -111,6 +111,12 @@ impl Store {
             }
         }
         Self::migrate_stable_ids(&mut conn)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS worktree_order(
+                workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                repo BLOB NOT NULL, path BLOB NOT NULL, position INTEGER NOT NULL,
+                PRIMARY KEY(workspace_id, repo, path));",
+        )?;
         Ok(Self { conn })
     }
 
@@ -221,6 +227,80 @@ impl Store {
         Ok(())
     }
 
+    pub fn reopen_workspace_at_end(&self, id: i64) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "UPDATE workspaces SET closed=0, sort=(SELECT COALESCE(MAX(sort),0)+1 FROM workspaces WHERE closed=0)
+             WHERE id=?1 AND closed=1 RETURNING sort",
+            [id], |r| r.get(0),
+        )?)
+    }
+
+    pub fn save_workspace_order(&mut self, ids: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (position, id) in ids.iter().enumerate() {
+            anyhow::ensure!(
+                tx.execute(
+                    "UPDATE workspaces SET sort=?1 WHERE id=?2 AND closed=0",
+                    params![position as i64, id],
+                )? == 1,
+                "Workspace is no longer open"
+            );
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn save_terminal_order(&mut self, workspace: i64, ids: &[i64]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (position, id) in ids.iter().enumerate() {
+            anyhow::ensure!(
+                tx.execute(
+                    "UPDATE terminals SET sort=?1 WHERE id=?2 AND workspace_id=?3",
+                    params![position as i64, id, workspace],
+                )? == 1,
+                "Terminal is no longer in this workspace"
+            );
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn worktree_order(&self) -> Result<Vec<(i64, PathBuf, PathBuf)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT workspace_id,repo,path FROM worktree_order ORDER BY position")?;
+        Ok(stmt
+            .query_map([], |r| Ok((r.get(0)?, read_path(r, 1)?, read_path(r, 2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_worktree_order(
+        &mut self,
+        workspace: i64,
+        repo: &Path,
+        paths: &[PathBuf],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let repo = path_value(repo);
+        tx.execute(
+            "DELETE FROM worktree_order WHERE workspace_id=?1 AND repo=?2",
+            params![workspace, repo],
+        )?;
+        for (position, path) in paths.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO worktree_order(workspace_id,repo,path,position) VALUES(?1,?2,?3,?4)",
+                params![workspace, repo, path_value(path), position as i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn unset(&self, key: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM kv WHERE key=?1", [key])?;
+        Ok(())
+    }
+
     pub fn save_layout(&self, id: i64, panes: &[i64], focused_pane: usize) -> Result<()> {
         let p = panes
             .iter()
@@ -243,8 +323,13 @@ impl Store {
     }
 
     pub fn remove_workspace(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM workspaces WHERE id=?1", params![id])?;
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM workspaces WHERE id=?1", params![id])?;
+        tx.execute(
+            "DELETE FROM kv WHERE key IN (?1,?2)",
+            params![format!("ws_color:{id}"), format!("ws_icon:{id}")],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -443,6 +528,122 @@ mod tests {
         assert_eq!(terminal.name.as_deref(), Some("shell"));
         store.remove_workspace(7).unwrap();
         assert!(store.terminals(7).unwrap().is_empty());
+    }
+
+    #[test]
+    fn workspace_appearance_and_orders_survive_restart_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("test.db");
+        let mut store = Store::open(&db).unwrap();
+        let first = store.add_workspace("First").unwrap().id;
+        let second = store.add_workspace("Second").unwrap().id;
+        let t1 = store
+            .add_terminal(first, Path::new("/tmp"), None)
+            .unwrap()
+            .id;
+        let t2 = store
+            .add_terminal(first, Path::new("/tmp"), None)
+            .unwrap()
+            .id;
+        let repo = PathBuf::from("/repo");
+        let paths = [PathBuf::from("/repo-b"), PathBuf::from("/repo-a")];
+
+        store.rename_workspace(first, "Renamed").unwrap();
+        store.set(&format!("ws_color:{first}"), "#2bb5a8").unwrap();
+        store.set(&format!("ws_icon:{first}"), "folder").unwrap();
+        store.save_workspace_order(&[second, first]).unwrap();
+        store.save_terminal_order(first, &[t2, t1]).unwrap();
+        store.save_worktree_order(first, &repo, &paths).unwrap();
+        store.set_workspace_closed(second, true).unwrap();
+        store.reopen_workspace_at_end(second).unwrap();
+        drop(store);
+
+        let store = Store::open(&db).unwrap();
+        let workspaces = store.workspaces().unwrap();
+        assert_eq!(
+            workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert_eq!(workspaces[0].name, "Renamed");
+        assert!(!workspaces[1].closed);
+        assert_eq!(
+            store
+                .terminals(first)
+                .unwrap()
+                .iter()
+                .map(|t| t.id)
+                .collect::<Vec<_>>(),
+            [t2, t1]
+        );
+        assert_eq!(
+            store.worktree_order().unwrap(),
+            paths.map(|path| (first, repo.clone(), path))
+        );
+        assert_eq!(
+            store.get(&format!("ws_color:{first}")).as_deref(),
+            Some("#2bb5a8")
+        );
+        assert_eq!(
+            store.get(&format!("ws_icon:{first}")).as_deref(),
+            Some("folder")
+        );
+
+        store.set_workspace_closed(first, true).unwrap();
+        store.reopen_workspace_at_end(first).unwrap();
+        assert_eq!(
+            store.get(&format!("ws_color:{first}")).as_deref(),
+            Some("#2bb5a8")
+        );
+        assert_eq!(
+            store.get(&format!("ws_icon:{first}")).as_deref(),
+            Some("folder")
+        );
+        store.unset(&format!("ws_color:{first}")).unwrap();
+        assert!(store.get(&format!("ws_color:{first}")).is_none());
+        store.remove_workspace(first).unwrap();
+        assert!(store.get(&format!("ws_icon:{first}")).is_none());
+        assert!(store.worktree_order().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejected_reorder_rolls_back_other_positions() {
+        let mut store = Store::in_memory().unwrap();
+        let first = store.add_workspace("First").unwrap();
+        let second = store.add_workspace("Second").unwrap();
+        assert!(store.save_workspace_order(&[second.id, 999]).is_err());
+        assert_eq!(store.workspaces().unwrap(), [first.clone(), second.clone()]);
+
+        let t1 = store
+            .add_terminal(first.id, Path::new("/tmp"), None)
+            .unwrap();
+        let t2 = store
+            .add_terminal(first.id, Path::new("/tmp"), None)
+            .unwrap();
+        let outside = store
+            .add_terminal(second.id, Path::new("/tmp"), None)
+            .unwrap();
+        assert!(
+            store
+                .save_terminal_order(first.id, &[t2.id, outside.id])
+                .is_err()
+        );
+        assert_eq!(store.terminals(first.id).unwrap(), [t1, t2]);
+
+        let repo = Path::new("/repo");
+        let valid = PathBuf::from("/valid");
+        store
+            .save_worktree_order(first.id, repo, std::slice::from_ref(&valid))
+            .unwrap();
+        let duplicate = PathBuf::from("/duplicate");
+        assert!(
+            store
+                .save_worktree_order(first.id, repo, &[duplicate.clone(), duplicate])
+                .is_err()
+        );
+        assert_eq!(
+            store.worktree_order().unwrap(),
+            [(first.id, repo.to_path_buf(), valid)]
+        );
     }
 
     #[test]

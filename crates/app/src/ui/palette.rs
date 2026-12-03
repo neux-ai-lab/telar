@@ -41,6 +41,7 @@ impl Telar {
         if self.modal.is_some() {
             return;
         }
+        self.workspace_menu = None;
         self.show_workspace_menu = false;
         self.show_commands = true;
         self.palette_input.update(cx, |input, cx| input.clear(cx));
