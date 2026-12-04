@@ -1,0 +1,123 @@
+name: macOS release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: macos-release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || 'v0.0.0-ci' }}
+      CARGO_BUILD_JOBS: "2"
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build locked release binaries
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --workspace --bins --release --locked
+      - name: Package and verify disk image
+        env:
+          MACOS_CERTIFICATE: ${{ github.event_name == 'release' && secrets.MACOS_CERTIFICATE || '' }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ github.event_name == 'release' && secrets.MACOS_CERTIFICATE_PASSWORD || '' }}
+          MACOS_SIGN_IDENTITY: ${{ github.event_name == 'release' && secrets.MACOS_SIGN_IDENTITY || '' }}
+          APPLE_ID: ${{ github.event_name == 'release' && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ github.event_name == 'release' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ github.event_name == 'release' && secrets.APPLE_APP_PASSWORD || '' }}
+        run: bash scripts/package-macos.sh "$RELEASE_TAG" dist target/release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Upload DMGs and update Homebrew
+    if: github.event_name == 'release'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      PRERELEASE: ${{ github.event.release.prerelease }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: macos-*
+          path: ${{ runner.temp }}/telar-dmgs
+          merge-multiple: true
+      - name: Attach DMGs and publish checksummed cask
+        run: |
+          arm="Telar-$RELEASE_TAG-macos-arm64.dmg"
+          intel="Telar-$RELEASE_TAG-macos-x86_64.dmg"
+          existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+          for file in "$arm" "$intel"; do
+            test -s "$RUNNER_TEMP/telar-dmgs/$file"
+            # Do not replace already published bytes on a rerun.
+            if ! grep -Fxq -- "$file" <<< "$existing"; then
+              gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/telar-dmgs/$file"
+            fi
+          done
+
+          if [[ "$PRERELEASE" == true ]]; then exit 0; fi
+          # Use the uploaded assets themselves, including on a rerun.
+          assets=$(mktemp -d)
+          gh release download "$RELEASE_TAG" --dir "$assets" --pattern "$arm" --pattern "$intel"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          # Retry a concurrent fast-forward, but never downgrade the cask
+          # if GitHub marked a different release as latest in the meantime.
+          for attempt in 1 2 3; do
+            git fetch origin "$DEFAULT_BRANCH"
+            git checkout --detach FETCH_HEAD
+            latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            if [[ "$latest" != "$RELEASE_TAG" ]]; then
+              echo "$RELEASE_TAG is not the latest stable release; leaving Homebrew unchanged."
+              exit 0
+            fi
+            mkdir -p Casks
+            python3 scripts/generate-telar-cask.py "$RELEASE_TAG" "$GITHUB_REPOSITORY" "$assets" > Casks/telar.rb
+            git add Casks/telar.rb
+            if git diff --cached --quiet; then exit 0; fi
+            git commit -m "chore: update Telar cask to $RELEASE_TAG"
+            if git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"; then exit 0; fi
+          done
+          echo "Could not publish the Homebrew cask to $DEFAULT_BRANCH" >&2
+          exit 1
