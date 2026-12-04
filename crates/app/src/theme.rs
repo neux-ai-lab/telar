@@ -14,7 +14,7 @@ thread_local! {
 struct Appearance {
     palette: UiPalette,
     mono: String,
-    tokens: [u32; 14],
+    tokens: [u32; 13],
     composer: ComposerColors,
     overlay: u32,
 }
@@ -54,7 +54,6 @@ pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
             ui::PURPLE_DEFAULT,
             ui::RED_DEFAULT,
             ui::VIOLET_DEFAULT,
-            ui::MENU_DEFAULT,
         ]
     } else {
         [
@@ -75,7 +74,6 @@ pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
             readable(p.mauve, cfg.background, fg),
             readable(p.red, cfg.background, fg),
             readable(p.lavender, cfg.background, fg),
-            p.surface1,
         ]
     };
     let composer = ComposerColors::new(
@@ -324,11 +322,6 @@ pub mod ui {
     pub(super) const VIOLET_DEFAULT: u32 = 0xa78bfa;
     pub fn violet() -> u32 {
         super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(VIOLET_DEFAULT, |a| a.tokens[12]))
-    }
-    /// Completion menu surface: rgba(34,36,48,0.9) in the design.
-    pub(super) const MENU_DEFAULT: u32 = 0x222430;
-    pub fn menu() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(MENU_DEFAULT, |a| a.tokens[13]))
     }
 
     /// Workspace colors offered by the color picker.

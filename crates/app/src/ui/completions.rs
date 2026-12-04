@@ -135,7 +135,7 @@ fn pointer(down: bool) -> gpui::Canvas<()> {
                 true,
             );
             if let Ok(path) = fill.build() {
-                window.paint_path(path, theme::raised_surface(ui::menu()));
+                window.paint_path(path, c(ui::glass()));
             }
             let mut edge = PathBuilder::stroke(px(1.));
             edge.add_polygon(
@@ -579,7 +579,7 @@ impl Telar {
             .rounded(px(10.))
             .border_1()
             .border_color(theme::glass(0.14))
-            .bg(theme::raised_surface(ui::menu()))
+            .bg(c(ui::glass()))
             .shadow(vec![gpui::BoxShadow {
                 color: c(0x000000).opacity(0.45),
                 offset: point(px(0.), px(18.)),
