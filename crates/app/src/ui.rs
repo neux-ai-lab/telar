@@ -455,7 +455,9 @@ impl Render for Telar {
                     // root clear keeps the sidebar tints from stacking over the
                     // terminal tint and masking the native window blur.
                     .child(main.bg(theme::surface(ui::glass())))
-                    .when(self.show_inspector, |d| d.child(self.render_inspector(cx))),
+                    .when(self.show_inspector, |d| {
+                        d.children(self.render_inspector(cx))
+                    }),
             )
             .child(self.render_statusbar(cx))
             .children(self.render_workspace_menu(cx))
