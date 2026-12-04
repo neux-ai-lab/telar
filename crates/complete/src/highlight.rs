@@ -7,6 +7,7 @@ use tree_sitter::{Node, Parser};
 pub enum HlKind {
     Command,
     Flag,
+    Path,
     String,
     Variable,
     Operator,
@@ -81,6 +82,13 @@ fn walk(node: Node, line: &str, out: &mut Vec<Highlight>) {
         {
             return push(out, HlKind::Flag);
         }
+        "word"
+            if line.get(range.clone()).is_some_and(|word| {
+                word.contains('/') && !word.contains("://") && !word.starts_with('-')
+            }) =>
+        {
+            return push(out, HlKind::Path);
+        }
         "|" | "|&" | "&&" | "||" | ";" | "&" | ">" | ">>" | "<" | "&>" | ">&" | "<<" => {
             return push(out, HlKind::Operator);
         }
@@ -98,7 +106,7 @@ mod tests {
 
     #[test]
     fn highlights_commands_flags_strings_and_operators() {
-        let line = "git commit -m \"msg $X\" && echo $HOME > out # done";
+        let line = "git commit -m \"msg $X\" && echo $HOME > ./out # done";
         let hl = highlights(line);
         let of = |kind| {
             hl.iter()
@@ -110,6 +118,7 @@ mod tests {
         assert_eq!(of(HlKind::Flag), ["-m"]);
         assert_eq!(of(HlKind::String), ["\"msg $X\""]);
         assert_eq!(of(HlKind::Variable), ["$HOME"]);
+        assert_eq!(of(HlKind::Path), ["./out"]);
         assert!(of(HlKind::Operator).contains(&"&&"));
         assert_eq!(of(HlKind::Comment), ["# done"]);
         // Incomplete input still highlights what it can, without panicking.

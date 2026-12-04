@@ -15,12 +15,14 @@ struct Appearance {
     palette: UiPalette,
     mono: String,
     tokens: [u32; 14],
+    composer: ComposerColors,
     overlay: u32,
 }
 
 pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
     let mut p = cfg.ui();
     let fg = cfg.foreground.hex();
+    let source_blue = p.blue;
     if is_default {
         p.base = ui::GLASS_DEFAULT;
         p.mantle = ui::GLASS_DEFAULT;
@@ -76,11 +78,25 @@ pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
             p.surface1,
         ]
     };
+    let composer = ComposerColors::new(
+        cfg.background,
+        p.text,
+        [
+            p.green,
+            p.red,
+            accent.unwrap_or(source_blue),
+            p.peach,
+            p.mauve,
+            p.teal,
+            p.yellow,
+        ],
+    );
     APPEARANCE.with(|state| {
         *state.borrow_mut() = Some(Appearance {
             palette: p,
             mono: cfg.font_family.clone(),
             tokens,
+            composer,
             overlay: if is_default || cfg.is_dark() {
                 0xffffff
             } else {
@@ -98,8 +114,11 @@ pub fn set_opacity(opacity: f32) {
     });
 }
 
-fn readable(color: u32, background: Rgb, fallback: u32) -> u32 {
-    let fg = Rgb((color >> 16) as u8, (color >> 8) as u8, color as u8);
+fn rgb_components(color: u32) -> Rgb {
+    Rgb((color >> 16) as u8, (color >> 8) as u8, color as u8)
+}
+
+fn contrast(a: Rgb, b: Rgb) -> f32 {
     let linear = |n: u8| {
         let s = f32::from(n) / 255.0;
         if s <= 0.04045 {
@@ -109,12 +128,92 @@ fn readable(color: u32, background: Rgb, fallback: u32) -> u32 {
         }
     };
     let luminance = |c: Rgb| 0.2126 * linear(c.0) + 0.7152 * linear(c.1) + 0.0722 * linear(c.2);
-    let (a, b) = (luminance(fg), luminance(background));
-    if (a.max(b) + 0.05) / (a.min(b) + 0.05) >= 4.5 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn readable(color: u32, background: Rgb, fallback: u32) -> u32 {
+    if contrast(rgb_components(color), background) >= 4.5 {
         color
     } else {
         fallback
     }
+}
+
+/// Preserve a theme's hue when a syntax color needs more contrast. Compute
+/// once per theme, not while typing or painting the input.
+fn syntax_ink(seed: u32, bg: Rgb, minimum: f32) -> u32 {
+    let seed = rgb_components(seed);
+    if contrast(seed, bg) >= minimum {
+        return seed.hex();
+    }
+    let dark = Rgb(0, 0, 0);
+    let light = Rgb(255, 255, 255);
+    let ink = if contrast(dark, bg) > contrast(light, bg) {
+        dark
+    } else {
+        light
+    };
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..8 {
+        let t = (low + high) * 0.5;
+        if contrast(seed.mix(ink, t), bg) >= minimum {
+            high = t;
+        } else {
+            low = t;
+        }
+    }
+    seed.mix(ink, high).hex()
+}
+
+#[derive(Clone, Copy)]
+struct ComposerColors {
+    accents: [u32; 7],
+    muted: u32,
+}
+
+impl ComposerColors {
+    const DEFAULT: Self = Self {
+        accents: [
+            0xa6e3a1, 0xf38ba8, 0x9cc0ff, 0xf9b27a, 0xd9c2ff, 0x94e2d5, 0xf9e2af,
+        ],
+        muted: 0x9aa1ad,
+    };
+
+    fn new(bg: Rgb, foreground: u32, accents: [u32; 7]) -> Self {
+        Self {
+            accents: accents.map(|accent| syntax_ink(accent, bg, 4.5)),
+            muted: syntax_ink(bg.mix(rgb_components(foreground), 0.60).hex(), bg, 3.2),
+        }
+    }
+
+    fn current() -> Self {
+        APPEARANCE.with(|state| {
+            state
+                .borrow()
+                .as_ref()
+                .map_or(Self::DEFAULT, |a| a.composer)
+        })
+    }
+}
+
+pub fn composer_color(kind: telarterm_complete::HlKind, valid: bool) -> Hsla {
+    use telarterm_complete::HlKind;
+    let colors = ComposerColors::current();
+    c(match kind {
+        HlKind::Command if valid => colors.accents[0],
+        HlKind::Command => colors.accents[1],
+        HlKind::Flag => colors.accents[2],
+        HlKind::String => colors.accents[3],
+        HlKind::Variable => colors.accents[4],
+        HlKind::Path => colors.accents[5],
+        HlKind::Operator => colors.accents[6],
+        HlKind::Comment => colors.muted,
+    })
+}
+
+pub fn composer_ghost() -> Hsla {
+    c(ComposerColors::current().muted)
 }
 
 pub fn p() -> UiPalette {
@@ -283,6 +382,20 @@ pub mod svg {
 #[cfg(test)]
 mod opacity_tests {
     use super::*;
+
+    #[test]
+    fn light_composer_accents_keep_distinct_hues_and_contrast() {
+        let bg = Rgb(250, 244, 237);
+        let green = syntax_ink(0x96cf89, bg, 4.5);
+        let blue = syntax_ink(0x88b6e4, bg, 4.5);
+        let red = syntax_ink(0xee919e, bg, 4.5);
+        for color in [green, blue, red] {
+            assert!(contrast(rgb_components(color), bg) >= 4.5);
+        }
+        assert_ne!(green, blue);
+        assert_ne!(green, red);
+        assert_ne!(red, blue);
+    }
 
     #[test]
     fn every_chrome_background_tracks_window_opacity() {

@@ -35,7 +35,8 @@ It also detects Rust, Node.js, Python, and Go from markers in the nearest projec
 
 | Key | Action |
 |---|---|
-| Tab | Complete a plain single match or the common prefix; otherwise open the menu. In the menu: accept |
+| Tab | Accept the visible inline suggestion without running it. If none is visible, complete a single match/common prefix or open the menu. In the menu: insert the selected suggestion |
+| ⌃Space or ⇧Tab (menu closed) | Show completion choices without changing the draft |
 | ↑ / ↓ · ⌃P / ⌃N · ⇧Tab | Move in the menu |
 | Enter | Menu open: run the highlighted item when it is runnable (checkout, `cd`, scripts, hosts, `kill`), else complete it; otherwise send to the terminal |
 | ⌥Enter | Secondary action of the highlighted item (open as worktree, run in a new terminal, open in Zed, `RUST_LOG=debug`, go to terminal) |
@@ -49,7 +50,7 @@ It also detects Rust, Node.js, Python, and Go from markers in the nearest projec
 
 The detail panel opens by default with the completion menu once a suggestion is selected. Use **Hide details** or **Details** in the footer to toggle it, or click outside the menu to dismiss both. Single matches with details (such as a Git branch) open the menu before you accept them; directory matches still complete directly so you can keep drilling down.
 
-Ghost text prefers a whole-line history match (same directory, frequent, recent and successful runs rank higher), then the top completion. Sources: commands on the session's PATH and builtins, aliases, `$VARIABLES` (names only), paths (`.gitignore`d entries last), Carapace subcommands/flags/values, agent CLIs from `agents.toml` (`[agent.completions]`) and resumable Claude sessions (`claude --resume <Tab>`). Commands are highlighted green/red by whether they exist in that terminal's session. `TELAR_DEBUG_COMPLETE=1` prints per-provider timings to stderr.
+Ghost text prefers a whole-line history match (same directory, frequent, recent and successful runs rank higher), then the top completion. Sources: commands on the session's PATH and builtins, aliases, `$VARIABLES` (names only), paths (`.gitignore`d entries last), Carapace subcommands/flags/values, agent CLIs from `agents.toml` (`[agent.completions]`) and resumable Claude sessions (`claude --resume <Tab>`). Commands are highlighted green/red by whether they exist in that terminal's session; flags, quoted strings, variables, paths, and shell operators use distinct theme-aware colors. `TELAR_DEBUG_COMPLETE=1` prints per-provider timings to stderr.
 
 Double-click a terminal or workspace name to rename it. Right-click a workspace tab, an open row in the grouped workspace selector, or the workspace header for workspace actions and appearance. A color swatch is the default marker; the icon picker can replace it with a bundled [Lucide](https://github.com/lucide-icons/lucide/tree/0.468.0/icons) SVG. Existing workspace icon selections are preserved.
 

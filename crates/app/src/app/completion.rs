@@ -232,19 +232,6 @@ impl Completion {
     }
 }
 
-fn hl_color(kind: HlKind, valid: bool) -> gpui::Hsla {
-    use crate::theme::ui;
-    crate::theme::c(match kind {
-        HlKind::Command if valid => ui::green(),
-        HlKind::Command => ui::red(),
-        HlKind::Flag => ui::blue(),
-        HlKind::String => ui::orange(),
-        HlKind::Variable => ui::purple(),
-        HlKind::Operator => ui::muted(),
-        HlKind::Comment => ui::faint(),
-    })
-}
-
 impl Telar {
     /// Shell context for terminal `id`: the integration state file when present and
     /// complete, else polled cwd with Telar's own PATH. Also records exit statuses of
@@ -465,7 +452,9 @@ impl Telar {
             highlights: comp
                 .highlights
                 .iter()
-                .map(|(range, kind, valid)| (range.clone(), hl_color(*kind, *valid)))
+                .map(|(range, kind, valid)| {
+                    (range.clone(), crate::theme::composer_color(*kind, *valid))
+                })
                 .collect(),
             ghost: if comp.menu.open {
                 None
@@ -505,13 +494,14 @@ impl Telar {
         let showing_detail =
             detail && self.completion.menu.selected < self.completion.response.items.len();
         match ks.key.as_str() {
-            "tab" if plain && m.shift => {
+            "tab" if plain && m.shift && open => self.move_selection(-1, cx),
+            "tab" if plain && m.shift => self.open_completion_choices(cx),
+            "space" if m.control && !m.platform && !m.alt && !m.shift && !m.function => {
                 if !open {
-                    return false;
+                    self.open_completion_choices(cx);
                 }
-                self.move_selection(-1, cx);
             }
-            "tab" if plain => self.tab(window, cx),
+            "tab" if plain => self.tab(cx),
             "down" if open && plain => self.move_selection(1, cx),
             "up" if open && plain => self.move_selection(-1, cx),
             "n" if open && m.control => self.move_selection(1, cx),
@@ -870,17 +860,19 @@ impl Telar {
         }
     }
 
-    /// Tab: complete a plain single match or the common prefix, otherwise open the menu.
-    fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Accept exactly what the composer shows; otherwise keep token completion and menu fallback.
+    fn tab(&mut self, cx: &mut Context<Self>) {
         let items = &self.completion.response.items;
         if self.completion.menu.open {
             let selected = self.completion.menu.selected;
             if selected < items.len() {
                 self.accept(selected, cx);
-            } else {
-                self.activate(selected, window, cx);
             }
+            // Tab only edits the draft. Context actions use Enter or their own shortcut.
             return;
+        }
+        if self.command_input.read(cx).has_ghost() {
+            return self.accept_ghost(false, cx);
         }
         let single_with_detail = matches!(items.as_slice(), [item]
             if item.candidate.detail.is_some() && item.candidate.kind != Kind::Directory);
@@ -905,12 +897,22 @@ impl Telar {
                 return;
             }
         }
-        if items.is_empty() && self.completion.response.pending == 0 {
+        self.open_completion_choices(cx);
+    }
+
+    fn open_completion_choices(&mut self, cx: &mut Context<Self>) {
+        let response = &self.completion.response;
+        if response.items.is_empty() && response.pending == 0 {
             return;
         }
         self.completion.menu = MenuState::opened();
-        // Restart now without the ghost debounce so async results arrive promptly.
-        self.composer_changed(cx);
+        if response.pending == 0 {
+            let response = std::mem::take(&mut self.completion.response);
+            self.apply_response(response, cx);
+        } else {
+            // Skip ghost debounce when the menu is explicitly requested.
+            self.composer_changed(cx);
+        }
     }
 
     pub(crate) fn accept(&mut self, index: usize, cx: &mut Context<Self>) {

@@ -93,7 +93,10 @@ impl TextInput {
         self.model.marked.is_some()
     }
     pub fn has_ghost(&self) -> bool {
-        self.decorations.ghost.is_some() && self.model.cursor == self.model.text.len()
+        self.decorations.ghost.is_some()
+            && self.model.cursor == self.model.text.len()
+            && self.model.selection().is_empty()
+            && !self.is_composing()
     }
     /// Horizontal offset of byte `offset` from the input's left edge in the last frame.
     pub fn x_for(&self, offset: usize) -> Option<Pixels> {
@@ -388,7 +391,7 @@ fn decorated_runs(
     if total > text_len {
         runs.push(TextRun {
             len: total - text_len,
-            color: c(theme::ui::faint()),
+            color: theme::composer_ghost(),
             ..base.clone()
         });
     }
@@ -577,6 +580,6 @@ mod tests {
         );
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), 14);
         assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [3, 2, 5, 4]);
-        assert_eq!(runs[3].color, c(theme::ui::faint()));
+        assert_eq!(runs[3].color, theme::composer_ghost());
     }
 }

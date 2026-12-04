@@ -474,6 +474,13 @@ impl Telar {
                                         .child(self.command_input.clone())
                                         .children(menu),
                                 )
+                                .when(
+                                    focused
+                                        && !ai
+                                        && !self.completion.menu.open
+                                        && self.command_input.read(cx).has_ghost(),
+                                    |d| d.child(div().flex_shrink_0().child(kbd("Tab"))),
+                                )
                                 .child(
                                     div()
                                         .debug_selector(|| "composer-mode-toggle".into())

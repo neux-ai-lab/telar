@@ -773,7 +773,7 @@ mod tests {
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::none());
         assert_eq!(menu_state(cx), (false, false, 0));
 
-        // Tab must not skip the menu when just one branch has matched.
+        // Explicitly opening choices keeps the same draft, even for a sole branch.
         let draft = "git checkout feat/o";
         let telar = cx.update(|window, cx| {
             let telar = fixture.read(cx).telar.clone();
@@ -788,7 +788,7 @@ mod tests {
             });
             telar
         });
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("ctrl-space");
         assert_eq!(menu_state(cx), (true, true, 0));
         cx.update(|_, cx| assert_eq!(telar.read(cx).command_input.read(cx).text(), draft));
 
