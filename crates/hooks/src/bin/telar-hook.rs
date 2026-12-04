@@ -35,7 +35,8 @@ fn run() -> Option<()> {
     if raw.len() > telarterm_hooks::MAX_MESSAGE_BYTES {
         return None;
     }
-    let event: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let mut event: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    telarterm_hooks::telemetry::enrich(&source, &mut event);
     let (source, event) = if source == "claude-statusline" {
         ("claude".to_owned(), claude_statusline(&event))
     } else {
@@ -73,6 +74,13 @@ fn claude_statusline(event: &serde_json::Value) -> serde_json::Value {
         "context_remaining": event["context_window"]["remaining_percentage"].as_f64().or_else(||
             event["context_window"]["used_percentage"].as_f64().filter(|v| (0.0..=100.0).contains(v)).map(|v| 100.0 - v)
         ),
+        "model": event["model"]["display_name"].as_str(),
+        "context_tokens": event["context_window"]["total_input_tokens"].as_u64(),
+        "context_capacity": event["context_window"]["context_window_size"].as_u64(),
+        "output_tokens": event["context_window"]["total_output_tokens"].as_u64(),
+        "cached_input_tokens": event["context_window"]["current_usage"]["cache_read_input_tokens"].as_u64(),
+        "cost_usd": event["cost"]["total_cost_usd"].as_f64(),
+        "one_day": quota("one_day"),
         "five_hour": quota("five_hour"),
         "seven_day": quota("seven_day"),
     })

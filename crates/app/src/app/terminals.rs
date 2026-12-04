@@ -128,6 +128,7 @@ impl Telar {
                 rec,
                 view,
                 tracker: AgentTracker::default(),
+                observed_session_tokens: None,
                 fg: None,
                 agent_cwd: None,
                 running_command: None,

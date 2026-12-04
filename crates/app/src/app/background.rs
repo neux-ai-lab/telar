@@ -117,6 +117,7 @@ impl Telar {
                 }
             }
         }
+        self.refresh_agent_usage();
         self.publish_processes(cx);
         self.reorder.keep_live_ports(&result.ports);
         self.ports = result.ports;
@@ -163,6 +164,7 @@ impl Telar {
         let before = entry.tracker.state;
         entry.tracker.on_hook(&msg.source, &msg.event);
         let after = entry.tracker.state;
+        self.observe_agent_usage(msg.term_id, &msg.source, &msg.event);
         if before != after && after.needs_attention() {
             self.notify_transition(msg.term_id, after, window, cx);
         }

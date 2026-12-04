@@ -1,4 +1,5 @@
 //! Root state: workspaces, terminals, agent trackers, ports.
+mod agent_usage;
 mod appearance;
 mod background;
 pub mod completion;
@@ -59,6 +60,7 @@ pub struct TermEntry {
     pub rec: TerminalRecord,
     pub view: Entity<TerminalView>,
     pub tracker: AgentTracker,
+    pub observed_session_tokens: Option<(String, u64)>,
     /// Foreground process (None when the shell is idle).
     pub fg: Option<ProcInfo>,
     pub agent_cwd: Option<PathBuf>,
@@ -109,6 +111,8 @@ pub struct Telar {
     pub workspaces: Vec<WorkspaceState>,
     pub active: usize,
     pub terms: HashMap<i64, TermEntry>,
+    agent_usage_worker: Option<agent_usage::AgentUsageWorker>,
+    agent_usage_totals: HashMap<&'static str, telarterm_workspace::usage::TokenTotals>,
     pub ports: Vec<PortInfo>,
     pub show_other_ports: bool,
     pub modal: Option<Modal>,
@@ -208,6 +212,7 @@ impl Telar {
             server,
             events,
             socket: sock,
+            usage_path,
         } = startup;
         let appearance_baseline = config;
         let theme_catalog = crate::settings::builtins();
@@ -361,6 +366,8 @@ impl Telar {
             workspaces,
             active,
             terms: HashMap::new(),
+            agent_usage_worker: None,
+            agent_usage_totals: HashMap::new(),
             ports: vec![],
             show_other_ports: false,
             modal: None,
@@ -429,6 +436,7 @@ impl Telar {
             this._hook_server.take();
             async {}
         }));
+        this.start_agent_usage(usage_path, cx);
         this.start_hook_server(server, events, window, cx);
         this.start_monitor(window, cx);
         this.activate_workspace(active, window, cx);

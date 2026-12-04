@@ -1,0 +1,181 @@
+//! Bounded, metadata-only projection of assistant usage from a hook's session log.
+//! This runs in telar-hook, not on the UI thread. Raw log lines are never forwarded.
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
+};
+
+const LOG_LIMIT: u64 = 512 * 1024;
+const SAMPLE_LIMIT: usize = 32;
+const TOKEN_LIMIT: u64 = 1_000_000_000_000;
+
+fn home(var: &str, fallback: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .or_else(|| Some(dirs::home_dir()?.join(fallback)))
+}
+
+fn tail(path: &Path, root: &Path) -> Option<Vec<u8>> {
+    if !path.is_absolute() || path.extension()? != "jsonl" {
+        return None;
+    }
+    let path = path.canonicalize().ok()?;
+    if !path.starts_with(root.canonicalize().ok()?) {
+        return None;
+    }
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let skip = meta.len().saturating_sub(LOG_LIMIT);
+    file.seek(SeekFrom::Start(skip)).ok()?;
+    let mut data = Vec::new();
+    file.take(LOG_LIMIT).read_to_end(&mut data).ok()?;
+    if skip != 0 {
+        let newline = data.iter().position(|b| *b == b'\n')?;
+        return Some(data.split_off(newline + 1));
+    }
+    Some(data)
+}
+
+fn n(v: &Value, key: &str) -> Option<u64> {
+    v[key].as_u64().filter(|v| *v <= TOKEN_LIMIT)
+}
+
+fn claude_tail(bytes: &[u8]) -> Value {
+    let mut samples = Vec::new();
+    for row in bytes
+        .rsplit(|b| *b == b'\n')
+        .filter_map(|row| serde_json::from_slice::<Value>(row).ok())
+    {
+        let msg = &row["message"];
+        if row["type"] != "assistant" || row["isSidechain"] == true {
+            continue;
+        }
+        let (Some(id), Some(at), Some(input), Some(output)) = (
+            msg["id"].as_str(),
+            row["timestamp"].as_str(),
+            n(&msg["usage"], "input_tokens"),
+            n(&msg["usage"], "output_tokens"),
+        ) else {
+            continue;
+        };
+        let usage = &msg["usage"];
+        let total = input
+            + output
+            + n(usage, "cache_creation_input_tokens").unwrap_or(0)
+            + n(usage, "cache_read_input_tokens").unwrap_or(0);
+        if total > 0 && !samples.iter().any(|sample: &Value| sample["id"] == id) {
+            samples.push(json!({ "id":id, "tokens":total, "at":at }));
+        }
+        if samples.len() == SAMPLE_LIMIT {
+            break;
+        }
+    }
+    json!({"token_samples":samples})
+}
+
+fn codex_tail(bytes: &[u8]) -> Value {
+    let mut metadata = json!({});
+    for row in bytes
+        .rsplit(|b| *b == b'\n')
+        .filter_map(|row| serde_json::from_slice::<Value>(row).ok())
+    {
+        let payload = &row["payload"];
+        if row["type"] != "event_msg" || payload["type"] != "token_count" {
+            continue;
+        }
+        let info = &payload["info"];
+        for name in ["primary", "secondary"] {
+            let quota = &payload["rate_limits"][name];
+            let key = match quota["window_minutes"].as_u64() {
+                Some(300) => "five_hour",
+                Some(1440) => "one_day",
+                Some(10080) => "seven_day",
+                _ => continue,
+            };
+            if metadata.get(key).is_none() {
+                metadata[key] = json!({ "used_percentage": quota["used_percent"], "resets_at": quota["resets_at"] });
+            }
+        }
+        if let Some(total) = n(&info["total_token_usage"], "total_tokens") {
+            let input = n(&info["last_token_usage"], "input_tokens");
+            let capacity = n(info, "model_context_window").filter(|v| *v != 0);
+            metadata["session_tokens"] = json!(total);
+            metadata["context_tokens"] = json!(input);
+            metadata["context_capacity"] = json!(capacity);
+            metadata["output_tokens"] = json!(n(&info["last_token_usage"], "output_tokens"));
+            metadata["cached_input_tokens"] =
+                json!(n(&info["last_token_usage"], "cached_input_tokens"));
+            metadata["context_remaining"] = json!(
+                input
+                    .zip(capacity)
+                    .map(|(used, limit)| 100.0 * (1.0 - (used as f64 / limit as f64).min(1.0)))
+            );
+            metadata["token_samples"] = json!([{"id": total.to_string(), "tokens": total,
+                "cumulative": true, "at": row["timestamp"]}]);
+            break;
+        }
+    }
+    metadata
+}
+
+pub fn enrich(source: &str, event: &mut Value) {
+    let event_name = event["hook_event_name"].as_str();
+    let Some(path) = event["transcript_path"].as_str().filter(|p| p.len() < 4096) else {
+        return;
+    };
+    let path = Path::new(path);
+    let data = match (source, event_name) {
+        ("claude", Some("Stop" | "SessionEnd")) => home("CLAUDE_CONFIG_DIR", ".claude")
+            .and_then(|root| tail(path, &root.join("projects")))
+            .map(|bytes| claude_tail(&bytes)),
+        ("codex", Some("SessionStart" | "Stop" | "SessionEnd")) => home("CODEX_HOME", ".codex")
+            .and_then(|root| {
+                tail(path, &root.join("sessions"))
+                    .or_else(|| tail(path, &root.join("archived_sessions")))
+            })
+            .map(|bytes| codex_tail(&bytes)),
+        _ => return,
+    };
+    if let Some(Value::Object(data)) = data
+        && let Some(event) = event.as_object_mut()
+    {
+        event.extend(data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn projects_only_whitelisted_metadata_and_does_not_double_count_partials() {
+        let part = |output| {
+            json!({"type":"assistant","timestamp":"2026-06-01T07:20:00Z",
+            "message":{"id":"m1","content":"private response","usage":{"input_tokens":8,"output_tokens":output,"cache_read_input_tokens":5}}})
+        };
+        let telemetry = claude_tail(format!("{}\n{}\n", part(1), part(2)).as_bytes());
+        let samples = telemetry["token_samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0]["tokens"], 15);
+        assert!(!telemetry.to_string().contains("private"));
+    }
+    #[test]
+    fn reads_codex_cumulative_usage_and_quota_separately() {
+        let row = json!({"type":"event_msg","payload":{"type":"token_count",
+            "info":{"total_token_usage":{"total_tokens":150},"last_token_usage":{"input_tokens":20},"model_context_window":100},
+            "rate_limits":{"primary":{"window_minutes":300,"used_percent":10}}}});
+        let sample = codex_tail(row.to_string().as_bytes());
+        assert_eq!(sample["session_tokens"], 150);
+        assert_eq!(sample["context_remaining"], 80.0);
+        assert_eq!(sample["five_hour"]["used_percentage"], 10);
+    }
+}

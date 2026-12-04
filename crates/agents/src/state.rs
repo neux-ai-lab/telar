@@ -47,9 +47,17 @@ pub struct SubAgent {
     pub finished: Option<Instant>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AgentUsage {
     pub context: Option<f64>,
+    pub context_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub context_capacity: Option<u64>,
+    pub session_tokens: Option<u64>,
+    pub model: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub one_day: Option<Quota>,
     pub five_hour: Option<Quota>,
     pub seven_day: Option<Quota>,
 }
@@ -65,18 +73,59 @@ fn valid_percent(value: &Value) -> Option<f64> {
 }
 
 impl AgentUsage {
-    fn read(ev: &Value) -> Self {
+    fn update(&mut self, ev: &Value) {
         let quota = |name: &str| {
             Some(Quota {
                 remaining: 100.0 - valid_percent(&ev[name]["used_percentage"])?,
                 resets_at: ev[name]["resets_at"].as_u64(),
             })
         };
-        Self {
-            context: valid_percent(&ev["context_remaining"]),
-            five_hour: quota("five_hour"),
-            seven_day: quota("seven_day"),
+        if let Some(percent) = valid_percent(&ev["context_remaining"]) {
+            self.context = Some(percent);
         }
+        if let Some(tokens) = ev["context_tokens"].as_u64() {
+            self.context_tokens = Some(tokens);
+        }
+        if let Some(tokens) = ev["output_tokens"].as_u64() {
+            self.output_tokens = Some(tokens);
+        }
+        if let Some(tokens) = ev["cached_input_tokens"].as_u64() {
+            self.cached_input_tokens = Some(tokens);
+        }
+        if let Some(cap) = ev["context_capacity"].as_u64().filter(|v| *v != 0) {
+            self.context_capacity = Some(cap);
+        }
+        if let Some(tokens) = ev["session_tokens"].as_u64() {
+            self.session_tokens = Some(tokens);
+        }
+        let model = ev["model"]
+            .as_str()
+            .or_else(|| ev["model"]["display_name"].as_str());
+        if let Some(model) = model.filter(|s| valid_label(s, 128)) {
+            self.model = Some(model.into());
+        }
+        if let Some(cost) = ev["cost_usd"]
+            .as_f64()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+        {
+            self.cost_usd = Some(cost);
+        }
+        self.five_hour = quota("five_hour").or(self.five_hour);
+        self.one_day = quota("one_day").or(self.one_day);
+        self.seven_day = quota("seven_day").or(self.seven_day);
+    }
+}
+
+fn valid_label(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn observe_name(items: &mut Vec<String>, name: Option<&str>, max_len: usize) {
+    if let Some(name) = name.filter(|s| valid_label(s, max_len))
+        && items.len() < 64
+        && !items.iter().any(|value| value == name)
+    {
+        items.push(name.to_owned());
     }
 }
 
@@ -101,6 +150,8 @@ pub struct AgentTracker {
     pub reported_cwd: Option<std::path::PathBuf>,
     pub activity: Option<&'static str>,
     pub usage: AgentUsage,
+    pub observed_skills: Vec<String>,
+    pub loaded_rules: Vec<String>,
     session_id: Option<String>,
     pub subagents: Vec<SubAgent>,
     pub omitted_subagents: usize,
@@ -123,6 +174,8 @@ impl Default for AgentTracker {
             reported_cwd: None,
             activity: None,
             usage: AgentUsage::default(),
+            observed_skills: vec![],
+            loaded_rules: vec![],
             session_id: None,
             subagents: vec![],
             omitted_subagents: 0,
@@ -174,6 +227,10 @@ impl AgentTracker {
         }
     }
 
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
     /// Event delivered by `telar-hook`. `source` = "claude" | "codex" | "opencode".
     pub fn on_hook(&mut self, source: &str, ev: &Value) -> bool {
         let hook = ev["hook_event_name"].as_str().unwrap_or_default();
@@ -194,6 +251,7 @@ impl AgentTracker {
                         | "Stop"
                         | "SessionEnd"
                         | "TelarUsage"
+                        | "InstructionsLoaded"
                 )
             ),
             "codex" => {
@@ -222,6 +280,7 @@ impl AgentTracker {
                         | "permission.asked"
                         | "tool.execute.before"
                         | "tool.execute.after"
+                        | "usage.step"
                 )
             ),
             _ => false,
@@ -238,16 +297,20 @@ impl AgentTracker {
             .as_str()
             .or_else(|| ev["thread-id"].as_str())
             .filter(|id| !id.is_empty() && id.len() <= 256);
-        if hook == "TelarUsage" && session.is_none() {
+        if (matches!(hook, "TelarUsage" | "InstructionsLoaded") || kind == "usage.step")
+            && session.is_none()
+        {
             return false;
         }
         if hook == "SessionStart" || kind == "session.started" {
-            let (agent_id, pid) = (self.agent_id.take(), self.pid);
-            *self = Self {
-                agent_id,
-                pid,
-                ..Self::default()
-            };
+            if session.is_none() || self.session_id() != session || self.hooks_active {
+                let (agent_id, pid) = (self.agent_id.take(), self.pid);
+                *self = Self {
+                    agent_id,
+                    pid,
+                    ..Self::default()
+                };
+            }
         } else if let (Some(current), Some(incoming)) = (self.session_id.as_deref(), session)
             && current != incoming
         {
@@ -263,8 +326,35 @@ impl AgentTracker {
             }
         }
         if hook == "TelarUsage" {
-            // A status-line sample is not an activity event and must not mask screen heuristics.
-            self.usage = AgentUsage::read(ev);
+            // Claude's status line is a complete snapshot. Null context
+            // metrics after compaction must not keep showing stale values.
+            self.usage = AgentUsage::default();
+        }
+        self.usage.update(ev);
+        if hook == "InstructionsLoaded" {
+            observe_name(
+                &mut self.loaded_rules,
+                ev["file_path"]
+                    .as_str()
+                    .filter(|path| std::path::Path::new(path).is_absolute()),
+                2048,
+            );
+        }
+        if hook == "PostToolUse" && ev["tool_name"] == "Skill" && ev["is_error"] != true {
+            observe_name(
+                &mut self.observed_skills,
+                ev["tool_input"]["skill"].as_str(),
+                128,
+            );
+        }
+        if kind == "tool.execute.after" && ev["tool_name"] == "skill" {
+            observe_name(&mut self.observed_skills, ev["skill"].as_str(), 128);
+        }
+        if matches!(hook, "TelarUsage" | "InstructionsLoaded") || kind == "usage.step" {
+            // Observations identify the source but do not mask screen heuristics.
+            if self.agent_id.is_none() {
+                self.agent_id = Some(source.to_owned());
+            }
             return true;
         }
         match (hook, kind) {
@@ -553,6 +643,46 @@ mod tests {
     use super::*;
     use crate::registry::Registry;
     use serde_json::json;
+
+    #[test]
+    fn reports_session_rules_skills_and_model_without_counting_them_as_activity() {
+        let mut tracker = AgentTracker::default();
+        tracker.on_hook("claude", &json!({
+            "hook_event_name":"InstructionsLoaded", "session_id":"s", "file_path":"/repo/CLAUDE.md"
+        }));
+        assert!(!tracker.hooks_active);
+        tracker.on_hook(
+            "claude",
+            &json!({"hook_event_name":"SessionStart","session_id":"s"}),
+        );
+        assert_eq!(tracker.loaded_rules, ["/repo/CLAUDE.md"]);
+        tracker.on_hook(
+            "claude",
+            &json!({
+                "hook_event_name":"PostToolUse", "session_id":"s", "tool_name":"Skill",
+                "tool_input":{"skill":"review"}
+            }),
+        );
+        tracker.on_hook(
+            "claude",
+            &json!({
+                "hook_event_name":"TelarUsage", "session_id":"s", "model":"Claude",
+                "context_remaining":70, "context_tokens":300, "context_capacity":1000
+            }),
+        );
+        assert_eq!(tracker.observed_skills, ["review"]);
+        assert_eq!(tracker.usage.context_tokens, Some(300));
+        assert_eq!(tracker.usage.model.as_deref(), Some("Claude"));
+        tracker.on_hook(
+            "claude",
+            &json!({
+                "hook_event_name":"TelarUsage", "session_id":"s", "context_remaining":null
+            }),
+        );
+        assert_eq!(tracker.usage.context, None);
+        assert_eq!(tracker.usage.context_tokens, None);
+        assert_eq!(tracker.loaded_rules, ["/repo/CLAUDE.md"]);
+    }
 
     #[test]
     fn status_line_data_is_optional_and_scoped_to_its_session() {

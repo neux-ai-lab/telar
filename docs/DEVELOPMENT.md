@@ -104,6 +104,30 @@ and gradients are converted to a single color.
 or a custom `#RRGGBB` value. Reset restores the color from the agent registry.
 Agent identity colors and status (such as attention) are independent.
 
+
+## Agent metrics
+
+Click an agent in the sidebar to see tokens, context, model, available provider
+quotas, observed skills, and reported instruction files. Install or update the
+agent hooks from **Agents → Install Hooks**, then start a new agent session.
+For Claude, **Enable Usage Metrics** also provides context and reported quotas;
+Telar does not replace an existing custom status line.
+
+- **Observed · 24 h / 7 days** are rolling token totals available to this Telar
+  installation, grouped by provider. They are not account-wide totals or billing
+  figures. **Provider limits** are separate and show only windows reported by the
+  agent. Codex's first cumulative sample establishes the local baseline if a
+  session was already running.
+- Claude context and estimated session cost come from its status line. Claude
+  rules and skill invocations come from their corresponding hooks. On Claude
+  and Codex, the hook reads a bounded tail of the local session log to project
+  token metadata. Compatible OpenCode plugin versions report completed step
+  tokens and observed skill calls. Unsupported fields show **Not reported**.
+- Only usage metadata is recorded in the local `agent-usage.db`. The token
+  ledger does not include prompts, log excerpts, or rule contents, and needs
+  no network access. A bounded log tail and live events do not replace a
+  complete historical usage report.
+
 ## How it works
 
 - **Workspaces:** named groups of terminals, not folders. The sidebar groups terminals by repository → worktree using their current working directories. Terminals outside a repository appear under “Other folders”. The repository's + button creates a worktree at `<repo>.worktrees/<branch>`.

@@ -78,6 +78,15 @@ impl Telar {
                 };
                 let subs = tracker.visible_subagents().count();
                 let purple = c(ui::purple());
+                let counts = self.agent_token_totals(entry);
+                let observed = [("24 h", counts.day), ("7d", counts.week)]
+                    .into_iter()
+                    .filter_map(|(period, total)| {
+                        total.map(|n| format!("{period}: {}", format_tokens(Some(n))))
+                    })
+                    .collect::<Vec<_>>();
+                let observed =
+                    (!observed.is_empty()).then(|| format!("Tokens · {}", observed.join(" · ")));
                 let row = div()
                     .id(("agent-card", id as u64))
                     .flex()
@@ -153,7 +162,8 @@ impl Telar {
                             .text_size(px(11.))
                             .text_color(c(ui::muted()))
                             .child(context)
-                            .child(usage),
+                            .child(usage)
+                            .children(observed),
                     )
                     .child(
                         div()
@@ -275,6 +285,134 @@ impl Telar {
         }
     }
 
+    fn render_agent_metrics(&self, term: &TermEntry) -> impl IntoElement {
+        use telarterm_workspace::usage::UsageLedger;
+        let tracker = &term.tracker;
+        let usage = &tracker.usage;
+        let totals = self.agent_token_totals(term);
+        let now = u64::try_from(UsageLedger::now()).unwrap_or(0);
+        let session_tokens = usage.session_tokens.or_else(|| {
+            let (session, tokens) = term.observed_session_tokens.as_ref()?;
+            (tracker.session_id() == Some(session.as_str())).then_some(*tokens)
+        });
+        let quotas = [
+            ("5-hour quota", usage.five_hour),
+            ("Daily quota", usage.one_day),
+            ("Weekly quota", usage.seven_day),
+        ];
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                metric_card("Usage")
+                    .children(
+                        usage
+                            .model
+                            .as_ref()
+                            .map(|model| metric_row("Model", model.clone())),
+                    )
+                    .child(metric_row(
+                        if usage.session_tokens.is_some() {
+                            "Session tokens"
+                        } else {
+                            "Observed session"
+                        },
+                        format_tokens(session_tokens),
+                    ))
+                    .child(metric_row("Observed · 24 h", format_tokens(totals.day)))
+                    .child(metric_row("Observed · 7 days", format_tokens(totals.week)))
+                    .children(
+                        usage
+                            .cost_usd
+                            .map(|cost| metric_row("Session cost (est.)", format!("${cost:.3}"))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(c(ui::muted()))
+                            .child("Observed totals are local to Telar, per provider."),
+                    ),
+            )
+            .child(
+                metric_card("Context")
+                    .child(metric_row(
+                        "Window remaining",
+                        usage
+                            .context
+                            .map_or_else(|| "Not reported".into(), |v| format!("{v:.0}%")),
+                    ))
+                    .children(
+                        usage
+                            .context_tokens
+                            .map(|tokens| metric_row("Last input", format_tokens(Some(tokens)))),
+                    )
+                    .children(
+                        usage
+                            .output_tokens
+                            .map(|tokens| metric_row("Last output", format_tokens(Some(tokens)))),
+                    )
+                    .children(
+                        usage
+                            .cached_input_tokens
+                            .map(|tokens| metric_row("Cached input", format_tokens(Some(tokens)))),
+                    )
+                    .children(
+                        usage
+                            .context_capacity
+                            .map(|tokens| metric_row("Model limit", format_tokens(Some(tokens)))),
+                    )
+                    .when_some(usage.context, |d, remaining| {
+                        d.child(
+                            div()
+                                .h(px(4.))
+                                .w_full()
+                                .rounded_full()
+                                .bg(theme::glass(0.12))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .w(gpui::relative(((100. - remaining) / 100.) as f32))
+                                        .bg(c(ui::blue())),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                metric_card("Provider limits").children(quotas.into_iter().map(
+                    |(window, quota)| {
+                        metric_row(
+                            window,
+                            quota
+                                .filter(|q| q.resets_at.is_none_or(|reset| reset > now))
+                                .map_or_else(
+                                    || "Not reported".into(),
+                                    |q| {
+                                        let remaining = format!("{:.0}% left", q.remaining);
+                                        q.resets_at.map_or_else(
+                                            || remaining.clone(),
+                                            |at| {
+                                                format!(
+                                                    "{remaining} · {}",
+                                                    elapsed(at.saturating_sub(now))
+                                                )
+                                            },
+                                        )
+                                    },
+                                ),
+                        )
+                    },
+                )),
+            )
+            .child(metrics_list(
+                "Skills invoked",
+                &tracker.observed_skills,
+                false,
+            ))
+            .child(metrics_list("Rules loaded", &tracker.loaded_rules, true))
+    }
+
     pub(super) fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws = self.active_ws();
         let agent = ws
@@ -347,6 +485,7 @@ impl Telar {
                                     }),
                             ),
                     )
+                    .child(self.render_agent_metrics(entry))
                     .child(
                         div()
                             .flex()
@@ -510,4 +649,76 @@ impl Render for AgentPathTooltip {
 
 fn path_tooltip(path: String, cx: &mut gpui::App) -> gpui::AnyView {
     cx.new(|_| AgentPathTooltip(path)).into()
+}
+
+fn format_tokens(v: Option<u64>) -> String {
+    let Some(v) = v else {
+        return "Not reported".into();
+    };
+    match v {
+        1_000_000_000.. => format!("{:.1}B", v as f64 / 1e9),
+        1_000_000.. => format!("{:.1}M", v as f64 / 1e6),
+        1000.. => format!("{:.1}K", v as f64 / 1000.),
+        _ => v.to_string(),
+    }
+}
+
+fn metric_card(title: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(theme::glass(0.10))
+        .bg(theme::glass(0.035))
+        .child(
+            div()
+                .text_xs()
+                .text_color(c(ui::muted()))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+}
+
+fn metric_row(label: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .justify_between()
+        .text_xs()
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(c(ui::muted()))
+                .child(label),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(theme::mono())
+                .child(value),
+        )
+}
+
+fn metrics_list(title: &'static str, items: &[String], paths: bool) -> Div {
+    metric_card(title)
+        .when(items.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(c(ui::muted()))
+                    .child("Not reported"),
+            )
+        })
+        .children(items.iter().map(|item| {
+            let text = if paths {
+                tree::tail_path(item, 33)
+            } else {
+                item.clone()
+            };
+            div().text_xs().truncate().child(text)
+        }))
 }
