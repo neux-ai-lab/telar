@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Clone)]
 enum Cmd {
+    Settings,
     TabsAll,
     TabsGrouped,
     ToggleSidebar,
@@ -62,6 +63,7 @@ impl Telar {
         let ws = self.active_ws();
         let name = ws.map(|w| w.rec.name.clone()).unwrap_or_default();
         let mut all = vec![
+            e("Settings…", "Telar", "⌘,", Cmd::Settings),
             e("Tabs: show all workspaces", "View", "", Cmd::TabsAll),
             e("Tabs: group into a selector", "View", "", Cmd::TabsGrouped),
             e(
@@ -237,6 +239,7 @@ impl Telar {
     fn run_command(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
         self.close_commands(window, cx);
         match cmd {
+            Cmd::Settings => self.toggle_settings(window, cx),
             Cmd::TabsAll => self.set_tabs_grouped(false, cx),
             Cmd::TabsGrouped => self.set_tabs_grouped(true, cx),
             Cmd::ToggleSidebar => self.toggle_sidebar(cx),
@@ -324,7 +327,7 @@ impl Telar {
                 .child(
                     div()
                         .text_size(px(11.))
-                        .text_color(c(ui::MUTED))
+                        .text_color(c(ui::muted()))
                         .child(entry.group),
                 )
                 .when(!entry.key.is_empty(), |d| d.child(kbd(entry.key)))
@@ -343,7 +346,7 @@ impl Telar {
                 .items_start()
                 .justify_center()
                 .pt(px(110.))
-                .bg(c(0x05060a).opacity(0.35))
+                .bg(theme::modal_scrim())
                 .on_click(cx.listener(|this, _, window, cx| this.close_commands(window, cx)))
                 .child(
                     div()
@@ -352,7 +355,7 @@ impl Telar {
                         .flex()
                         .flex_col()
                         .rounded(px(14.))
-                        .bg(c(ui::POPOVER).opacity(0.96))
+                        .bg(theme::raised_surface(ui::popover()))
                         .border_1()
                         .border_color(theme::glass(0.14))
                         .shadow_lg()
@@ -372,7 +375,7 @@ impl Telar {
                                 .py(px(14.))
                                 .border_b_1()
                                 .border_color(theme::glass(0.08))
-                                .child(icon(icons::SEARCH, 15., c(ui::MUTED)))
+                                .child(icon(icons::SEARCH, 15., c(ui::muted())))
                                 .child(
                                     div()
                                         .flex_1()
@@ -388,7 +391,7 @@ impl Telar {
                                         .border_1()
                                         .border_color(theme::glass(0.14))
                                         .text_size(px(11.))
-                                        .text_color(c(ui::MUTED))
+                                        .text_color(c(ui::muted()))
                                         .cursor_pointer()
                                         .child("Esc")
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -412,7 +415,7 @@ impl Telar {
                                         div()
                                             .px_3()
                                             .py(px(14.))
-                                            .text_color(c(ui::MUTED))
+                                            .text_color(c(ui::muted()))
                                             .child("No results"),
                                     )
                                 }),

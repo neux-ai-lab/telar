@@ -1,4 +1,5 @@
 //! Root state: workspaces, terminals, agent trackers, ports.
+mod appearance;
 mod background;
 pub mod completion;
 mod operations;
@@ -40,6 +41,7 @@ actions!(
         NextWorkspace,
         PrevWorkspace,
         OpenCommands,
+        OpenSettings,
         ToggleSidebar,
         ToggleInspector,
         OpenInZed,
@@ -154,6 +156,14 @@ pub struct Telar {
     last_repo_refresh: std::time::Instant,
     _quit: Option<Subscription>,
     pub config: telarterm_config::Config,
+    pub window_material: crate::window_material::WindowMaterial,
+    appearance_baseline: telarterm_config::Config,
+    pub appearance: crate::settings::Preferences,
+    pub theme_catalog: Vec<crate::settings::Theme>,
+    pub appearance_error: Option<String>,
+    pub local_warp_themes: Option<Vec<crate::settings::Theme>>,
+    pub local_warp_scan_pending: bool,
+    pub settings_panel: Option<crate::ui::settings::SettingsPanel>,
     style: std::sync::Arc<TermStyle>,
     sock: PathBuf,
     hook_bin: PathBuf,
@@ -199,6 +209,23 @@ impl Telar {
             events,
             socket: sock,
         } = startup;
+        let appearance_baseline = config;
+        let theme_catalog = crate::settings::builtins();
+        let (appearance, load_error) = crate::settings::Preferences::load(&store);
+        let effective = appearance.resolve(&appearance_baseline, &theme_catalog);
+        let mut window_material = crate::window_material::WindowMaterial::default();
+        window_material.update(
+            window,
+            appearance.blur,
+            appearance.blur_radius,
+            effective.config.background_opacity,
+        );
+        crate::theme::set(&effective.config, effective.is_default, effective.accent);
+        let appearance_error = load_error.or(effective.error);
+        let config = effective.config;
+        if std::env::var_os("TELAR_PRINT_CONFIG").is_some() {
+            println!("{config:#?}");
+        }
         let ws_colors: HashMap<i64, u32> = all
             .iter()
             .filter_map(|w| {
@@ -374,6 +401,14 @@ impl Telar {
                 ..TermStyle::from_config(&config)
             }),
             config,
+            window_material,
+            appearance_baseline,
+            appearance,
+            theme_catalog,
+            appearance_error,
+            local_warp_themes: None,
+            local_warp_scan_pending: false,
+            settings_panel: None,
             sock,
             hook_bin,
             _tasks: vec![],

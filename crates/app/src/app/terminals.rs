@@ -312,6 +312,7 @@ impl Telar {
     pub fn focus_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_some()
             || self.show_hook_picker
+            || self.settings_panel.is_some()
             || self.show_commands
             || self.show_workspace_menu
             || self.workspace_menu.is_some()

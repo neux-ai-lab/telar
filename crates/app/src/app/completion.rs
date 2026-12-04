@@ -78,7 +78,7 @@ pub struct Completion {
     tasks: Vec<Task<()>>,
     request: Option<Arc<complete::Request>>,
     batches: Vec<Batch>,
-    highlights: Vec<(std::ops::Range<usize>, gpui::Hsla)>,
+    highlights: Vec<(std::ops::Range<usize>, HlKind, bool)>,
     pub response: Response,
     pub menu: MenuState,
     pub scroll: ScrollHandle,
@@ -172,7 +172,7 @@ impl Completion {
         {
             out.push(MenuAction {
                 glyph: "+",
-                color: crate::theme::ui::GREEN,
+                color: crate::theme::ui::green(),
                 label: format!("Create worktree from {branch}"),
                 key: "⌥↵",
                 action: alt.action.clone(),
@@ -182,7 +182,7 @@ impl Completion {
         if !line.is_empty() {
             out.push(MenuAction {
                 glyph: "✦",
-                color: crate::theme::ui::PURPLE,
+                color: crate::theme::ui::purple(),
                 label: format!("Ask AI: \"{line}\""),
                 key: "⌘I",
                 action: Action::AskAi(line.to_string()),
@@ -235,13 +235,13 @@ impl Completion {
 fn hl_color(kind: HlKind, valid: bool) -> gpui::Hsla {
     use crate::theme::ui;
     crate::theme::c(match kind {
-        HlKind::Command if valid => ui::GREEN,
-        HlKind::Command => ui::RED,
-        HlKind::Flag => ui::BLUE,
-        HlKind::String => ui::ORANGE,
-        HlKind::Variable => ui::PURPLE,
-        HlKind::Operator => ui::MUTED,
-        HlKind::Comment => ui::FAINT,
+        HlKind::Command if valid => ui::green(),
+        HlKind::Command => ui::red(),
+        HlKind::Flag => ui::blue(),
+        HlKind::String => ui::orange(),
+        HlKind::Variable => ui::purple(),
+        HlKind::Operator => ui::muted(),
+        HlKind::Comment => ui::faint(),
     })
 }
 
@@ -378,11 +378,7 @@ impl Telar {
         let ctx = self.shell_context(id);
         let engine = self.completion.engine.clone();
         let req = engine.request(&text, cursor, ctx.clone(), generation);
-        self.completion.highlights = engine
-            .highlight(&text, &ctx)
-            .into_iter()
-            .map(|(range, kind, valid)| (range, hl_color(kind, valid)))
-            .collect();
+        self.completion.highlights = engine.highlight(&text, &ctx);
         let (response, pending) = if self.completion.menu.history {
             (engine.history_menu(&req), Vec::new())
         } else {
@@ -455,21 +451,30 @@ impl Telar {
         {
             self.completion.hover = None;
         }
-        let ghost = (!menu.open)
-            .then(|| response.ghost.clone())
-            .flatten()
-            .map(Into::into);
         self.completion.response = response;
         let len = self.menu_len(cx);
         self.completion.menu.selected = self.completion.menu.selected.min(len.saturating_sub(1));
         self.request_lazy(cx);
+        self.refresh_composer_colors(cx);
+        cx.notify();
+    }
+
+    pub(super) fn refresh_composer_colors(&self, cx: &mut Context<Self>) {
+        let comp = &self.completion;
         let decorations = Decorations {
-            highlights: self.completion.highlights.clone(),
-            ghost,
+            highlights: comp
+                .highlights
+                .iter()
+                .map(|(range, kind, valid)| (range.clone(), hl_color(*kind, *valid)))
+                .collect(),
+            ghost: if comp.menu.open {
+                None
+            } else {
+                comp.response.ghost.clone().map(Into::into)
+            },
         };
         self.command_input
             .update(cx, |input, cx| input.set_decorations(decorations, cx));
-        cx.notify();
     }
 
     /// Composer keys handled before the text input. Returns true if consumed.

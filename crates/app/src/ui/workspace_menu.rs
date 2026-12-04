@@ -314,7 +314,7 @@ impl Telar {
             .gap(px(2.))
             .p_1p5()
             .rounded(px(10.))
-            .bg(c(ui::POPOVER).opacity(0.98))
+            .bg(theme::raised_surface(ui::popover()))
             .border_1()
             .border_color(theme::glass(0.14))
             .shadow_lg();
@@ -341,14 +341,18 @@ impl Telar {
                 .h(px(27.))
                 .px_2()
                 .text_size(px(12.))
-                .text_color(if enabled { c(ui::TEXT) } else { c(ui::MUTED) })
+                .text_color(if enabled {
+                    c(ui::text())
+                } else {
+                    c(ui::muted())
+                })
                 .when(cell, |d| d.justify_center().px_0())
                 .when(selected || chosen, |d| {
-                    d.bg(c(ui::BLUE).opacity(if selected { 0.28 } else { 0.14 }))
+                    d.bg(c(ui::blue()).opacity(if selected { 0.28 } else { 0.14 }))
                 })
                 .when(enabled, |d| {
                     d.cursor_pointer()
-                        .hover(|s| s.bg(c(ui::BLUE).opacity(0.24)))
+                        .hover(|s| s.bg(c(ui::blue()).opacity(0.24)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run_workspace_command(command, window, cx)
                         }))
@@ -437,8 +441,8 @@ impl Render for MenuTooltip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(c(ui::POPOVER))
-            .text_color(c(ui::TEXT))
+            .bg(theme::raised_surface(ui::popover()))
+            .text_color(c(ui::text()))
             .child(self.0)
     }
 }

@@ -24,6 +24,7 @@ cargo run -p telarterm-app --bin telar
 | ⌘O | Open a folder in a new terminal |
 | ⌘C / ⌘V / ⌘K | Copy selection / paste / clear |
 | ⌘⇧P | Open commands |
+| ⌘, | Open or close Settings |
 | ⌘⌥B / ⌘⌥I | Toggle sidebar / agent inspector |
 | ⌘⇧I | Toggle raw shell input (keys go straight to the shell prompt: native completion, vi-mode) |
 
@@ -66,15 +67,38 @@ The screenshot-inspired shell keeps pure-black surfaces with subtle glass overla
 
 For isolated runtime smoke checks, use a temporary `TELAR_DATA_DIR`, `TELAR_TEST_HIDDEN=1`, `TELAR_DEBUG_OPS="split,input:echo smoke-ok"`, and `TELAR_DUMP_AFTER=5000`. Hidden windows validate state/PTY behavior, not visual layout.
 
-## Ghostty appearance
+## Appearance and agent colors
 
-At startup, Telar reads your Ghostty configuration, including `config-file` includes and the theme, from `~/.config/ghostty/config` (or `$XDG_CONFIG_HOME/ghostty/config`) and, on macOS, `~/Library/Application Support/com.mitchellh.ghostty/config`.
+Open **Telar → Settings…** (⌘,) or search for Settings in the command palette.
+Themes apply immediately to the terminal and app UI without restarting shells.
+**Telar Default** retains the existing glass tint and Ghostty-derived terminal
+colors. **Current Ghostty** reads the effective Ghostty palette and opacity on
+selection and startup, including configured colors and includes. Telar does
+not write Ghostty configuration or import its keybindings. Choosing a theme
+does not change the baseline font, padding, shell, or clipboard behavior.
 
-Font family and size, ANSI colors, background and foreground, selection, cursor, and padding are imported. Sidebar and tab colors are derived from the same theme. Explicit colors override theme colors. Restart Telar to pick up changes.
+Use Tab/Shift+Tab to move between Settings controls. While theme search is
+focused, use ↑/↓ (or Page Up/Page Down) to highlight a result and Enter to
+apply it. Enter/Space activate focused buttons; Esc returns to the workspace.
+**Window blur → Custom** lets you set **Window Opacity** (1–100%) and
+**Window Blur Radius** (1–64) independently of the theme. The toolbar, sidebars,
+terminal and app menus share the backdrop; foreground text stays opaque. At
+100% window opacity, the background is solid and the saved blur radius has no
+visible effect. Drag either slider, or use arrow keys and Home/End.
+**Off** makes the window opaque; **Follow theme** uses the existing theme
+behavior. On macOS, Telar falls back to system blur if the compositor rejects a
+custom radius.
 
-Telar overrides Ghostty's background with pure black (`#000000`) and uses native background blur with `0.9` (90%) opacity. Sidebar, tabs, panes, and dialogs use black surfaces; hover states and dividers use translucent white glass overlays, not solid gray fills. Ghostty fonts, ANSI colors, and accents are preserved. macOS controls the blur; `0.9` is opacity, not a blur radius.
+Rosé Pine, Tokyo Night and the bundled Warp palettes are available offline.
+Telar discovers local palettes under `~/.warp/themes` once per launch. **Import Warp
+Theme…** accepts a Warp `.yaml` or `.yml` palette from another location.
+Telar stores a copy of an applied local or imported palette, so it continues to
+work if the original file is moved. Background image references are ignored,
+and gradients are converted to a single color.
 
-**`keybind` and `macos-option-as-alt` are not imported.** Telar keeps its own shortcuts without forwarding combinations to tmux. Ghostty's configuration is never modified. Shaders and all Ghostty-specific window settings are not reproduced.
+**Agents** lets you set one identity color per registered type with a preset
+or a custom `#RRGGBB` value. Reset restores the color from the agent registry.
+Agent identity colors and status (such as attention) are independent.
 
 ## How it works
 

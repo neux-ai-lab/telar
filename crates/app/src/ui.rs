@@ -5,6 +5,7 @@ mod palette;
 mod panes;
 mod ports;
 pub(crate) mod reorder;
+pub(crate) mod settings;
 mod sidebar;
 mod tree;
 pub(crate) mod workspace_menu;
@@ -44,13 +45,13 @@ fn icon_button(id: impl Into<ElementId>, path: &'static str, size: f32) -> State
         .size(px(size))
         .rounded(px(7.))
         .cursor_pointer()
-        .text_color(c(ui::MUTED))
-        .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::TEXT)))
+        .text_color(c(ui::muted()))
+        .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::text())))
         .child(
             svg()
                 .path(path)
                 .size(px((size * 0.46).round()))
-                .text_color(c(ui::MUTED)),
+                .text_color(c(ui::muted())),
         )
 }
 
@@ -63,7 +64,7 @@ fn section(title: &str) -> Div {
         .px_2()
         .text_size(px(11.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(ui::MUTED))
+        .text_color(c(ui::muted()))
         .child(title.to_uppercase())
 }
 
@@ -71,17 +72,17 @@ fn kbd(keys: impl Into<SharedString>) -> Div {
     div()
         .font_family(theme::mono())
         .text_size(px(11.))
-        .text_color(c(ui::MUTED))
+        .text_color(c(ui::muted()))
         .child(keys.into())
 }
 
 pub fn state_color(state: AgentState) -> u32 {
     match state {
-        AgentState::Idle => ui::FAINT,
-        AgentState::Running => ui::PURPLE,
-        AgentState::Waiting => ui::ORANGE,
-        AgentState::Done => ui::GREEN,
-        AgentState::Error => ui::RED,
+        AgentState::Idle => ui::faint(),
+        AgentState::Running => ui::purple(),
+        AgentState::Waiting => ui::orange(),
+        AgentState::Done => ui::green(),
+        AgentState::Error => ui::red(),
     }
 }
 
@@ -121,7 +122,7 @@ fn button(id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
         .border_1()
         .border_color(theme::glass(0.10))
         .bg(theme::glass(0.04))
-        .text_color(c(ui::TEXT2))
+        .text_color(c(ui::text2()))
         .cursor_pointer()
         .hover(|s| s.bg(theme::glass(0.08)))
         .when(!text.is_empty(), |d| d.child(text.to_string()))
@@ -138,7 +139,7 @@ fn elapsed(seconds: u64) -> String {
 impl Telar {
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (error, message) = self.banner.clone()?;
-        let color = c(if error { ui::ORANGE } else { ui::GREEN });
+        let color = c(if error { ui::orange() } else { ui::green() });
         Some(
             div()
                 .id("banner")
@@ -220,14 +221,23 @@ impl Telar {
             .collect()
     }
 
+    fn color_for_agent(&self, id: &str) -> u32 {
+        self.appearance
+            .agents
+            .get(id)
+            .copied()
+            .filter(|c| *c <= 0xffffff)
+            .or_else(|| self.registry.get(id).map(|a| a.color_u32()))
+            .unwrap_or(ui::purple())
+    }
+
     fn agent_color(&self, entry: &TermEntry) -> u32 {
         entry
             .tracker
             .agent_id
             .as_deref()
-            .and_then(|a| self.registry.get(a))
-            .map(|a| a.color_u32())
-            .unwrap_or(ui::PURPLE)
+            .map(|id| self.color_for_agent(id))
+            .unwrap_or(ui::purple())
     }
 
     /// One glowing dot per agent in the workspace, in its agent color.
@@ -302,7 +312,7 @@ impl Render for Telar {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .text_color(c(ui::MUTED))
+                .text_color(c(ui::muted()))
                 .children(self.render_banner(cx))
                 .child("No open workspaces")
                 .child(
@@ -326,15 +336,22 @@ impl Render for Telar {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::surface(ui::GLASS))
+            .bg(theme::surface(ui::glass()))
             .overflow_hidden()
-            .text_color(c(ui::TEXT))
+            .text_color(c(ui::text()))
             .text_size(px(13.))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.settings_panel.is_some() {
+                    this.close_settings(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.show_hook_picker {
                     this.close_agent_hook_picker(window, cx);
                     cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                    return;
+                }
+                if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
                     this.reorder.cancel();
                     cx.stop_propagation();
                 }
@@ -350,41 +367,82 @@ impl Render for Telar {
                 }
             }))
             .on_action(
-                cx.listener(|this, _: &NewTerminal, window, cx| {
-                    this.new_terminal(None, window, cx)
-                }),
+                cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
+                if this.settings_panel.is_none() {
+                    this.new_terminal(None, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| {
+                if this.settings_panel.is_some() {
+                    this.close_settings(window, cx);
+                    return;
+                }
                 if let Some(id) = this.active_ws().and_then(|w| w.active_terminal()) {
                     this.close_terminal(id, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &SplitRight, window, cx| this.split_right(window, cx)))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.cycle_tab(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PrevTab, window, cx| this.cycle_tab(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                if this.settings_panel.is_none() {
+                    this.split_right(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                if this.settings_panel.is_none() {
+                    this.cycle_tab(1, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
+                if this.settings_panel.is_none() {
+                    this.cycle_tab(-1, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextWorkspace, window, cx| {
-                this.cycle_workspace(1, window, cx)
+                if this.settings_panel.is_none() {
+                    this.cycle_workspace(1, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &PrevWorkspace, window, cx| {
-                this.cycle_workspace(-1, window, cx)
+                if this.settings_panel.is_none() {
+                    this.cycle_workspace(-1, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &AddWorkspace, window, cx| {
-                this.new_workspace_dialog(window, cx)
+                if this.settings_panel.is_none() {
+                    this.new_workspace_dialog(window, cx);
+                }
             }))
-            .on_action(
-                cx.listener(|this, _: &OpenFolder, window, cx| this.open_folder_dialog(window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &OpenCommands, window, cx| this.open_commands(window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
-            .on_action(cx.listener(|this, _: &OpenInZed, _, cx| this.open_active_in_zed(cx)))
-            .on_action(
-                cx.listener(|this, _: &ToggleRawInput, window, cx| {
-                    this.toggle_raw_input(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {
+                if this.settings_panel.is_none() {
+                    this.open_folder_dialog(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenCommands, window, cx| {
+                if this.settings_panel.is_none() {
+                    this.open_commands(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                if this.settings_panel.is_none() {
+                    this.toggle_sidebar(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| {
+                if this.settings_panel.is_none() {
+                    this.toggle_inspector(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenInZed, _, cx| {
+                if this.settings_panel.is_none() {
+                    this.open_active_in_zed(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRawInput, window, cx| {
+                if this.settings_panel.is_none() {
+                    this.toggle_raw_input(window, cx);
+                }
+            }))
             .child(self.render_toolbar(cx))
             .child(
                 div()
@@ -403,5 +461,6 @@ impl Render for Telar {
             .children(self.render_commands(cx))
             .children(self.render_agent_hook_picker(cx))
             .children(self.render_modal(cx))
+            .children(self.render_settings(cx))
     }
 }

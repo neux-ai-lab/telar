@@ -2,7 +2,7 @@
 use super::*;
 
 fn sub_dot(running: bool) -> Div {
-    dot(c(if running { ui::PURPLE } else { ui::GREEN }), 6.)
+    dot(c(if running { ui::purple() } else { ui::green() }), 6.)
 }
 
 impl Telar {
@@ -33,7 +33,7 @@ impl Telar {
                         .px_2()
                         .py_1p5()
                         .text_size(px(12.))
-                        .text_color(c(ui::MUTED))
+                        .text_color(c(ui::muted()))
                         .child("No active agents"),
                 )
             })
@@ -77,7 +77,7 @@ impl Telar {
                     format!("Usage: {}", usage.join(" · "))
                 };
                 let subs = tracker.visible_subagents().count();
-                let purple = c(ui::PURPLE);
+                let purple = c(ui::purple());
                 let row = div()
                     .id(("agent-card", id as u64))
                     .flex()
@@ -123,7 +123,7 @@ impl Telar {
                                     div()
                                         .font_family(theme::mono())
                                         .text_size(px(10.))
-                                        .text_color(c(ui::MUTED))
+                                        .text_color(c(ui::muted()))
                                         .child(format!("pid {pid}")),
                                 )
                             }),
@@ -134,7 +134,7 @@ impl Telar {
                             .truncate()
                             .font_family(theme::mono())
                             .text_size(px(11.))
-                            .text_color(c(ui::MUTED))
+                            .text_color(c(ui::muted()))
                             .child(short_path)
                             .tooltip(move |_, cx| path_tooltip(full_path.clone(), cx)),
                     )
@@ -142,7 +142,7 @@ impl Telar {
                         div()
                             .truncate()
                             .text_size(px(12.))
-                            .text_color(c(ui::TEXT2))
+                            .text_color(c(ui::text2()))
                             .child(activity),
                     )
                     .child(
@@ -151,7 +151,7 @@ impl Telar {
                             .flex_col()
                             .gap_0p5()
                             .text_size(px(11.))
-                            .text_color(c(ui::MUTED))
+                            .text_color(c(ui::muted()))
                             .child(context)
                             .child(usage),
                     )
@@ -160,7 +160,7 @@ impl Telar {
                             .truncate()
                             .font_family(theme::mono())
                             .text_size(px(11.))
-                            .text_color(c(ui::MUTED))
+                            .text_color(c(ui::muted()))
                             .child(format!(
                                 "{} · {}",
                                 branch.unwrap_or_else(|| "no worktree".into()),
@@ -188,13 +188,13 @@ impl Telar {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(c(ui::TEXT2))
+                                    .text_color(c(ui::text2()))
                                     .child(sub.label.clone()),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(c(ui::MUTED))
+                                    .text_color(c(ui::muted()))
                                     .child(if sub.running { "running" } else { "done" }),
                             )
                     }))
@@ -283,7 +283,7 @@ impl Telar {
         let has_target = ws.and_then(|ws| ws.active_terminal()).is_some() || agent.is_some();
         let body = match agent {
             None => div()
-                .text_color(c(ui::MUTED))
+                .text_color(c(ui::muted()))
                 .child("No active agents in this workspace."),
             Some((id, entry)) => {
                 let tracker = &entry.tracker;
@@ -310,7 +310,7 @@ impl Telar {
                                     ),
                             )
                             .child(
-                                div().text_color(c(ui::TEXT2)).child(
+                                div().text_color(c(ui::text2())).child(
                                     tracker
                                         .detail
                                         .clone()
@@ -324,7 +324,7 @@ impl Telar {
                                     .gap_2()
                                     .font_family(theme::mono())
                                     .text_size(px(11.))
-                                    .text_color(c(ui::MUTED))
+                                    .text_color(c(ui::muted()))
                                     .child(dot(c(state_color(tracker.state)), 6.))
                                     .child(format!(
                                         "{} · {}",
@@ -336,7 +336,7 @@ impl Telar {
                                 div()
                                     .font_family(theme::mono())
                                     .text_size(px(11.))
-                                    .text_color(c(ui::MUTED))
+                                    .text_color(c(ui::muted()))
                                     .child(if tracker.hooks_active {
                                         format!(
                                             "detected by hook {}",
@@ -354,7 +354,7 @@ impl Telar {
                             .gap(px(6.))
                             .child(section("Sub-agents").px_0())
                             .when(tracker.omitted_subagents > 0, |d| {
-                                d.child(div().text_size(px(11.)).text_color(c(ui::ORANGE)).child(
+                                d.child(div().text_size(px(11.)).text_color(c(ui::orange())).child(
                                     format!(
                                         "{} more omitted (tracking limit)",
                                         tracker.omitted_subagents
@@ -380,7 +380,7 @@ impl Telar {
                                         .child(
                                             div()
                                                 .text_size(px(11.))
-                                                .text_color(c(ui::MUTED))
+                                                .text_color(c(ui::muted()))
                                                 .child("—"),
                                         ),
                                 )
@@ -405,7 +405,7 @@ impl Telar {
                                     .child(
                                         div()
                                             .text_size(px(11.))
-                                            .text_color(c(ui::MUTED))
+                                            .text_color(c(ui::muted()))
                                             .child(if sub.running { "running" } else { "done" }),
                                     )
                             })),
@@ -420,7 +420,7 @@ impl Telar {
                                 d.child(
                                     div()
                                         .text_size(px(12.))
-                                        .text_color(c(ui::MUTED))
+                                        .text_color(c(ui::muted()))
                                         .child("No edits reported yet."),
                                 )
                             })
@@ -433,7 +433,7 @@ impl Telar {
                                     .truncate()
                                     .font_family(theme::mono())
                                     .text_size(px(11.5))
-                                    .text_color(c(ui::TEXT2))
+                                    .text_color(c(ui::text2()))
                                     .child(label)
                             })),
                     )
@@ -449,7 +449,7 @@ impl Telar {
             .gap_4()
             .p_4()
             .overflow_y_scroll()
-            .bg(c(ui::PANEL).opacity(0.25))
+            .bg(theme::panel_surface())
             .border_l_1()
             .border_color(ui::divider())
             .child(body)
@@ -462,7 +462,7 @@ impl Telar {
                     .child(
                         button("open-in-zed", "Open in Zed")
                             .h(px(36.))
-                            .text_color(c(ui::TEXT))
+                            .text_color(c(ui::text()))
                             .when(!has_target, |d| d.opacity(0.5))
                             .child(kbd("⌘⇧E"))
                             .on_click(cx.listener(|this, _, _, cx| this.open_active_in_zed(cx))),
@@ -477,7 +477,7 @@ impl Telar {
                             .rounded(px(8.))
                             .border_1()
                             .border_color(theme::glass(0.12))
-                            .text_color(c(ui::MUTED))
+                            .text_color(c(ui::muted()))
                             .child("Review diff in Zed")
                             .child(
                                 div()
@@ -502,7 +502,7 @@ impl Render for AgentPathTooltip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(c(ui::POPOVER))
+            .bg(theme::raised_surface(ui::popover()))
             .font_family(theme::mono())
             .child(self.0.clone())
     }

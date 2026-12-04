@@ -57,7 +57,7 @@ impl Telar {
                             .bg(gpui::transparent_black())
                             .text_size(px(12.))
                             .when(self.show_color_menu, |d| d.bg(theme::glass(0.06)))
-                            .child(icon(icons::PALETTE, 13., c(ui::TEXT2)))
+                            .child(icon(icons::PALETTE, 13., c(ui::text2())))
                             .child("Color")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_color_menu = !this.show_color_menu;
@@ -113,7 +113,7 @@ impl Telar {
             .py_3()
             .overflow_y_scroll()
             .track_scroll(&self.reorder.sidebar)
-            .bg(c(ui::PANEL).opacity(0.25))
+            .bg(theme::panel_surface())
             .border_r_1()
             .border_color(ui::divider());
         let Some(ws) = self.active_ws() else {
@@ -121,7 +121,7 @@ impl Telar {
                 div()
                     .p_2()
                     .text_xs()
-                    .text_color(c(ui::MUTED))
+                    .text_color(c(ui::muted()))
                     .child("Create or reopen a workspace from the top bar."),
             );
         };

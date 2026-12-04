@@ -15,7 +15,7 @@ impl Telar {
                 .items_start()
                 .justify_center()
                 .pt(px(140.))
-                .bg(c(0x05060a).opacity(0.35))
+                .bg(theme::modal_scrim())
                 .on_click(
                     cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss_modal(window, cx)),
                 )
@@ -29,7 +29,7 @@ impl Telar {
                         .gap_3()
                         .p_4()
                         .rounded(px(14.))
-                        .bg(c(ui::POPOVER).opacity(0.96))
+                        .bg(theme::raised_surface(ui::popover()))
                         .border_1()
                         .border_color(theme::glass(0.14))
                         .shadow_lg()
@@ -46,7 +46,7 @@ impl Telar {
                                 .py(px(10.))
                                 .rounded(px(10.))
                                 .border_1()
-                                .border_color(c(ui::BLUE).opacity(0.45))
+                                .border_color(c(ui::blue()).opacity(0.45))
                                 .bg(c(0).opacity(0.22))
                                 .font_family(theme::mono())
                                 .text_size(px(13.))
@@ -55,7 +55,7 @@ impl Telar {
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(c(ui::MUTED))
+                                .text_color(c(ui::muted()))
                                 .child("Enter to confirm · Esc to cancel"),
                         ),
                 ),

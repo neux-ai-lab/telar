@@ -33,6 +33,7 @@ pub struct TextInput {
     placeholder: SharedString,
     layout: Option<(ShapedLine, Bounds<Pixels>, Pixels)>,
     selecting: bool,
+    tab_stop: bool,
     decorations: Decorations,
 }
 impl EventEmitter<InputEvent> for TextInput {}
@@ -54,9 +55,16 @@ impl TextInput {
             placeholder: placeholder.into(),
             layout: None,
             selecting: false,
+            tab_stop: false,
             decorations: Decorations::default(),
         }
     }
+    pub fn with_tab_stop(mut self) -> Self {
+        self.focus = self.focus.tab_index(0).tab_stop(true);
+        self.tab_stop = true;
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.model.text
     }
@@ -190,6 +198,9 @@ impl Render for TextInput {
         div()
             .id("text-input")
             .track_focus(&self.focus)
+            .when(self.tab_stop, |input| {
+                input.focus(|s| s.bg(theme::glass(0.08)))
+            })
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(
                 MouseButton::Left,
@@ -377,7 +388,7 @@ fn decorated_runs(
     if total > text_len {
         runs.push(TextRun {
             len: total - text_len,
-            color: c(theme::ui::FAINT),
+            color: c(theme::ui::faint()),
             ..base.clone()
         });
     }
@@ -532,7 +543,7 @@ mod tests {
                 assert_eq!(input.cursor(), 6);
                 input.set_decorations(
                     Decorations {
-                        highlights: vec![(0..3, c(theme::ui::GREEN))],
+                        highlights: vec![(0..3, c(theme::ui::green()))],
                         ghost: Some("eckout".into()),
                     },
                     cx,
@@ -553,7 +564,7 @@ mod tests {
         let base = TextRun {
             len: 0,
             font: gpui::font("Menlo"),
-            color: c(theme::ui::TEXT),
+            color: c(theme::ui::text()),
             background_color: None,
             underline: None,
             strikethrough: None,
@@ -562,10 +573,10 @@ mod tests {
             &base,
             10,
             14,
-            &[(0..3, c(theme::ui::GREEN)), (5..20, c(theme::ui::BLUE))],
+            &[(0..3, c(theme::ui::green())), (5..20, c(theme::ui::blue()))],
         );
         assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), 14);
         assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [3, 2, 5, 4]);
-        assert_eq!(runs[3].color, c(theme::ui::FAINT));
+        assert_eq!(runs[3].color, c(theme::ui::faint()));
     }
 }

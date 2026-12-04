@@ -26,11 +26,11 @@ impl Telar {
             .when(on, |d| {
                 d.border_color(c(color).opacity(0.45))
                     .bg(c(color).opacity(0.18))
-                    .text_color(c(ui::TEXT))
+                    .text_color(c(ui::text()))
             })
             .when(!on, |d| {
                 d.border_color(gpui::transparent_black())
-                    .text_color(c(ui::MUTED))
+                    .text_color(c(ui::muted()))
                     .hover(|s| s.bg(theme::glass(0.06)))
             })
             .child(self.workspace_marker(&ws.rec, 10.))
@@ -92,11 +92,11 @@ impl Telar {
                     div()
                         .pl_1()
                         .text_size(px(11.))
-                        .text_color(c(ui::MUTED))
+                        .text_color(c(ui::muted()))
                         .child(format!("+{hidden} hidden")),
                 )
             })
-            .child(icon(icons::CHEVRON_DOWN, 13., c(ui::MUTED)))
+            .child(icon(icons::CHEVRON_DOWN, 13., c(ui::muted())))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -169,9 +169,9 @@ impl Telar {
                     .px(px(10.))
                     .rounded(px(8.))
                     .cursor_pointer()
-                    .text_color(c(ui::TEXT2))
+                    .text_color(c(ui::text2()))
                     .hover(|s| s.bg(theme::glass(0.06)))
-                    .child(icon(icons::PLUS, 12., c(ui::MUTED)))
+                    .child(icon(icons::PLUS, 12., c(ui::muted())))
                     .child(div().flex_1().child("New workspace"))
                     .child(kbd("⌘N"))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -188,8 +188,8 @@ impl Telar {
                         .py_1()
                         .cursor_pointer()
                         .text_size(px(11.))
-                        .text_color(c(ui::MUTED))
-                        .hover(|s| s.text_color(c(ui::TEXT)))
+                        .text_color(c(ui::muted()))
+                        .hover(|s| s.text_color(c(ui::text())))
                         .child(format!(
                             "{} Closed ({})",
                             if show_closed { "▾" } else { "▸" },
@@ -212,8 +212,8 @@ impl Telar {
                             .px(px(10.))
                             .rounded(px(8.))
                             .cursor_pointer()
-                            .text_color(c(ui::TEXT2))
-                            .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::TEXT)))
+                            .text_color(c(ui::text2()))
+                            .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::text())))
                             .child(self.workspace_marker(w, 10.))
                             .child(div().flex_1().truncate().child(w.name.clone()))
                             .child(kbd("reopen"))

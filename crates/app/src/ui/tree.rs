@@ -41,7 +41,7 @@ pub(super) fn running_label(command: String) -> Div {
         .truncate()
         .font_family(theme::mono())
         .text_size(px(11.))
-        .text_color(c(ui::GREEN))
+        .text_color(c(ui::green()))
         .child(format!("Running: {command}"))
 }
 
@@ -53,7 +53,7 @@ fn tag(text: &'static str) -> Div {
         .border_1()
         .border_color(theme::glass(0.12))
         .text_size(px(10.))
-        .text_color(c(ui::MUTED))
+        .text_color(c(ui::muted()))
         .child(text)
 }
 
@@ -96,7 +96,7 @@ fn row_popover(
                         .px_3()
                         .py(px(10.))
                         .rounded(px(10.))
-                        .bg(c(ui::POPOVER).opacity(0.98))
+                        .bg(theme::raised_surface(ui::popover()))
                         .border_1()
                         .border_color(theme::glass(0.12))
                         .shadow_lg()
@@ -106,7 +106,7 @@ fn row_popover(
                                 .font_family(theme::mono())
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(ui::TEXT))
+                                .text_color(c(ui::text()))
                                 .child(title),
                         )
                         .when_some(subtitle, |d, subtitle| {
@@ -114,7 +114,7 @@ fn row_popover(
                                 div()
                                     .truncate()
                                     .text_size(px(12.))
-                                    .text_color(c(ui::TEXT2))
+                                    .text_color(c(ui::text2()))
                                     .child(subtitle),
                             )
                         })
@@ -125,8 +125,8 @@ fn row_popover(
                                     .items_center()
                                     .gap_1p5()
                                     .text_size(px(11.))
-                                    .text_color(c(ui::MUTED))
-                                    .child(icon(kind_icon, 12., c(ui::MUTED)))
+                                    .text_color(c(ui::muted()))
+                                    .child(icon(kind_icon, 12., c(ui::muted())))
                                     .child(kind),
                             )
                         })
@@ -239,12 +239,12 @@ impl Telar {
             .py(px(6.))
             .rounded(px(7.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(c(ui::BLUE).opacity(0.16)))
+            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
             .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
             .child(icon(
                 icons::SQUARE_TERMINAL,
                 15.,
-                c(if selected { ui::BLUE } else { ui::MUTED }),
+                c(if selected { ui::blue() } else { ui::muted() }),
             ))
             .child(
                 div()
@@ -258,7 +258,7 @@ impl Telar {
                             .overflow_hidden()
                             .font_family(theme::mono())
                             .text_size(px(13.))
-                            .text_color(c(if selected { ui::TEXT } else { ui::TEXT2 }))
+                            .text_color(c(if selected { ui::text() } else { ui::text2() }))
                             .child(tail_path(&cwd, PATH_CHARS)),
                     )
                     .when_some(branch, |d, branch| {
@@ -270,8 +270,8 @@ impl Telar {
                                 .mt(px(2.))
                                 .font_family(theme::mono())
                                 .text_size(px(11.))
-                                .text_color(c(ui::MUTED))
-                                .child(icon(icons::GIT_BRANCH, 11., c(ui::MUTED)))
+                                .text_color(c(ui::muted()))
+                                .child(icon(icons::GIT_BRANCH, 11., c(ui::muted())))
                                 .child(div().truncate().child(branch)),
                         )
                     })
@@ -288,7 +288,7 @@ impl Telar {
                     .when_some(repo, |d, repo| {
                         d.child(
                             icon_button(("wt-add", id as u64), icons::GIT_BRANCH_PLUS, 22.)
-                                .bg(c(ui::POPOVER))
+                                .bg(theme::raised_surface(ui::popover()))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.open_modal(
@@ -304,7 +304,7 @@ impl Telar {
                     })
                     .child(
                         icon_button(("term-close", id as u64), icons::X, 22.)
-                            .bg(c(ui::POPOVER))
+                            .bg(theme::raised_surface(ui::popover()))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 this.close_terminal(id, window, cx);
@@ -427,7 +427,7 @@ impl Telar {
             .pr_2()
             .rounded(px(7.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(c(ui::BLUE).opacity(0.16)))
+            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
             .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
             // Tree lines: vertical from the parent icon (ends at the last child) + elbow.
             .when(first, |d| {
@@ -462,7 +462,7 @@ impl Telar {
             .child(icon(
                 icons::GIT_FORK,
                 14.,
-                c(if selected { ui::BLUE } else { ui::MUTED }),
+                c(if selected { ui::blue() } else { ui::muted() }),
             ))
             .child(
                 div()
@@ -471,7 +471,7 @@ impl Telar {
                     .truncate()
                     .font_family(theme::mono())
                     .text_size(px(13.))
-                    .text_color(c(if selected { ui::TEXT } else { ui::TEXT2 }))
+                    .text_color(c(if selected { ui::text() } else { ui::text2() }))
                     .child(div().truncate().child(wt.label()))
                     .when_some(summary, |d, text| d.child(running_label(text))),
             )
@@ -484,7 +484,7 @@ impl Telar {
                         icons::TRASH,
                         22.,
                     )
-                    .bg(c(ui::POPOVER))
+                    .bg(theme::raised_surface(ui::popover()))
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
@@ -626,7 +626,7 @@ impl Telar {
                         .px_2()
                         .py_1p5()
                         .text_size(px(12.))
-                        .text_color(c(ui::MUTED))
+                        .text_color(c(ui::muted()))
                         .child("No terminals"),
                 )
             })
