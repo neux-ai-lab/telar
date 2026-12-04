@@ -51,7 +51,7 @@ The detail panel opens by default with the completion menu once a suggestion is 
 
 Ghost text prefers a whole-line history match (same directory, frequent, recent and successful runs rank higher), then the top completion. Sources: commands on the session's PATH and builtins, aliases, `$VARIABLES` (names only), paths (`.gitignore`d entries last), Carapace subcommands/flags/values, agent CLIs from `agents.toml` (`[agent.completions]`) and resumable Claude sessions (`claude --resume <Tab>`). Commands are highlighted green/red by whether they exist in that terminal's session. `TELAR_DEBUG_COMPLETE=1` prints per-provider timings to stderr.
 
-Double-click a terminal or workspace name to rename it. Right-click a workspace tab, an open row in the grouped workspace selector, or the workspace header for workspace actions and appearance. A color swatch is the default marker; the icon picker can replace it with a Nerd Font glyph.
+Double-click a terminal or workspace name to rename it. Right-click a workspace tab, an open row in the grouped workspace selector, or the workspace header for workspace actions and appearance. A color swatch is the default marker; the icon picker can replace it with a bundled [Lucide](https://github.com/lucide-icons/lucide/tree/0.468.0/icons) SVG. Existing workspace icon selections are preserved.
 
 Drag workspace tabs, open workspace selector rows, or sidebar rows to reorder them before or after a sibling. A terminal parent carries its worktree rows; worktree rows only move within that parent. Ports and agent cards have independent, in-memory ordering. Workspace, terminal, and worktree order are saved across restarts.
 

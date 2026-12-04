@@ -1,58 +1,30 @@
 //! Context actions and appearance for one workspace, independently of selection.
-use std::{borrow::Cow, sync::OnceLock};
-
 use gpui::{App, KeyDownEvent, MouseDownEvent, Pixels, Point, anchored, deferred};
 
 use super::*;
 
-const ICONS: [(&str, &str, char); 12] = [
-    ("folder", "Folder", '\u{f07b}'),
-    ("terminal", "Terminal", '\u{f120}'),
-    ("code", "Code", '\u{f121}'),
-    ("branch", "Branch", '\u{f126}'),
-    ("database", "Database", '\u{f1c0}'),
-    ("cloud", "Cloud", '\u{f0c2}'),
-    ("server", "Server", '\u{f233}'),
-    ("globe", "Globe", '\u{f0ac}'),
-    ("bug", "Bug", '\u{f188}'),
-    ("rocket", "Rocket", '\u{f135}'),
-    ("bolt", "Bolt", '\u{f0e7}'),
-    ("star", "Star", '\u{f005}'),
+// Keep the stored workspace slugs stable. "branch" and "bolt" map to
+// Lucide's git-branch and zap without rewriting saved preferences.
+const ICONS: [(&str, &str, &str); 12] = [
+    ("folder", "Folder", icons::FOLDER),
+    ("terminal", "Terminal", icons::TERMINAL),
+    ("code", "Code", "icons/code.svg"),
+    ("branch", "Branch", icons::GIT_BRANCH),
+    ("database", "Database", "icons/database.svg"),
+    ("cloud", "Cloud", "icons/cloud.svg"),
+    ("server", "Server", "icons/server.svg"),
+    ("globe", "Globe", "icons/globe.svg"),
+    ("bug", "Bug", "icons/bug.svg"),
+    ("rocket", "Rocket", "icons/rocket.svg"),
+    ("bolt", "Bolt", "icons/zap.svg"),
+    ("star", "Star", "icons/star.svg"),
 ];
-const FONT_FAMILY: &str = "Symbols Nerd Font Mono";
-static ICON_FONT_READY: OnceLock<bool> = OnceLock::new();
 
-pub(crate) fn register_font(cx: &App) {
-    ICON_FONT_READY.get_or_init(|| {
-        match cx
-            .text_system()
-            .add_fonts(vec![Cow::Borrowed(include_bytes!(
-                "../../../../assets/fonts/SymbolsNerdFontMono-Regular.ttf"
-            ))]) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("telar: workspace icon font unavailable: {error}");
-                false
-            }
-        }
-    });
-}
-
-fn icon_font_ready() -> bool {
-    ICON_FONT_READY.get().copied().unwrap_or(false)
-}
-
-fn glyph(value: char, color: u32, size: f32) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .size(px(size))
-        .font_family(FONT_FAMILY)
-        .text_size(px(size))
-        .text_color(c(color))
-        .child(value.to_string())
+fn workspace_icon_path(slug: &str) -> Option<&'static str> {
+    ICONS
+        .iter()
+        .find(|(id, _, _)| *id == slug)
+        .map(|(_, _, path)| *path)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,15 +52,15 @@ impl Telar {
         &self,
         ws: &telarterm_workspace::WorkspaceRecord,
         size: f32,
-    ) -> Div {
+    ) -> AnyElement {
         let color = self.ws_color(ws.id);
-        if icon_font_ready()
-            && let Some(slug) = self.ws_icons.get(&ws.id)
-            && let Some((_, _, value)) = ICONS.iter().find(|(id, _, _)| id == slug)
+        match self
+            .ws_icons
+            .get(&ws.id)
+            .and_then(|slug| workspace_icon_path(slug))
         {
-            glyph(*value, color, size + 3.)
-        } else {
-            swatch(color, size)
+            Some(path) => icon(path, size + 3., c(color)).into_any_element(),
+            None => swatch(color, size).into_any_element(),
         }
     }
 
@@ -147,7 +119,7 @@ impl Telar {
         [
             (Command::Rename, "Rename Workspace", true),
             (Command::Copy, "Copy Workspace Name", true),
-            (Command::ChooseIcon, "Change Icon…", icon_font_ready()),
+            (Command::ChooseIcon, "Change Icon…", true),
             (Command::MoveLeft, "Move Left", idx > 0),
             (
                 Command::MoveRight,
@@ -370,12 +342,12 @@ impl Telar {
                     };
                 }
                 Command::Icon(Some(slug)) => {
-                    if let Some((_, _, value)) = ICONS.iter().find(|(id, _, _)| *id == slug) {
+                    if let Some(path) = workspace_icon_path(slug) {
                         grid = grid.child(
                             row.w(px(53.))
                                 .h(px(34.))
                                 .tooltip(move |_, cx| menu_tooltip(name, cx))
-                                .child(glyph(*value, self.ws_color(state.workspace), 17.)),
+                                .child(icon(path, 17., c(self.ws_color(state.workspace)))),
                         );
                     }
                 }
@@ -449,4 +421,22 @@ impl Render for MenuTooltip {
 
 fn menu_tooltip(name: &'static str, cx: &mut App) -> gpui::AnyView {
     cx.new(|_| MenuTooltip(name)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::AssetSource;
+
+    #[test]
+    fn every_workspace_icon_resolves_to_an_embedded_svg() {
+        for (slug, _, path) in ICONS {
+            assert_eq!(workspace_icon_path(slug), Some(path));
+            let svg = crate::assets::Assets.load(path).unwrap().expect(path);
+            assert!(std::str::from_utf8(&svg).unwrap().contains("currentColor"));
+        }
+        assert_eq!(workspace_icon_path("branch"), Some("icons/git-branch.svg"));
+        assert_eq!(workspace_icon_path("bolt"), Some("icons/zap.svg"));
+        assert_eq!(workspace_icon_path("unknown"), None);
+    }
 }
