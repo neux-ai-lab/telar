@@ -100,6 +100,7 @@ pub enum ModalKind {
     },
     RenameTerminal(i64),
     RenameWorkspace(i64),
+    CloseTerminal(i64),
 }
 
 pub struct Modal {

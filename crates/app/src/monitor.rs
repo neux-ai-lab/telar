@@ -57,6 +57,21 @@ fn running_command(process: &ProcInfo) -> Option<String> {
     if executable.is_empty() || is_shell(executable) {
         return None;
     }
+    // Wrangler is often launched through `env`, `npx` and Node wrappers. Report
+    // the known deploy operation without exposing account IDs, project names or argv.
+    let has_wrangler = process.args.iter().any(|arg| {
+        std::path::Path::new(arg)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "wrangler" || name.starts_with("wrangler@"))
+    });
+    let deploys_pages = process
+        .args
+        .windows(2)
+        .any(|args| args[0] == "pages" && args[1] == "deploy");
+    if has_wrangler && deploys_pages {
+        return Some("wrangler pages deploy".into());
+    }
     let program = if executable == "rustup"
         && process.args.first().is_some_and(|arg| {
             std::path::Path::new(arg)
@@ -232,6 +247,23 @@ mod tests {
             Some("cargo")
         );
         assert_eq!(label("zsh", &["-zsh"]), None);
+        assert_eq!(
+            label(
+                "env",
+                &[
+                    "env",
+                    "CLOUDFLARE_ACCOUNT_ID=secret",
+                    "npx",
+                    "wrangler@4",
+                    "pages",
+                    "deploy",
+                    "--project-name",
+                    "private-project"
+                ]
+            )
+            .as_deref(),
+            Some("wrangler pages deploy")
+        );
     }
 
     #[test]

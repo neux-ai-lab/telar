@@ -158,12 +158,24 @@ impl Telar {
                 .border_color(color.opacity(0.22))
                 .text_color(color)
                 .text_xs()
-                .cursor_pointer()
-                .child(message)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.banner = None;
-                    cx.notify();
-                })),
+                .flex()
+                .items_start()
+                .gap_2()
+                .child(div().flex_1().child(message))
+                .child(
+                    div()
+                        .id("dismiss-banner")
+                        .px_1()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .hover(|s| s.bg(color.opacity(0.12)))
+                        .child("×")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.banner = None;
+                            cx.notify();
+                        })),
+                ),
         )
     }
 
@@ -304,6 +316,9 @@ impl Render for Telar {
                 .children(self.render_port_notice(ws, cx))
                 .children(self.render_banner(cx))
                 .child(self.render_panes(ws, cx))
+                .when(self.program_owns_active(ws), |d| {
+                    d.child(self.render_process_status(ws, cx))
+                })
                 .when(!self.program_owns_active(ws), |d| {
                     d.child(self.render_composer(ws, window, cx))
                 }),

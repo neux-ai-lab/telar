@@ -250,6 +250,37 @@ impl Telar {
         if self.quitting {
             return;
         }
+        let running = self
+            .terms
+            .get(&id)
+            .is_some_and(|entry| entry.view.read(cx).program_running());
+        if running {
+            if self.modal.is_none() {
+                self.open_modal(
+                    ModalKind::CloseTerminal(id),
+                    "Terminate the running process?",
+                    "",
+                    "",
+                    window,
+                    cx,
+                );
+            }
+            return;
+        }
+        self.remove_terminal(id, window, cx);
+    }
+
+    pub(crate) fn confirm_close_terminal(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.modal = None;
+        self.remove_terminal(id, window, cx);
+    }
+
+    fn remove_terminal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(err) = self.store.remove_terminal(id) {
             self.banner = Some((true, format!("Could not close saved terminal: {err}")));
             cx.notify();
@@ -359,9 +390,12 @@ impl Telar {
         }
         entry.interactive = running;
         let locked = !(running || entry.raw_input);
-        entry
-            .view
-            .update(cx, |view, cx| view.set_input_locked(locked, cx));
+        entry.view.update(cx, |view, cx| {
+            if running {
+                view.last_output = std::time::Instant::now();
+            }
+            view.set_input_locked(locked, cx);
+        });
         if running {
             // A program took over: no menu or ghost over a process that owns the keys.
             self.completion.reset();

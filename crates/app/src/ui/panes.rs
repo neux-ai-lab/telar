@@ -2,6 +2,51 @@
 use super::*;
 
 impl Telar {
+    /// Keep the foreground process visible while it owns terminal input.
+    pub(super) fn render_process_status(
+        &self,
+        ws: &WorkspaceState,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let status = ws.active_terminal().and_then(|id| self.terms.get(&id));
+        let (command, idle) = status
+            .map(|entry| {
+                let command = entry
+                    .running_command
+                    .clone()
+                    .or_else(|| {
+                        entry.fg.as_ref().map(|fg| {
+                            fg.name
+                                .chars()
+                                .filter(|ch| !ch.is_control())
+                                .take(48)
+                                .collect()
+                        })
+                    })
+                    .unwrap_or_else(|| "foreground process".into());
+                (command, entry.view.read(cx).last_output.elapsed().as_secs())
+            })
+            .unwrap_or_else(|| ("foreground process".into(), 0));
+        div()
+            .id("foreground-process-status")
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .mx(px(10.))
+            .mt(px(8.))
+            .px_3()
+            .py_2()
+            .rounded(px(8.))
+            .bg(theme::glass(0.04))
+            .text_size(px(11.))
+            .text_color(c(ui::muted()))
+            .child(dot(c(ui::orange()), 6.))
+            .child(format!("Running: {command}"))
+            .child(div().flex_1())
+            .child(format!("last output {idle}s ago · Ctrl+C to interrupt"))
+    }
+
     /// Green notice when the focused session serves a port.
     pub(super) fn render_port_notice(
         &self,

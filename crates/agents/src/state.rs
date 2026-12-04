@@ -181,6 +181,9 @@ pub struct AgentTracker {
     pub last_hook: Option<String>,
     /// Hooks are authoritative once one has been received for the current agent session.
     pub hooks_active: bool,
+    /// Claude's status-line refreshes report quota/usage and redraw the terminal,
+    /// but are not evidence that a turn started or completed.
+    usage_statusline_active: bool,
     last_hook_at: Option<Instant>,
     pub since: Instant,
 }
@@ -203,6 +206,7 @@ impl Default for AgentTracker {
             touched_files: vec![],
             last_hook: None,
             hooks_active: false,
+            usage_statusline_active: false,
             last_hook_at: None,
             since: Instant::now(),
         }
@@ -233,9 +237,12 @@ impl AgentTracker {
                 false
             }
             (Some((id, pid)), _) => {
+                let usage_statusline_active =
+                    self.agent_id.as_deref() == Some(id) && self.usage_statusline_active;
                 *self = Self {
                     agent_id: Some(id.into()),
                     pid: Some(pid),
+                    usage_statusline_active,
                     ..Self::default()
                 };
                 true
@@ -333,10 +340,12 @@ impl AgentTracker {
         }
         if hook == "SessionStart" || kind == "session.started" {
             if session.is_none() || self.session_id() != session || self.hooks_active {
-                let (agent_id, pid) = (self.agent_id.take(), self.pid);
+                let (agent_id, pid, usage_statusline_active) =
+                    (self.agent_id.take(), self.pid, self.usage_statusline_active);
                 *self = Self {
                     agent_id,
                     pid,
+                    usage_statusline_active,
                     ..Self::default()
                 };
             }
@@ -380,9 +389,11 @@ impl AgentTracker {
             observe_name(&mut self.observed_skills, ev["skill"].as_str(), 128);
         }
         if matches!(hook, "TelarUsage" | "InstructionsLoaded") || kind == "usage.step" {
-            // Observations identify the source but do not mask screen heuristics.
             if self.agent_id.is_none() {
                 self.agent_id = Some(source.to_owned());
+            }
+            if hook == "TelarUsage" {
+                self.usage_statusline_active = true;
             }
             return true;
         }
@@ -668,10 +679,15 @@ impl AgentTracker {
         let next = if has(&def.waiting_patterns) {
             AgentState::Waiting
         } else if has(&def.busy_patterns)
-            || (!self.hooks_active && since_output < Duration::from_millis(1500))
+            || (!self.hooks_active
+                && !self.usage_statusline_active
+                && since_output < Duration::from_millis(1500))
         {
             AgentState::Running
-        } else if !self.hooks_active && self.state == AgentState::Running {
+        } else if !self.hooks_active
+            && !self.usage_statusline_active
+            && self.state == AgentState::Running
+        {
             AgentState::Done
         } else {
             self.state
@@ -990,5 +1006,40 @@ mod tests {
         assert_eq!(t.state, AgentState::Done);
         t.on_screen(def, &["Permission required".into()], Duration::from_secs(5));
         assert_eq!(t.state, AgentState::Waiting);
+    }
+
+    #[test]
+    fn claude_usage_statusline_refresh_does_not_look_like_turn_activity() {
+        let reg = Registry::builtin();
+        let def = reg.get("claude").unwrap();
+        let mut tracker = AgentTracker::default();
+        tracker.on_detect(Some(("claude", 1)));
+        tracker.on_hook(
+            "claude",
+            &json!({"hook_event_name":"TelarUsage", "session_id":"s", "five_hour":{"used_percentage":20}}),
+        );
+
+        // Status-line reloads redraw usage/credits. They must not look like a
+        // new turn followed by a completed turn just because output went quiet.
+        assert!(!tracker.on_screen(
+            def,
+            &["12,345 tokens · 5h 20% used".into()],
+            Duration::from_millis(100),
+        ));
+        assert_eq!(tracker.state, AgentState::Idle);
+        assert!(!tracker.on_screen(
+            def,
+            &["12,345 tokens · 5h 20% used".into()],
+            Duration::from_secs(5),
+        ));
+        assert_eq!(tracker.state, AgentState::Idle);
+
+        // Explicit work indicators remain useful when status-line reporting is on.
+        assert!(tracker.on_screen(
+            def,
+            &["esc to interrupt · thinking".into()],
+            Duration::from_secs(5),
+        ));
+        assert_eq!(tracker.state, AgentState::Running);
     }
 }

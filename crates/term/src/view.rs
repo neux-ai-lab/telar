@@ -443,7 +443,13 @@ impl TerminalView {
         }
         self.scroll_px -= lines as f32 * f32::from(lh);
         let mode = self.mode();
-        if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+        if mode.intersects(TermMode::MOUSE_MODE) {
+            let (col, row) = self.mouse_cell(ev.position);
+            let report = mouse_wheel_report(lines > 0, col, row, mode);
+            for _ in 0..lines.unsigned_abs() {
+                self.backend.write(report.clone());
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
             let seq: &[u8] = match (lines > 0, mode.contains(TermMode::APP_CURSOR)) {
                 (true, true) => b"\x1bOA",
                 (true, false) => b"\x1b[A",
@@ -460,6 +466,44 @@ impl TerminalView {
         }
         cx.notify();
     }
+
+    /// Mouse reports use viewport coordinates, not the scrollback-adjusted grid line.
+    fn mouse_cell(&self, pos: Point<Pixels>) -> (usize, usize) {
+        let g = *self.geom.lock().unwrap();
+        let size = self.backend.size();
+        let col = ((f32::from(pos.x - g.origin.x).max(0.) / f32::from(g.cell_width).max(1.))
+            as usize)
+            .min(size.cols.saturating_sub(1));
+        let row = ((f32::from(pos.y - g.origin.y).max(0.) / f32::from(g.line_height).max(1.))
+            as usize)
+            .min(size.rows.saturating_sub(1));
+        (col, row)
+    }
+}
+
+/// Encode an xterm wheel event (button 64 = up, 65 = down).
+fn mouse_wheel_report(up: bool, col: usize, row: usize, mode: TermMode) -> Vec<u8> {
+    let button = if up { 64 } else { 65 };
+    let x = col + 33;
+    let y = row + 33;
+    if mode.contains(TermMode::SGR_MOUSE) {
+        return format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes();
+    }
+
+    let mut report = b"\x1b[M".to_vec();
+    report.push((button + 32) as u8);
+    if mode.contains(TermMode::UTF8_MOUSE) {
+        for coord in [x, y] {
+            if let Some(ch) = char::from_u32(coord as u32) {
+                let mut bytes = [0; 4];
+                report.extend_from_slice(ch.encode_utf8(&mut bytes).as_bytes());
+            }
+        }
+    } else {
+        report.push(x.min(u8::MAX as usize) as u8);
+        report.push(y.min(u8::MAX as usize) as u8);
+    }
+    report
 }
 
 const MAX_EVENT_BATCH: usize = 256;
@@ -473,6 +517,32 @@ fn ready_batch(first: Event, rx: &mut EventReceiver) -> Vec<Event> {
         batch.push(event);
     }
     batch
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::mouse_wheel_report;
+    use alacritty_terminal::term::TermMode;
+
+    #[test]
+    fn wheel_uses_sgr_coordinates_when_enabled() {
+        assert_eq!(
+            mouse_wheel_report(true, 4, 2, TermMode::SGR_MOUSE),
+            b"\x1b[<64;5;3M"
+        );
+        assert_eq!(
+            mouse_wheel_report(false, 4, 2, TermMode::SGR_MOUSE),
+            b"\x1b[<65;5;3M"
+        );
+    }
+
+    #[test]
+    fn wheel_uses_legacy_coordinates_without_sgr() {
+        assert_eq!(
+            mouse_wheel_report(true, 4, 2, TermMode::empty()),
+            b"\x1b[M`%#"
+        );
+    }
 }
 
 /// One cell, resolved to concrete colors, ready to paint.

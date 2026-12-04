@@ -149,6 +149,10 @@ impl Telar {
                     }
                 }
             }
+            ModalKind::CloseTerminal(id) => {
+                self.confirm_close_terminal(id, window, cx);
+                return;
+            }
         }
         self.focus_active_pane(window, cx);
         cx.notify();

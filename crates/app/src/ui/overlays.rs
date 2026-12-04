@@ -4,6 +4,10 @@ use super::*;
 impl Telar {
     pub(super) fn render_modal(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let m = self.modal.as_ref()?;
+        let close_terminal = match &m.kind {
+            ModalKind::CloseTerminal(id) => Some(*id),
+            _ => None,
+        };
         Some(
             div()
                 .id("modal-backdrop")
@@ -40,24 +44,77 @@ impl Telar {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(m.title.clone()),
                         )
-                        .child(
-                            div()
-                                .px_3()
-                                .py(px(10.))
-                                .rounded(px(10.))
-                                .border_1()
-                                .border_color(c(ui::blue()).opacity(0.45))
-                                .bg(c(0).opacity(0.22))
-                                .font_family(theme::mono())
-                                .text_size(px(13.))
-                                .child(m.input.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(c(ui::muted()))
-                                .child("Enter to confirm · Esc to cancel"),
-                        ),
+                        .when(close_terminal.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(c(ui::muted()))
+                                    .child("Closing this terminal will stop its running process."),
+                            )
+                            .child(div().size(px(1.)).opacity(0.).child(m.input.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("cancel-close-running-terminal")
+                                            .px_3()
+                                            .py_2()
+                                            .rounded(px(8.))
+                                            .cursor_pointer()
+                                            .bg(c(0).opacity(0.22))
+                                            .child("Cancel")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.dismiss_modal(window, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("confirm-close-running-terminal")
+                                            .px_3()
+                                            .py_2()
+                                            .rounded(px(8.))
+                                            .cursor_pointer()
+                                            .bg(c(ui::red()).opacity(0.8))
+                                            .child("Terminate & close")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if let Some(id) = close_terminal {
+                                                    this.confirm_close_terminal(id, window, cx);
+                                                }
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(c(ui::muted()))
+                                    .child("Enter to terminate · Esc to cancel"),
+                            )
+                        })
+                        .when(close_terminal.is_none(), |d| {
+                            d.child(
+                                div()
+                                    .px_3()
+                                    .py(px(10.))
+                                    .rounded(px(10.))
+                                    .border_1()
+                                    .border_color(c(ui::blue()).opacity(0.45))
+                                    .bg(c(0).opacity(0.22))
+                                    .font_family(theme::mono())
+                                    .text_size(px(13.))
+                                    .child(m.input.clone()),
+                            )
+                        })
+                        .when(close_terminal.is_none(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(c(ui::muted()))
+                                    .child("Enter to confirm · Esc to cancel"),
+                            )
+                        }),
                 ),
         )
     }

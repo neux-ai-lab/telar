@@ -7,7 +7,7 @@ name = "Claude Code"
 binaries = ["claude"]
 color = "#d9c2ff"
 hook = "claude"
-busy_patterns = ["esc to interrupt", "· thinking", "tokens ·"]
+busy_patterns = ["esc to interrupt", "· thinking"]
 waiting_patterns = ["Do you want to", "❯ 1. Yes", "Would you like to proceed", "Esc to cancel"]
 
 # Carapace completes Claude's flags; Telar adds resumable sessions.
