@@ -16,9 +16,6 @@ fn main() {
 }
 
 fn run() -> Option<()> {
-    let term_id: i64 = std::env::var("TELAR_TERM_ID").ok()?.parse().ok()?;
-    let sock = std::env::var("TELAR_SOCK").ok()?;
-    let token = std::env::var(telarterm_hooks::ENV_TOKEN).ok()?;
     let mut args = std::env::args().skip(1);
     let source = args.next()?;
     let arg_json = args.last();
@@ -36,6 +33,16 @@ fn run() -> Option<()> {
         return None;
     }
     let mut event: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    if source == "claude-statusline" {
+        // Claude shows whatever a status line command prints; never leave it blank,
+        // even when this Claude runs outside Telar.
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", status_text(&event));
+        let _ = out.flush();
+    }
+    let term_id: i64 = std::env::var("TELAR_TERM_ID").ok()?.parse().ok()?;
+    let sock = std::env::var("TELAR_SOCK").ok()?;
+    let token = std::env::var(telarterm_hooks::ENV_TOKEN).ok()?;
     telarterm_hooks::telemetry::enrich(&source, &mut event);
     let (source, event) = if source == "claude-statusline" {
         ("claude".to_owned(), claude_statusline(&event))
@@ -60,6 +67,31 @@ fn run() -> Option<()> {
     writeln!(stream, "{encoded}").ok()
 }
 
+/// One short line for Claude's status bar: `Opus 4.7 · ctx 62% left · 5h 40%`.
+fn status_text(event: &serde_json::Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(model) = event["model"]["display_name"]
+        .as_str()
+        .filter(|m| m.len() <= 64)
+    {
+        parts.push(model.chars().filter(|c| !c.is_control()).collect());
+    }
+    let summary = claude_statusline(event);
+    if let Some(left) = summary["context_remaining"].as_f64() {
+        parts.push(format!("ctx {left:.0}% left"));
+    }
+    for (key, label) in [("five_hour", "5h"), ("seven_day", "week")] {
+        if let Some(used) = summary[key]["used_percentage"].as_f64() {
+            parts.push(format!("{label} {used:.0}%"));
+        }
+    }
+    if parts.is_empty() {
+        "Telar".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 fn claude_statusline(event: &serde_json::Value) -> serde_json::Value {
     let quota = |window: &str| {
         serde_json::json!({
@@ -67,18 +99,35 @@ fn claude_statusline(event: &serde_json::Value) -> serde_json::Value {
             "resets_at": event["rate_limits"][window]["resets_at"].as_u64(),
         })
     };
+    let window = &event["context_window"];
+    let current = &window["current_usage"];
+    // Context in use = what the last request sent: fresh input plus cache.
+    let turn_input = [
+        "input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    ]
+    .iter()
+    .map(|k| current[*k].as_u64())
+    .try_fold(0u64, |sum, v| v.map(|v| sum + v).or(Some(sum)))
+    .filter(|_| current.is_object());
+    let session_input = window["total_input_tokens"].as_u64();
+    let session_output = window["total_output_tokens"].as_u64();
     serde_json::json!({
         "hook_event_name": "TelarUsage",
         "session_id": event["session_id"].as_str(),
         "cwd": event["workspace"]["current_dir"].as_str().or_else(|| event["cwd"].as_str()),
-        "context_remaining": event["context_window"]["remaining_percentage"].as_f64().or_else(||
-            event["context_window"]["used_percentage"].as_f64().filter(|v| (0.0..=100.0).contains(v)).map(|v| 100.0 - v)
+        "context_remaining": window["remaining_percentage"].as_f64().or_else(||
+            window["used_percentage"].as_f64().filter(|v| (0.0..=100.0).contains(v)).map(|v| 100.0 - v)
         ),
         "model": event["model"]["display_name"].as_str(),
-        "context_tokens": event["context_window"]["total_input_tokens"].as_u64(),
-        "context_capacity": event["context_window"]["context_window_size"].as_u64(),
-        "output_tokens": event["context_window"]["total_output_tokens"].as_u64(),
-        "cached_input_tokens": event["context_window"]["current_usage"]["cache_read_input_tokens"].as_u64(),
+        "context_tokens": turn_input,
+        "context_capacity": window["context_window_size"].as_u64(),
+        "output_tokens": current["output_tokens"].as_u64(),
+        "cached_input_tokens": current["cache_read_input_tokens"].as_u64(),
+        "session_input_tokens": session_input,
+        "session_output_tokens": session_output,
+        "session_tokens": session_input.zip(session_output).map(|(i, o)| i + o),
         "cost_usd": event["cost"]["total_cost_usd"].as_f64(),
         "one_day": quota("one_day"),
         "five_hour": quota("five_hour"),
@@ -134,6 +183,27 @@ mod tests {
         assert_eq!(event["five_hour"]["used_percentage"], 20.0);
         assert!(event["seven_day"]["used_percentage"].is_null());
         assert!(!event.to_string().contains("/private/transcript"));
+    }
+
+    #[test]
+    fn claude_status_line_splits_turn_and_session_tokens() {
+        let raw = serde_json::json!({
+            "session_id": "s", "model": { "display_name": "Opus" },
+            "context_window": {
+                "total_input_tokens": 1000, "total_output_tokens": 300,
+                "context_window_size": 200000, "remaining_percentage": 62,
+                "current_usage": { "input_tokens": 10, "output_tokens": 7,
+                    "cache_creation_input_tokens": 20, "cache_read_input_tokens": 30 }
+            },
+            "rate_limits": { "five_hour": { "used_percentage": 40, "resets_at": 5 } }
+        });
+        let event = claude_statusline(&raw);
+        assert_eq!(event["context_tokens"], 60);
+        assert_eq!(event["output_tokens"], 7);
+        assert_eq!(event["session_input_tokens"], 1000);
+        assert_eq!(event["session_tokens"], 1300);
+        assert_eq!(status_text(&raw), "Opus · ctx 62% left · 5h 40%");
+        assert_eq!(status_text(&serde_json::json!({})), "Telar");
     }
 
     #[test]

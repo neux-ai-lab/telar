@@ -1,5 +1,7 @@
 //! Agents section (left) and agent detail panel (right).
 use super::*;
+use crate::app::agent_usage::AccountQuotas;
+use telarterm_hooks::install;
 
 fn sub_dot(running: bool) -> Div {
     dot(c(if running { ui::purple() } else { ui::green() }), 6.)
@@ -24,6 +26,41 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
+/// Account limits worth showing, with when each one resets.
+fn quota_rows(quotas: AccountQuotas, now: u64) -> Vec<(&'static str, f64, Option<String>)> {
+    [
+        ("Session (5h)", quotas.five_hour),
+        ("Daily", quotas.one_day),
+        ("Weekly", quotas.seven_day),
+    ]
+    .into_iter()
+    .filter_map(|(label, quota)| {
+        let q = quota?;
+        let resets = q
+            .resets_at
+            .filter(|at| *at > now)
+            .map(|at| format!("resets in {}", elapsed(at - now)));
+        Some((label, q.remaining, resets))
+    })
+    .collect()
+}
+
+/// A 22 px bar of what remains, for the compact agent row.
+fn mini_meter(remaining: f64) -> Div {
+    div()
+        .h(px(3.))
+        .w(px(22.))
+        .rounded_full()
+        .bg(theme::glass(0.12))
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .w(gpui::relative((remaining / 100.).clamp(0., 1.) as f32))
+                .bg(c(remaining_color(remaining))),
+        )
+}
+
 /// Everything the hover card of an agent row shows, owned so the tooltip view can keep it.
 #[derive(Clone)]
 struct AgentSummary {
@@ -36,8 +73,9 @@ struct AgentSummary {
     branch: Option<String>,
     pid: Option<u32>,
     context: Option<f64>,
-    quotas: Vec<(&'static str, f64)>,
+    quotas: Vec<(&'static str, f64, Option<String>)>,
     tokens: Vec<(&'static str, String)>,
+    cost: Option<f64>,
     subs: Vec<(String, bool)>,
 }
 
@@ -96,6 +134,13 @@ impl Telar {
                     .map(str::to_string)
                     .unwrap_or_else(|| self.display_name(id, cx));
                 let counts = self.agent_token_totals(entry);
+                let account = self.agent_quotas(entry);
+                // Second bar: the tightest limit the user is most likely to hit.
+                let limit = account.five_hour.or(account.seven_day).or(account.one_day);
+                let session_tokens = tracker.usage.session_tokens.or_else(|| {
+                    let (session, tokens) = entry.observed_session_tokens.as_ref()?;
+                    (tracker.session_id() == Some(session.as_str())).then_some(*tokens)
+                });
                 let summary = AgentSummary {
                     name: name.clone(),
                     color,
@@ -106,19 +151,10 @@ impl Telar {
                     branch,
                     pid: tracker.pid,
                     context: tracker.usage.context,
-                    quotas: [
-                        ("5-hour", tracker.usage.five_hour),
-                        ("Daily", tracker.usage.one_day),
-                        ("Weekly", tracker.usage.seven_day),
-                    ]
-                    .into_iter()
-                    .filter_map(|(label, quota)| {
-                        let q = quota.filter(|q| q.resets_at.is_none_or(|reset| now < reset))?;
-                        Some((label, q.remaining))
-                    })
-                    .collect(),
+                    quotas: quota_rows(account, now),
+                    cost: tracker.usage.cost_usd,
                     tokens: [
-                        ("Session", tracker.usage.session_tokens),
+                        ("Session", session_tokens),
                         ("24 h", counts.day),
                         ("7 days", counts.week),
                     ]
@@ -185,6 +221,18 @@ impl Telar {
                                 .text_size(px(10.5))
                                 .text_color(purple)
                                 .child(format!("+{running_subs}")),
+                        )
+                    })
+                    .when(context.is_some() || limit.is_some(), |d| {
+                        // Context left on top, the account limit below.
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_shrink_0()
+                                .gap(px(3.))
+                                .children(context.map(mini_meter))
+                                .children(limit.map(|q| mini_meter(q.remaining))),
                         )
                     })
                     .when_some(context, |d, remaining| {
@@ -341,10 +389,10 @@ impl Telar {
 
         // Context window.
         let context_rows: Vec<_> = [
-            ("Last input", usage.context_tokens),
-            ("Last output", usage.output_tokens),
-            ("Cached input", usage.cached_input_tokens),
+            ("In context", usage.context_tokens),
             ("Model limit", usage.context_capacity),
+            ("Cached input", usage.cached_input_tokens),
+            ("Last output", usage.output_tokens),
         ]
         .into_iter()
         .filter_map(|(label, n)| n.map(|n| kv(label, format_tokens(Some(n)))))
@@ -366,6 +414,14 @@ impl Telar {
         let usage_rows: Vec<_> = [
             ("Model", usage.model.clone()),
             ("Session", session_tokens.map(|n| format_tokens(Some(n)))),
+            (
+                "Session input",
+                usage.session_input_tokens.map(|n| format_tokens(Some(n))),
+            ),
+            (
+                "Session output",
+                usage.session_output_tokens.map(|n| format_tokens(Some(n))),
+            ),
             ("Last 24 h", totals.day.map(|n| format_tokens(Some(n)))),
             ("Last 7 days", totals.week.map(|n| format_tokens(Some(n)))),
             (
@@ -379,100 +435,126 @@ impl Telar {
         let usage_card = (!usage_rows.is_empty()).then(|| panel_card("Usage").children(usage_rows));
 
         // Provider quotas that are still current.
-        let quotas: Vec<_> = [
-            ("5-hour", usage.five_hour),
-            ("Daily", usage.one_day),
-            ("Weekly", usage.seven_day),
-        ]
-        .into_iter()
-        .filter_map(|(label, quota)| {
-            let q = quota.filter(|q| q.resets_at.is_none_or(|reset| reset > now))?;
-            let resets = q
-                .resets_at
-                .map(|at| format!("resets in {}", elapsed(at - now)));
-            Some(meter_row(label, q.remaining, resets))
-        })
-        .collect();
+        let quotas: Vec<_> = quota_rows(self.agent_quotas(entry), now)
+            .into_iter()
+            .map(|(label, remaining, resets)| meter_row(label, remaining, resets))
+            .collect();
+        // Claude only reports context and limits through its status line.
+        let is_claude = tracker
+            .agent_id
+            .as_deref()
+            .and_then(|id| self.registry.get(id))
+            .is_some_and(|def| def.hook.as_deref() == Some("claude"));
+        let offer_metrics = is_claude
+            && quotas.is_empty()
+            && usage.context.is_none()
+            && matches!(
+                self.hooks_status.claude_usage,
+                Some(install::Status::NotInstalled | install::Status::UpdateAvailable)
+            );
         let limits = (!quotas.is_empty()).then(|| panel_card("Limits").children(quotas));
 
         let nothing_reported = context.is_none() && usage_card.is_none() && limits.is_none();
         let subs: Vec<_> = tracker.visible_subagents().collect();
 
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(header)
-            .when(nothing_reported, |d| {
-                d.child(panel_card("Usage").child(
-                    div().text_size(px(12.)).text_color(c(ui::text2())).child(
-                        if tracker.hooks_active {
-                            "Waiting for the agent to report usage."
-                        } else {
-                            "Install hooks to see context and usage."
-                        },
-                    ),
-                ))
-            })
-            .children(context)
-            .children(limits)
-            .children(usage_card)
-            .when(!subs.is_empty() || tracker.omitted_subagents > 0, |d| {
-                d.child(
-                    panel_card("Sub-agents")
-                        .children(subs.iter().map(|sub| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_size(px(12.))
-                                .child(sub_dot(sub.running))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(c(ui::text()))
-                                        .child(sub.label.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(c(ui::muted()))
-                                        .child(if sub.running { "running" } else { "done" }),
-                                )
-                        }))
-                        .when(tracker.omitted_subagents > 0, |d| {
-                            d.child(div().text_size(px(11.)).text_color(c(ui::orange())).child(
-                                format!("+{} more (tracking limit)", tracker.omitted_subagents),
+        let body =
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(header)
+                .when(nothing_reported, |d| {
+                    d.child(panel_card("Usage").child(
+                        div().text_size(px(12.)).text_color(c(ui::text2())).child(
+                            if tracker.hooks_active {
+                                "Waiting for the agent to report usage."
+                            } else {
+                                "Install hooks to see context and usage."
+                            },
+                        ),
+                    ))
+                })
+                .when(offer_metrics, |d| {
+                    d.child(
+                        panel_card("Limits")
+                            .child(div().text_size(px(12.)).text_color(c(ui::text2())).child(
+                                "Claude reports context and limits through its status line.",
                             ))
-                        }),
-                )
-            })
-            .when(!tracker.observed_skills.is_empty(), |d| {
-                d.child(list_card("Skills", &tracker.observed_skills, false))
-            })
-            .when(!tracker.loaded_rules.is_empty(), |d| {
-                d.child(list_card("Rules", &tracker.loaded_rules, true))
-            })
-            .when(!tracker.touched_files.is_empty(), |d| {
-                d.child(
-                    panel_card("Files touched").children(tracker.touched_files.iter().map(
-                        |path| {
-                            let label = std::path::Path::new(path)
-                                .strip_prefix(&entry.cwd)
-                                .map(|p| p.display().to_string())
-                                .unwrap_or_else(|_| path.clone());
-                            div()
-                                .truncate()
-                                .font_family(theme::mono())
-                                .text_size(px(11.5))
-                                .text_color(c(ui::text2()))
-                                .child(label)
-                        },
-                    )),
-                )
-            });
+                            .child(
+                                button("inspector-claude-usage", "Enable usage metrics")
+                                    .h(px(26.))
+                                    .text_xs()
+                                    .when(self.installing_hook, |b| b.opacity(0.5))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.confirm_agent_hook(
+                                            install::Agent::Claude,
+                                            true,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                            ),
+                    )
+                })
+                .children(context)
+                .children(limits)
+                .children(usage_card)
+                .when(!subs.is_empty() || tracker.omitted_subagents > 0, |d| {
+                    d.child(
+                        panel_card("Sub-agents")
+                            .children(subs.iter().map(|sub| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_size(px(12.))
+                                    .child(sub_dot(sub.running))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(c(ui::text()))
+                                            .child(sub.label.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(c(ui::muted()))
+                                            .child(if sub.running { "running" } else { "done" }),
+                                    )
+                            }))
+                            .when(tracker.omitted_subagents > 0, |d| {
+                                d.child(div().text_size(px(11.)).text_color(c(ui::orange())).child(
+                                    format!("+{} more (tracking limit)", tracker.omitted_subagents),
+                                ))
+                            }),
+                    )
+                })
+                .when(!tracker.observed_skills.is_empty(), |d| {
+                    d.child(list_card("Skills", &tracker.observed_skills, false))
+                })
+                .when(!tracker.loaded_rules.is_empty(), |d| {
+                    d.child(list_card("Rules", &tracker.loaded_rules, true))
+                })
+                .when(!tracker.touched_files.is_empty(), |d| {
+                    d.child(
+                        panel_card("Files touched").children(tracker.touched_files.iter().map(
+                            |path| {
+                                let label = std::path::Path::new(path)
+                                    .strip_prefix(&entry.cwd)
+                                    .map(|p| p.display().to_string())
+                                    .unwrap_or_else(|_| path.clone());
+                                div()
+                                    .truncate()
+                                    .font_family(theme::mono())
+                                    .text_size(px(11.5))
+                                    .text_color(c(ui::text2()))
+                                    .child(label)
+                            },
+                        )),
+                    )
+                });
 
         Some(
             div()
@@ -574,7 +656,7 @@ impl Render for AgentHoverCard {
             .children(
                 s.quotas
                     .iter()
-                    .map(|(label, remaining)| meter_row(label, *remaining, None)),
+                    .map(|(label, remaining, resets)| meter_row(label, *remaining, resets.clone())),
             )
             .when(s.quotas.is_empty(), |d| {
                 d.child(kv("Limits", "Not reported".into()))
@@ -588,6 +670,9 @@ impl Render for AgentHoverCard {
                         .collect::<Vec<_>>()
                         .join(" · "),
                 ))
+            })
+            .when_some(s.cost, |d, cost| {
+                d.child(kv("Cost (est.)", format!("${cost:.2}")))
             })
             .when(!s.subs.is_empty(), |d| {
                 d.child(div().h(px(1.)).bg(theme::glass(0.08)))

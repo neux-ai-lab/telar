@@ -125,6 +125,9 @@ export const TelarPlugin = async ({ directory }) => {
   const term = Number(process.env.TELAR_TERM_ID)
   const token = process.env.TELAR_HOOK_TOKEN
   let active
+  let cost = 0
+  let sessionTokens = 0
+  const seen = new Set()
   const skills = new Map()
   const send = (type, session_id, tool_name, metadata = {}) => {
     if (session_id && active && session_id !== active) return
@@ -163,6 +166,9 @@ export const TelarPlugin = async ({ directory }) => {
           if (info?.id && !info.parentID) {
             active = info.id
             skills.clear()
+            seen.clear()
+            cost = 0
+            sessionTokens = 0
             send("session.started", active)
           }
           break
@@ -181,12 +187,20 @@ export const TelarPlugin = async ({ directory }) => {
           const sum = [t.input, t.output, t.reasoning, t.cache?.read, t.cache?.write]
             .filter(Number.isSafeInteger).reduce((a, b) => a + b, 0)
           const tokens = Number.isSafeInteger(t.total) ? t.total : sum
-          if (tokens > 0) send("usage.step", active, undefined, {
-            token_samples: [{ id: part.id, tokens }],
-            context_tokens: t.input,
-            output_tokens: t.output,
-            cached_input_tokens: t.cache?.read,
-          })
+          if (seen.has(part.id) || seen.size > 4096) break
+          seen.add(part.id)
+          if (Number.isFinite(part.cost) && part.cost >= 0) cost += part.cost
+          if (tokens > 0) {
+            sessionTokens += tokens
+            send("usage.step", active, undefined, {
+              token_samples: [{ id: part.id, tokens }],
+              context_tokens: [t.input, t.cache?.read, t.cache?.write].filter(Number.isSafeInteger).reduce((a, b) => a + b, 0),
+              output_tokens: t.output,
+              cached_input_tokens: t.cache?.read,
+              session_tokens: sessionTokens,
+              cost_usd: cost > 0 ? cost : undefined,
+            })
+          }
           break
         }
         case "message.updated": {

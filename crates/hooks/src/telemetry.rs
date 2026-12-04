@@ -52,6 +52,7 @@ fn n(v: &Value, key: &str) -> Option<u64> {
 
 fn claude_tail(bytes: &[u8]) -> Value {
     let mut samples = Vec::new();
+    let mut model_seen: Option<String> = None;
     for row in bytes
         .rsplit(|b| *b == b'\n')
         .filter_map(|row| serde_json::from_slice::<Value>(row).ok())
@@ -68,6 +69,11 @@ fn claude_tail(bytes: &[u8]) -> Value {
         ) else {
             continue;
         };
+        if samples.is_empty()
+            && let Some(model) = msg["model"].as_str().filter(|m| m.len() <= 128)
+        {
+            model_seen = Some(model.to_owned());
+        }
         let usage = &msg["usage"];
         let total = input
             + output
@@ -80,10 +86,42 @@ fn claude_tail(bytes: &[u8]) -> Value {
             break;
         }
     }
-    json!({"token_samples":samples})
+    match model_seen {
+        Some(model) => json!({"token_samples": samples, "model": model}),
+        None => json!({"token_samples": samples}),
+    }
 }
 
-fn codex_tail(bytes: &[u8]) -> Value {
+/// Maps a rate-limit window to the slot the UI shows. Providers adjust window
+/// lengths, so anything up to six hours is the session window and a week or
+/// more is the weekly one.
+fn window_key(minutes: u64) -> Option<&'static str> {
+    match minutes {
+        1..=360 => Some("five_hour"),
+        361..=2880 => Some("one_day"),
+        2881.. => Some("seven_day"),
+        0 => None,
+    }
+}
+
+/// Absolute reset time in unix seconds, from `resets_at` or the relative
+/// `resets_in_seconds` some Codex versions write instead.
+fn resets_at(quota: &Value, now: u64) -> Option<u64> {
+    quota["resets_at"].as_u64().or_else(|| {
+        quota["resets_in_seconds"]
+            .as_u64()
+            .filter(|s| *s <= 60 * 60 * 24 * 31)
+            .map(|s| now + s)
+    })
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn codex_tail(bytes: &[u8], now: u64) -> Value {
     let mut metadata = json!({});
     for row in bytes
         .rsplit(|b| *b == b'\n')
@@ -96,14 +134,14 @@ fn codex_tail(bytes: &[u8]) -> Value {
         let info = &payload["info"];
         for name in ["primary", "secondary"] {
             let quota = &payload["rate_limits"][name];
-            let key = match quota["window_minutes"].as_u64() {
-                Some(300) => "five_hour",
-                Some(1440) => "one_day",
-                Some(10080) => "seven_day",
-                _ => continue,
+            let Some(key) = quota["window_minutes"].as_u64().and_then(window_key) else {
+                continue;
             };
             if metadata.get(key).is_none() {
-                metadata[key] = json!({ "used_percentage": quota["used_percent"], "resets_at": quota["resets_at"] });
+                metadata[key] = json!({
+                    "used_percentage": quota["used_percent"],
+                    "resets_at": resets_at(quota, now),
+                });
             }
         }
         if let Some(total) = n(&info["total_token_usage"], "total_tokens") {
@@ -138,12 +176,15 @@ pub fn enrich(source: &str, event: &mut Value) {
         ("claude", Some("Stop" | "SessionEnd")) => home("CLAUDE_CONFIG_DIR", ".claude")
             .and_then(|root| tail(path, &root.join("projects")))
             .map(|bytes| claude_tail(&bytes)),
-        ("codex", Some("SessionStart" | "Stop" | "SessionEnd")) => home("CODEX_HOME", ".codex")
-            .and_then(|root| {
-                tail(path, &root.join("sessions"))
-                    .or_else(|| tail(path, &root.join("archived_sessions")))
-            })
-            .map(|bytes| codex_tail(&bytes)),
+        // PostToolUse keeps context and limits current during a long turn.
+        ("codex", Some("SessionStart" | "PostToolUse" | "Stop" | "SessionEnd")) => {
+            home("CODEX_HOME", ".codex")
+                .and_then(|root| {
+                    tail(path, &root.join("sessions"))
+                        .or_else(|| tail(path, &root.join("archived_sessions")))
+                })
+                .map(|bytes| codex_tail(&bytes, now_secs()))
+        }
         _ => return,
     };
     if let Some(Value::Object(data)) = data
@@ -173,9 +214,22 @@ mod tests {
         let row = json!({"type":"event_msg","payload":{"type":"token_count",
             "info":{"total_token_usage":{"total_tokens":150},"last_token_usage":{"input_tokens":20},"model_context_window":100},
             "rate_limits":{"primary":{"window_minutes":300,"used_percent":10}}}});
-        let sample = codex_tail(row.to_string().as_bytes());
+        let sample = codex_tail(row.to_string().as_bytes(), 0);
         assert_eq!(sample["session_tokens"], 150);
         assert_eq!(sample["context_remaining"], 80.0);
         assert_eq!(sample["five_hour"]["used_percentage"], 10);
+    }
+
+    #[test]
+    fn codex_windows_and_relative_resets() {
+        let row = json!({"type":"event_msg","payload":{"type":"token_count","info":null,
+            "rate_limits":{
+                "primary":{"window_minutes":299,"used_percent":40,"resets_in_seconds":600},
+                "secondary":{"window_minutes":10079,"used_percent":5,"resets_at":99}}}});
+        let sample = codex_tail(row.to_string().as_bytes(), 1000);
+        assert_eq!(sample["five_hour"]["resets_at"], 1600);
+        assert_eq!(sample["seven_day"]["used_percentage"], 5);
+        assert_eq!(sample["seven_day"]["resets_at"], 99);
+        assert_eq!(window_key(0), None);
     }
 }

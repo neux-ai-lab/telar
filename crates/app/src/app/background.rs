@@ -165,6 +165,7 @@ impl Telar {
         entry.tracker.on_hook(&msg.source, &msg.event);
         let after = entry.tracker.state;
         self.observe_agent_usage(msg.term_id, &msg.source, &msg.event);
+        self.observe_agent_quotas(msg.term_id, &msg.source);
         if before != after && after.needs_attention() {
             self.notify_transition(msg.term_id, after, window, cx);
         }

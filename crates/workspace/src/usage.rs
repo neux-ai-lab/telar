@@ -16,6 +16,16 @@ pub struct TokenTotals {
     pub week: Option<u64>,
 }
 
+/// An account rate-limit window as the agent last reported it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredQuota {
+    /// `five_hour`, `one_day` or `seven_day`.
+    pub window: String,
+    /// Percent left, 0–100.
+    pub remaining: f64,
+    pub resets_at: Option<u64>,
+}
+
 pub struct UsageLedger(Connection);
 
 impl UsageLedger {
@@ -34,7 +44,11 @@ impl UsageLedger {
                 agent TEXT NOT NULL, session TEXT NOT NULL, sample TEXT NOT NULL,
                 at INTEGER NOT NULL, tokens INTEGER NOT NULL, counter INTEGER,
                 PRIMARY KEY(agent, session, sample));
-            CREATE INDEX IF NOT EXISTS usage_windows ON samples(agent, at);",
+            CREATE INDEX IF NOT EXISTS usage_windows ON samples(agent, at);
+            CREATE TABLE IF NOT EXISTS quotas(
+                agent TEXT NOT NULL, window TEXT NOT NULL, remaining REAL NOT NULL,
+                resets_at INTEGER, updated_at INTEGER NOT NULL,
+                PRIMARY KEY(agent, window));",
         )?;
         let now = Self::now();
         conn.execute("DELETE FROM samples WHERE at < ?1", [now - 30 * 86400])?;
@@ -112,6 +126,56 @@ impl UsageLedger {
         )?)
     }
 
+    /// Quotas are account-wide: the newest report from any session wins.
+    pub fn record_quotas(
+        &mut self,
+        agent: &str,
+        quotas: &[StoredQuota],
+        now: i64,
+    ) -> anyhow::Result<()> {
+        let tx = self.0.transaction()?;
+        for quota in quotas {
+            if !(0.0..=100.0).contains(&quota.remaining) || quota.window.len() > 32 {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO quotas VALUES(?1,?2,?3,?4,?5)
+                 ON CONFLICT(agent, window) DO UPDATE SET
+                   remaining=excluded.remaining, resets_at=excluded.resets_at,
+                   updated_at=excluded.updated_at",
+                params![
+                    agent,
+                    quota.window,
+                    quota.remaining,
+                    quota.resets_at.and_then(|t| i64::try_from(t).ok()),
+                    now
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Windows that have not reset yet. A window without a reset time is kept
+    /// for a day after its last report.
+    pub fn quotas(&self, agent: &str, now: i64) -> anyhow::Result<Vec<StoredQuota>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT window, remaining, resets_at FROM quotas WHERE agent=?1
+               AND (resets_at > ?2 OR (resets_at IS NULL AND updated_at > ?2 - 86400))
+             ORDER BY window",
+        )?;
+        let rows = stmt.query_map(params![agent, now], |row| {
+            Ok(StoredQuota {
+                window: row.get(0)?,
+                remaining: row.get(1)?,
+                resets_at: row
+                    .get::<_, Option<i64>>(2)?
+                    .and_then(|t| u64::try_from(t).ok()),
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn session(&self, agent: &str, session: &str) -> anyhow::Result<Option<u64>> {
         Ok(self.0.query_row(
             "SELECT coalesce(max(counter), sum(tokens)) FROM samples WHERE agent=?1 AND session=?2",
@@ -128,6 +192,45 @@ impl UsageLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quotas_are_upserted_and_expire_at_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ledger = UsageLedger::open(&dir.path().join("usage.db")).unwrap();
+        let q = |window: &str, remaining, resets_at| StoredQuota {
+            window: window.into(),
+            remaining,
+            resets_at,
+        };
+        ledger
+            .record_quotas(
+                "claude",
+                &[
+                    q("five_hour", 80.0, Some(200)),
+                    q("seven_day", 90.0, Some(5000)),
+                ],
+                100,
+            )
+            .unwrap();
+        ledger
+            .record_quotas("claude", &[q("five_hour", 60.0, Some(300))], 150)
+            .unwrap();
+        ledger
+            .record_quotas("claude", &[q("bad", 120.0, None)], 150)
+            .unwrap();
+        assert_eq!(
+            ledger.quotas("claude", 160).unwrap(),
+            vec![
+                q("five_hour", 60.0, Some(300)),
+                q("seven_day", 90.0, Some(5000))
+            ]
+        );
+        assert_eq!(
+            ledger.quotas("claude", 400).unwrap(),
+            vec![q("seven_day", 90.0, Some(5000))]
+        );
+        assert!(ledger.quotas("codex", 160).unwrap().is_empty());
+    }
     #[test]
     fn deduplicates_and_separates_rolling_windows() {
         let dir = tempfile::tempdir().unwrap();

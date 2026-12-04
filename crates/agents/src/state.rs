@@ -55,6 +55,8 @@ pub struct AgentUsage {
     pub cached_input_tokens: Option<u64>,
     pub context_capacity: Option<u64>,
     pub session_tokens: Option<u64>,
+    pub session_input_tokens: Option<u64>,
+    pub session_output_tokens: Option<u64>,
     pub model: Option<String>,
     pub cost_usd: Option<f64>,
     pub one_day: Option<Quota>,
@@ -97,6 +99,12 @@ impl AgentUsage {
         }
         if let Some(tokens) = ev["session_tokens"].as_u64() {
             self.session_tokens = Some(tokens);
+        }
+        if let Some(tokens) = ev["session_input_tokens"].as_u64() {
+            self.session_input_tokens = Some(tokens);
+        }
+        if let Some(tokens) = ev["session_output_tokens"].as_u64() {
+            self.session_output_tokens = Some(tokens);
         }
         let model = ev["model"]
             .as_str()

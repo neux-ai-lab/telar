@@ -2,7 +2,83 @@
 //! and per-session numbers are kept in the view state.
 use super::*;
 use futures::{SinkExt, channel::mpsc};
-use telarterm_workspace::usage::{TokenSample, TokenTotals, UsageLedger};
+use telarterm_agents::state::{AgentUsage, Quota};
+use telarterm_workspace::usage::{StoredQuota, TokenSample, TokenTotals, UsageLedger};
+
+const SOURCES: [&str; 3] = ["claude", "codex", "opencode"];
+
+/// Account-wide rate limits for one agent CLI.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AccountQuotas {
+    pub five_hour: Option<Quota>,
+    pub one_day: Option<Quota>,
+    pub seven_day: Option<Quota>,
+}
+
+impl AccountQuotas {
+    fn from_usage(usage: &AgentUsage) -> Self {
+        Self {
+            five_hour: usage.five_hour,
+            one_day: usage.one_day,
+            seven_day: usage.seven_day,
+        }
+    }
+
+    fn from_stored(stored: &[StoredQuota]) -> Self {
+        let mut quotas = Self::default();
+        for q in stored {
+            let quota = Some(Quota {
+                remaining: q.remaining,
+                resets_at: q.resets_at,
+            });
+            match q.window.as_str() {
+                "five_hour" => quotas.five_hour = quota,
+                "one_day" => quotas.one_day = quota,
+                "seven_day" => quotas.seven_day = quota,
+                _ => {}
+            }
+        }
+        quotas
+    }
+
+    fn stored(&self) -> Vec<StoredQuota> {
+        [
+            ("five_hour", self.five_hour),
+            ("one_day", self.one_day),
+            ("seven_day", self.seven_day),
+        ]
+        .into_iter()
+        .filter_map(|(window, q)| {
+            let q = q?;
+            Some(StoredQuota {
+                window: window.into(),
+                remaining: q.remaining,
+                resets_at: q.resets_at,
+            })
+        })
+        .collect()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.five_hour.is_none() && self.one_day.is_none() && self.seven_day.is_none()
+    }
+
+    /// Drops windows whose reset time has passed: their numbers no longer apply.
+    pub fn current(self, now: u64) -> Self {
+        let live = |q: Option<Quota>| q.filter(|q| q.resets_at.is_none_or(|t| t > now));
+        Self {
+            five_hour: live(self.five_hour),
+            one_day: live(self.one_day),
+            seven_day: live(self.seven_day),
+        }
+    }
+}
+
+struct Update {
+    totals: HashMap<&'static str, TokenTotals>,
+    session: Option<(i64, String, Option<u64>)>,
+    quotas: Option<HashMap<String, AccountQuotas>>,
+}
 
 pub(crate) struct AgentUsageWorker {
     tx: mpsc::Sender<Request>,
@@ -11,6 +87,10 @@ pub(crate) struct AgentUsageWorker {
 
 enum Request {
     Read,
+    Quotas {
+        agent: String,
+        quotas: Vec<StoredQuota>,
+    },
     Observe {
         id: i64,
         agent: String,
@@ -38,8 +118,18 @@ impl Telar {
             let mut next = Some(Request::Read);
             while let Some(request) = next.take() {
                 let now = UsageLedger::now();
+                let mut read_quotas = false;
                 let session = match request {
-                    Request::Read => None,
+                    Request::Read => {
+                        read_quotas = true;
+                        None
+                    }
+                    Request::Quotas { agent, quotas } => {
+                        if let Err(err) = ledger.record_quotas(&agent, &quotas, now) {
+                            eprintln!("telar: could not record agent limits: {err}");
+                        }
+                        None
+                    }
                     Request::Observe {
                         id,
                         agent,
@@ -53,28 +143,62 @@ impl Telar {
                         Some((id, session, tokens))
                     }
                 };
-                let totals: HashMap<_, _> = ["claude", "codex", "opencode"]
+                let totals: HashMap<_, _> = SOURCES
                     .into_iter()
                     .filter_map(|agent| ledger.totals(agent, now).ok().map(|t| (agent, t)))
                     .collect();
-                if sender.send((totals, session)).await.is_err() {
+                let quotas = read_quotas.then(|| {
+                    SOURCES
+                        .into_iter()
+                        .filter_map(|agent| {
+                            let stored = ledger.quotas(agent, now).ok()?;
+                            Some((agent.to_owned(), AccountQuotas::from_stored(&stored)))
+                                .filter(|(_, q)| !q.is_empty())
+                        })
+                        .collect()
+                });
+                let update = Update {
+                    totals,
+                    session,
+                    quotas,
+                };
+                if sender.send(update).await.is_err() {
                     return;
                 }
                 next = requests.next().await;
             }
         }));
         self._tasks.push(cx.spawn(async move |this, cx| {
-            while let Some((totals, session)) = results.next().await {
+            while let Some(Update {
+                totals,
+                session,
+                quotas,
+            }) = results.next().await
+            {
                 if this
                     .update(cx, |this, cx| {
+                        let mut changed = this.agent_usage_totals != totals;
                         this.agent_usage_totals = totals;
+                        if let Some(stored) = quotas {
+                            // Live reports from a running agent beat the ledger copy.
+                            for (agent, quotas) in stored {
+                                this.agent_quotas.entry(agent).or_insert_with(|| {
+                                    changed = true;
+                                    quotas
+                                });
+                            }
+                        }
                         if let Some((id, session, tokens)) = session
                             && let Some(term) = this.terms.get_mut(&id)
                             && term.tracker.session_id() == Some(session.as_str())
                         {
-                            term.observed_session_tokens = tokens.map(|tokens| (session, tokens));
+                            let observed = tokens.map(|tokens| (session, tokens));
+                            changed |= term.observed_session_tokens != observed;
+                            term.observed_session_tokens = observed;
                         }
-                        cx.notify();
+                        if changed {
+                            cx.notify();
+                        }
                     })
                     .is_err()
                 {
@@ -151,6 +275,45 @@ impl Telar {
         {
             eprintln!("telar: agent usage queue unavailable");
         }
+    }
+
+    /// Shares the limits an agent just reported with every terminal running
+    /// the same CLI, and persists them so they survive a restart.
+    pub(super) fn observe_agent_quotas(&mut self, id: i64, source: &str) {
+        let Some(term) = self.terms.get(&id) else {
+            return;
+        };
+        let reported = AccountQuotas::from_usage(&term.tracker.usage);
+        if reported.is_empty() || !SOURCES.contains(&source) {
+            return;
+        }
+        if self.agent_quotas.get(source) == Some(&reported) {
+            return;
+        }
+        self.agent_quotas.insert(source.to_owned(), reported);
+        if let Some(worker) = &mut self.agent_usage_worker {
+            let _ = worker.tx.try_send(Request::Quotas {
+                agent: source.to_owned(),
+                quotas: reported.stored(),
+            });
+        }
+    }
+
+    /// The account limits to show for a terminal's agent, without windows that
+    /// already reset.
+    pub(crate) fn agent_quotas(&self, term: &TermEntry) -> AccountQuotas {
+        let source = term
+            .tracker
+            .agent_id
+            .as_deref()
+            .and_then(|id| self.registry.get(id))
+            .and_then(|definition| definition.hook.as_deref());
+        let now = UsageLedger::now() as u64;
+        source
+            .and_then(|source| self.agent_quotas.get(source))
+            .copied()
+            .unwrap_or_else(|| AccountQuotas::from_usage(&term.tracker.usage))
+            .current(now)
     }
 
     pub(crate) fn agent_token_totals(&self, term: &TermEntry) -> TokenTotals {
