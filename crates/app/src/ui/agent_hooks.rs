@@ -16,7 +16,7 @@ impl Telar {
             .p_4()
             .gap_3()
             .rounded(px(12.))
-            .bg(c(ui::POPOVER))
+            .bg(theme::raised_surface(ui::popover()))
             .border_1()
             .border_color(theme::glass(0.16))
             .shadow_lg()
@@ -37,7 +37,7 @@ impl Telar {
             )
             .child(
                 div()
-                    .text_color(c(ui::MUTED))
+                    .text_color(c(ui::muted()))
                     .child("Choose an agent to configure. Other agents are not changed."),
             );
         for (index, agent) in Agent::ALL.into_iter().enumerate() {
@@ -62,7 +62,7 @@ impl Telar {
                             .flex_col()
                             .gap_1()
                             .child(agent.label())
-                            .child(div().text_xs().text_color(c(ui::MUTED)).child(label)),
+                            .child(div().text_xs().text_color(c(ui::muted())).child(label)),
                     )
                     .when(status != Status::Installed, |row| {
                         row.child(
@@ -77,7 +77,7 @@ impl Telar {
         }
         panel = panel.child(match self.hooks_status.claude_usage {
             Some(Status::Installed) => div()
-                .text_color(c(ui::MUTED))
+                .text_color(c(ui::muted()))
                 .child("Claude usage metrics enabled.")
                 .into_any_element(),
             Some(status) => button(
@@ -94,7 +94,7 @@ impl Telar {
             }))
             .into_any_element(),
             None => div()
-                .text_color(c(ui::MUTED))
+                .text_color(c(ui::muted()))
                 .child("Claude usage is unavailable. An existing status line is left unchanged.")
                 .into_any_element(),
         });

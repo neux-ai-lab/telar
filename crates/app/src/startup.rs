@@ -12,6 +12,7 @@ pub struct Startup {
     pub server: HookServer,
     pub events: Receiver<HookMessage>,
     pub socket: PathBuf,
+    pub usage_path: PathBuf,
 }
 
 impl Startup {
@@ -28,6 +29,7 @@ impl Startup {
             server,
             events,
             socket: socket.into(),
+            usage_path: database.with_file_name("agent-usage.db"),
         })
     }
 }

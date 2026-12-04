@@ -37,8 +37,8 @@ impl gpui::Render for RuntimeTooltip {
             .px(px(9.))
             .py(px(6.))
             .rounded(px(6.))
-            .bg(c(ui::POPOVER))
-            .text_color(c(ui::TEXT))
+            .bg(theme::raised_surface(ui::popover()))
+            .text_color(c(ui::text()))
             .text_size(px(11.))
             .children(self.0.iter().cloned())
     }
@@ -55,10 +55,10 @@ fn runtime_context(badges: &[RuntimeBadge]) -> Div {
         .h_full()
         .children(badges.iter().take(VISIBLE).map(|badge| {
             let color = match badge.runtime {
-                Runtime::Rust => ui::ORANGE,
-                Runtime::Node => ui::GREEN,
-                Runtime::Python => ui::PURPLE,
-                Runtime::Go => ui::BLUE,
+                Runtime::Rust => ui::orange(),
+                Runtime::Node => ui::green(),
+                Runtime::Python => ui::purple(),
+                Runtime::Go => ui::blue(),
             };
             context_badge(
                 icons::TERMINAL,
@@ -74,7 +74,7 @@ fn runtime_context(badges: &[RuntimeBadge]) -> Div {
                 div()
                     .id("extra-runtimes")
                     .flex_shrink_0()
-                    .text_color(c(ui::MUTED))
+                    .text_color(c(ui::muted()))
                     .child(format!("+{}", hidden.len()))
                     .tooltip(move |_, cx| cx.new(|_| RuntimeTooltip(hidden.clone())).into()),
             )
@@ -203,7 +203,7 @@ impl Telar {
                     icons::LAYOUT_GRID
                 },
                 16.,
-                c(ui::TEXT),
+                c(ui::text()),
             ))
     }
 
@@ -220,7 +220,11 @@ impl Telar {
             .cursor_pointer()
             .when(on, |d| d.bg(theme::glass(0.12)))
             .hover(|s| s.bg(theme::glass(0.08)))
-            .child(icon(path, 17., c(if on { ui::TEXT } else { ui::TEXT2 })))
+            .child(icon(
+                path,
+                17.,
+                c(if on { ui::text() } else { ui::text2() }),
+            ))
     }
 
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -240,12 +244,12 @@ impl Telar {
         };
         div()
             .h(px(46.))
+            .bg(theme::surface(ui::glass()))
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(12.))
             .pr(px(14.))
-            .bg(c(ui::GLASS).opacity(0.92))
             .border_b_1()
             .border_color(ui::divider())
             // Native macOS traffic lights sit here; the tab-mode toggle starts at 84px (72 + gap).
@@ -302,7 +306,7 @@ impl Telar {
             .child(
                 button("commands", "")
                     .flex_shrink_0()
-                    .child(icon(icons::SEARCH, 14., c(ui::TEXT2)))
+                    .child(icon(icons::SEARCH, 14., c(ui::text2())))
                     .child("Commands")
                     .child(kbd("⌘⇧P"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
@@ -337,7 +341,7 @@ impl Telar {
                         .track_scroll(&self.reorder.switcher)
                         .p(px(6.))
                         .rounded(px(12.))
-                        .bg(c(ui::POPOVER).opacity(0.96))
+                        .bg(theme::raised_surface(ui::popover()))
                         .border_1()
                         .border_color(theme::glass(0.14))
                         .shadow_lg()
@@ -368,7 +372,7 @@ impl Telar {
         let menu = self.render_completion_menu(window, context_height, cx);
         let ai = self.completion.mode == ComposerMode::Ai;
         let focused = self.command_input.read(cx).is_focused(window);
-        let focus_color = c(if ai { ui::PURPLE } else { ui::BLUE });
+        let focus_color = c(if ai { ui::purple() } else { ui::blue() });
 
         div()
             .flex_shrink_0()
@@ -412,8 +416,8 @@ impl Telar {
                                     context_badge(
                                         icons::FOLDER,
                                         cwd,
-                                        ui::BLUE,
-                                        c(ui::BLUE).opacity(0.12),
+                                        ui::blue(),
+                                        c(ui::blue()).opacity(0.12),
                                     )
                                     .h_full(),
                                 )
@@ -422,8 +426,8 @@ impl Telar {
                                         context_badge(
                                             icons::GIT_BRANCH,
                                             worktree.label(),
-                                            ui::TEXT2,
-                                            c(ui::PURPLE).opacity(0.10),
+                                            ui::text2(),
+                                            c(ui::purple()).opacity(0.10),
                                         )
                                         .h_full()
                                         .max_w(gpui::relative(0.45)),
@@ -435,7 +439,7 @@ impl Telar {
                                                 context_badge(
                                                     icons::GIT_FORK,
                                                     "Worktree".into(),
-                                                    ui::MUTED,
+                                                    ui::muted(),
                                                     theme::glass(0.05),
                                                 )
                                                 .h_full()
@@ -459,7 +463,7 @@ impl Telar {
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_color(c(if ai { ui::PURPLE } else { ui::GREEN }))
+                                        .text_color(c(if ai { ui::purple() } else { ui::green() }))
                                         .child(if ai { "✦" } else { "❯" }),
                                 )
                                 .child(
@@ -469,6 +473,13 @@ impl Telar {
                                         .relative()
                                         .child(self.command_input.clone())
                                         .children(menu),
+                                )
+                                .when(
+                                    focused
+                                        && !ai
+                                        && !self.completion.menu.open
+                                        && self.command_input.read(cx).has_ghost(),
+                                    |d| d.child(div().flex_shrink_0().child(kbd("→"))),
                                 )
                                 .child(
                                     div()
@@ -481,10 +492,10 @@ impl Telar {
                                         .justify_center()
                                         .rounded(px(5.))
                                         .cursor_pointer()
-                                        .text_color(c(if ai { ui::PURPLE } else { ui::MUTED }))
-                                        .when(ai, |d| d.bg(c(ui::PURPLE).opacity(0.12)))
+                                        .text_color(c(if ai { ui::purple() } else { ui::muted() }))
+                                        .when(ai, |d| d.bg(c(ui::purple()).opacity(0.12)))
                                         .hover(|d| {
-                                            d.bg(theme::glass(0.08)).text_color(c(ui::PURPLE))
+                                            d.bg(theme::glass(0.08)).text_color(c(ui::purple()))
                                         })
                                         .child("✦")
                                         .on_mouse_down(
@@ -504,7 +515,7 @@ impl Telar {
                     .when(id.is_none(), |d| {
                         d.child(
                             div()
-                                .text_color(c(ui::MUTED))
+                                .text_color(c(ui::muted()))
                                 .child("Open a terminal to send commands."),
                         )
                     }),
@@ -525,6 +536,7 @@ impl Telar {
             .map(|e| e.view.read(cx).backend.size());
         div()
             .h(px(28.))
+            .bg(theme::surface(ui::glass()))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -534,7 +546,7 @@ impl Telar {
             .border_color(ui::divider())
             .font_family(theme::mono())
             .text_size(px(11.))
-            .text_color(c(ui::MUTED))
+            .text_color(c(ui::muted()))
             .whitespace_nowrap()
             .overflow_hidden()
             .when_some(ws, |d, ws| {
@@ -558,18 +570,18 @@ impl Telar {
             .when(raw, |d| {
                 d.child(
                     div()
-                        .text_color(c(ui::ORANGE))
+                        .text_color(c(ui::orange()))
                         .child("raw shell input · ⌘⇧I"),
                 )
             })
             .child(
                 div()
-                    .text_color(c(ui::GREEN))
+                    .text_color(c(ui::green()))
                     .child(format!("● {ports} ports")),
             )
             .child(
                 div()
-                    .text_color(c(ui::PURPLE))
+                    .text_color(c(ui::purple()))
                     .child(format!("● {agents} agents")),
             )
             .child(div().flex_1())

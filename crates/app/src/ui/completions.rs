@@ -31,30 +31,30 @@ const EDGE: f32 = 8.;
 
 fn kind_glyph(kind: Kind) -> (&'static str, u32) {
     match kind {
-        Kind::Command => ("$", ui::GREEN),
-        Kind::Subcommand => ("›", ui::BLUE),
-        Kind::Flag => ("-", ui::BLUE),
-        Kind::Argument => ("•", ui::TEXT2),
-        Kind::File => ("·", ui::TEXT2),
-        Kind::Directory => ("/", ui::ORANGE),
-        Kind::Alias => ("@", ui::PURPLE),
-        Kind::Variable => ("$", ui::PURPLE),
-        Kind::History => ("↺", ui::MUTED),
-        Kind::Agent => ("✦", ui::PURPLE),
-        Kind::Branch => ("⑂", ui::VIOLET),
-        Kind::Script => ("▸", ui::GREEN),
-        Kind::Host => ("⇄", ui::BLUE),
-        Kind::Process => ("◉", ui::ORANGE),
-        Kind::Target => ("▸", ui::ORANGE),
+        Kind::Command => ("$", ui::green()),
+        Kind::Subcommand => ("›", ui::blue()),
+        Kind::Flag => ("-", ui::blue()),
+        Kind::Argument => ("•", ui::text2()),
+        Kind::File => ("·", ui::text2()),
+        Kind::Directory => ("/", ui::orange()),
+        Kind::Alias => ("@", ui::purple()),
+        Kind::Variable => ("$", ui::purple()),
+        Kind::History => ("↺", ui::muted()),
+        Kind::Agent => ("✦", ui::purple()),
+        Kind::Branch => ("⑂", ui::violet()),
+        Kind::Script => ("▸", ui::green()),
+        Kind::Host => ("⇄", ui::blue()),
+        Kind::Process => ("◉", ui::orange()),
+        Kind::Target => ("▸", ui::orange()),
     }
 }
 
 fn tone_color(tone: Tone) -> u32 {
     match tone {
-        Tone::Neutral => ui::TEXT2,
-        Tone::Good => ui::GREEN,
-        Tone::Warn => ui::ORANGE,
-        Tone::Accent => ui::PURPLE,
+        Tone::Neutral => ui::text2(),
+        Tone::Good => ui::green(),
+        Tone::Warn => ui::orange(),
+        Tone::Accent => ui::purple(),
     }
 }
 
@@ -67,7 +67,7 @@ fn label(s: &Suggestion) -> StyledText {
             highlights.push((
                 bi..bi + ch.len_utf8(),
                 HighlightStyle {
-                    color: Some(c(ui::BLUE)),
+                    color: Some(c(ui::blue())),
                     font_weight: Some(FontWeight::MEDIUM),
                     ..Default::default()
                 },
@@ -86,7 +86,7 @@ fn key_hint(key: impl Into<SharedString>) -> Div {
         .border_color(theme::glass(0.14))
         .font_family(theme::mono())
         .text_size(px(10.5))
-        .text_color(c(ui::TEXT2))
+        .text_color(c(ui::text2()))
         .child(key.into())
 }
 
@@ -113,7 +113,7 @@ fn header(title: &str) -> Div {
         .pb(px(4.))
         .text_size(px(10.5))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(ui::MUTED))
+        .text_color(c(ui::muted()))
         .child(title.to_uppercase())
 }
 
@@ -135,7 +135,7 @@ fn pointer(down: bool) -> gpui::Canvas<()> {
                 true,
             );
             if let Ok(path) = fill.build() {
-                window.paint_path(path, c(ui::MENU).opacity(0.97));
+                window.paint_path(path, theme::raised_surface(ui::menu()));
             }
             let mut edge = PathBuilder::stroke(px(1.));
             edge.add_polygon(
@@ -167,8 +167,8 @@ impl Telar {
             .px(px(8.))
             .rounded(px(7.))
             .cursor_pointer()
-            .text_color(c(if selected { ui::TEXT } else { ui::TEXT2 }))
-            .when(selected, |d| d.bg(c(ui::BLUE).opacity(0.16)))
+            .text_color(c(if selected { ui::text() } else { ui::text2() }))
+            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
             .when(!selected, |d| d.hover(|d| d.bg(theme::glass(0.05))))
             .child(icon_box(glyph, color, m))
             .child(
@@ -186,9 +186,9 @@ impl Telar {
                     .px(px(4.))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(c(ui::PURPLE).opacity(0.35))
+                    .border_color(c(ui::purple()).opacity(0.35))
                     .text_size(px(10.))
-                    .text_color(c(ui::PURPLE))
+                    .text_color(c(ui::purple()))
                     .child(tag)
             }))
             .children(s.candidate.description.clone().map(|d| {
@@ -197,10 +197,10 @@ impl Telar {
                     .max_w(px(150.))
                     .truncate()
                     .text_size(px(11.))
-                    .text_color(c(ui::MUTED))
+                    .text_color(c(ui::muted()))
                     .child(d)
             }))
-            .when(selected, |d| d.child(key_hint("Tab")))
+            .when(selected, |d| d.child(key_hint("→")))
             .on_hover(
                 cx.listener(move |this, hovered: &bool, _, cx| this.hover_row(i, *hovered, cx)),
             )
@@ -228,8 +228,8 @@ impl Telar {
             .px(px(8.))
             .rounded(px(7.))
             .cursor_pointer()
-            .text_color(c(if selected { ui::TEXT } else { ui::TEXT2 }))
-            .when(selected, |d| d.bg(c(ui::BLUE).opacity(0.16)))
+            .text_color(c(if selected { ui::text() } else { ui::text2() }))
+            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
             .when(!selected, |d| d.hover(|d| d.bg(theme::glass(0.05))))
             .child(icon_box(a.glyph, a.color, m))
             .child(
@@ -286,7 +286,11 @@ impl Telar {
             let continuation = label.is_none();
             let value_el = div()
                 .text_size(px(12.))
-                .text_color(c(if continuation { ui::MUTED } else { ui::TEXT2 }))
+                .text_color(c(if continuation {
+                    ui::muted()
+                } else {
+                    ui::text2()
+                }))
                 .child(value);
             match label {
                 Some(label) => groups.push(
@@ -299,7 +303,7 @@ impl Telar {
                             div()
                                 .font_family(theme::mono())
                                 .text_size(px(11.))
-                                .text_color(c(ui::MUTED))
+                                .text_color(c(ui::muted()))
                                 .child(label),
                         )
                         .child(value_el),
@@ -340,7 +344,7 @@ impl Telar {
                             .font_family(theme::mono())
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(c(ui::TEXT))
+                            .text_color(c(ui::text()))
                             .child(title),
                     )
                     .when(!badges.is_empty(), |d| {
@@ -379,9 +383,9 @@ impl Telar {
                             .py(px(7.))
                             .rounded(px(7.))
                             .cursor_pointer()
-                            .bg(c(ui::BLUE))
-                            .hover(|d| d.bg(c(ui::BLUE).opacity(0.88)))
-                            .text_color(c(ui::GLASS))
+                            .bg(c(ui::blue()))
+                            .hover(|d| d.bg(c(ui::blue()).opacity(0.88)))
+                            .text_color(c(ui::glass()))
                             .font_weight(FontWeight::MEDIUM)
                             .child(format!("↵ {primary}"))
                             .on_mouse_down(
@@ -402,7 +406,7 @@ impl Telar {
                             .border_1()
                             .border_color(theme::glass(0.10))
                             .hover(|d| d.bg(theme::glass(0.05)))
-                            .text_color(c(ui::TEXT2))
+                            .text_color(c(ui::text2()))
                             .child(format!("⌥↵ {}", alt.label))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -441,7 +445,7 @@ impl Telar {
             .border_t_1()
             .border_color(theme::glass(0.07))
             .text_size(px(11.))
-            .text_color(c(ui::MUTED))
+            .text_color(c(ui::muted()))
             .whitespace_nowrap()
             .overflow_hidden()
             .child(
@@ -453,9 +457,11 @@ impl Telar {
                     .gap(px(14.))
                     .overflow_hidden()
                     .child(hint("↑↓", "navigate"))
-                    .when(history, |d| d.child(hint("⌃R", "next")))
+                    .when(history, |d| {
+                        d.child(hint("⌃R", "next")).child(hint("→", "complete"))
+                    })
                     .when(!history, |d| {
-                        d.child(hint("Tab", "complete"))
+                        d.child(hint("→", "complete"))
                             .child(hint("↵", "run"))
                             .when(detail, |d| d.child(hint("⌥↵", "secondary action")))
                     })
@@ -474,9 +480,9 @@ impl Telar {
                         .px(px(6.))
                         .rounded(px(4.))
                         .cursor_pointer()
-                        .text_color(c(ui::BLUE))
+                        .text_color(c(ui::blue()))
                         .hover(|s| s.bg(theme::glass(0.08)))
-                        .child(key_hint(if detail { "←" } else { "→" }))
+                        .child(key_hint("⌘."))
                         .child(if detail { "Hide details" } else { "Details" })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -557,7 +563,7 @@ impl Telar {
                         .h(px(m.row))
                         .flex()
                         .items_center()
-                        .text_color(c(ui::MUTED))
+                        .text_color(c(ui::muted()))
                         .child(if loading {
                             "Loading…"
                         } else if !state.engine.has_carapace() {
@@ -573,7 +579,7 @@ impl Telar {
             .rounded(px(10.))
             .border_1()
             .border_color(theme::glass(0.14))
-            .bg(c(ui::MENU).opacity(0.97))
+            .bg(theme::raised_surface(ui::menu()))
             .shadow(vec![gpui::BoxShadow {
                 color: c(0x000000).opacity(0.45),
                 offset: point(px(0.), px(18.)),
@@ -737,7 +743,7 @@ mod tests {
 
         cx.simulate_keystrokes("left");
         assert_eq!(menu_state(cx), (true, false, 0));
-        cx.simulate_keystrokes("right");
+        cx.simulate_keystrokes("cmd-.");
         assert_eq!(menu_state(cx), (true, true, 0));
         cx.simulate_keystrokes("cmd-.");
         assert_eq!(menu_state(cx), (true, false, 0));
@@ -769,7 +775,7 @@ mod tests {
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::none());
         assert_eq!(menu_state(cx), (false, false, 0));
 
-        // Tab must not skip the menu when just one branch has matched.
+        // Explicitly opening choices keeps the same draft, even for a sole branch.
         let draft = "git checkout feat/o";
         let telar = cx.update(|window, cx| {
             let telar = fixture.read(cx).telar.clone();
@@ -795,6 +801,8 @@ mod tests {
         cx.simulate_click(toggle.center(), Modifiers::none());
         assert_eq!(menu_state(cx), (true, true, 0));
         cx.simulate_keystrokes("tab");
+        assert_eq!(menu_state(cx), (true, true, 0));
+        cx.simulate_keystrokes("right");
         assert_eq!(menu_state(cx), (false, false, 0));
         cx.update(|_, cx| {
             assert_eq!(

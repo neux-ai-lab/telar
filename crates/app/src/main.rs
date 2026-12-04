@@ -4,9 +4,11 @@ mod assets;
 mod input;
 mod monitor;
 mod notify;
+mod settings;
 mod startup;
 mod theme;
 mod ui;
+mod window_material;
 mod workspace_state;
 
 use gpui::{
@@ -17,14 +19,7 @@ use gpui::{
 use app::*;
 
 fn main() -> anyhow::Result<()> {
-    let mut config = telarterm_config::Config::load();
-    // Keep Ghostty's fonts and ANSI palette under Telar's blurred glass (rgba(22,24,32,0.55)).
-    config.background = telarterm_config::Rgb(0x16, 0x18, 0x20);
-    config.background_opacity = 0.55;
-    theme::init(&config);
-    if std::env::var_os("TELAR_PRINT_CONFIG").is_some() {
-        println!("{config:#?}");
-    }
+    let config = telarterm_config::Config::load();
     let startup = startup::Startup::prepare(
         &telarterm_workspace::default_db_path(),
         &telarterm_hooks::default_socket_path(),
@@ -32,7 +27,6 @@ fn main() -> anyhow::Result<()> {
     Application::new()
         .with_assets(assets::Assets)
         .run(move |cx: &mut App| {
-            ui::workspace_menu::register_font(cx);
             if let Err(error) = app_icon::install() {
                 eprintln!("telar: {error:#}");
             }
@@ -49,6 +43,7 @@ fn main() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-n", AddWorkspace, None),
                 KeyBinding::new("cmd-o", OpenFolder, None),
                 KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-,", OpenSettings, None),
                 KeyBinding::new("cmd-shift-p", OpenCommands, None),
                 KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
                 KeyBinding::new("cmd-alt-i", ToggleInspector, None),
@@ -59,7 +54,11 @@ fn main() -> anyhow::Result<()> {
             cx.set_menus(vec![
                 Menu {
                     name: "Telar".into(),
-                    items: vec![MenuItem::action("Quit Telar", Quit)],
+                    items: vec![
+                        MenuItem::action("Settings…", OpenSettings),
+                        MenuItem::separator(),
+                        MenuItem::action("Quit Telar", Quit),
+                    ],
                 },
                 Menu {
                     name: "Terminal".into(),
@@ -147,7 +146,10 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                     .timer(std::time::Duration::from_millis(500))
                     .await;
                 // `key:tab` dispatches a real keystroke (outside the view update).
-                if let Some(key) = op.strip_prefix("key:") {
+                if let Some(key) = op
+                    .strip_prefix("key:")
+                    .or((op == "settings").then_some("cmd-,"))
+                {
                     let _ = cx.update(|window, cx| {
                         if let Ok(keystroke) = gpui::Keystroke::parse(key) {
                             window.dispatch_keystroke(keystroke, cx);
@@ -158,6 +160,15 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                 let _ = cx.update(|window, cx| {
                     view.update(cx, |t, cx| match op.split_once(':').unwrap_or((op, "")) {
                         ("split", _) => t.split_right(window, cx),
+                        ("theme", id) => {
+                            println!(
+                                "theme_switch id={id} settings_open={}",
+                                t.settings_panel.is_some()
+                            );
+                            let mut prefs = t.appearance.clone();
+                            prefs.active = id.into();
+                            t.apply_appearance(prefs, window, cx);
+                        }
                         ("input", command) => {
                             t.sync_focused_pane(window, cx);
                             t.command_input.update(cx, |input, cx| {
@@ -222,7 +233,9 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
             cx.background_executor().timer(std::time::Duration::from_millis(ms)).await;
             let _ = cx.update(|cx| {
                 let t = view.read(cx);
+                println!("appearance id={} bg=#{:06x} settings_open={}", t.appearance.active, t.config.background.hex(), t.settings_panel.is_some());
                 println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text().is_empty());
+                println!("window_blur={:?} opacity={:.2} radius={:?}", t.appearance.blur, t.config.background_opacity, t.window_material.applied_radius());
                 let r = &t.completion.response;
                 println!("composer text={:?} menu_open={} selected={} ghost={:?} pending={} items={:?}", t.command_input.read(cx).text(), t.completion.menu.open, t.completion.menu.selected, r.ghost, r.pending, r.items.iter().take(6).map(|s| (s.group(), s.candidate.replacement.as_str(), s.candidate.description.as_deref())).collect::<Vec<_>>());
                 println!("composer mode={:?} detail={} actions={:?}", t.completion.mode, t.completion.menu.detail, t.completion.actions(t.command_input.read(cx).text()).iter().map(|a| a.label.clone()).collect::<Vec<_>>());

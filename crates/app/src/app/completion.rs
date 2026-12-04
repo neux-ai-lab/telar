@@ -78,7 +78,7 @@ pub struct Completion {
     tasks: Vec<Task<()>>,
     request: Option<Arc<complete::Request>>,
     batches: Vec<Batch>,
-    highlights: Vec<(std::ops::Range<usize>, gpui::Hsla)>,
+    highlights: Vec<(std::ops::Range<usize>, HlKind, bool)>,
     pub response: Response,
     pub menu: MenuState,
     pub scroll: ScrollHandle,
@@ -172,7 +172,7 @@ impl Completion {
         {
             out.push(MenuAction {
                 glyph: "+",
-                color: crate::theme::ui::GREEN,
+                color: crate::theme::ui::green(),
                 label: format!("Create worktree from {branch}"),
                 key: "⌥↵",
                 action: alt.action.clone(),
@@ -182,7 +182,7 @@ impl Completion {
         if !line.is_empty() {
             out.push(MenuAction {
                 glyph: "✦",
-                color: crate::theme::ui::PURPLE,
+                color: crate::theme::ui::purple(),
                 label: format!("Ask AI: \"{line}\""),
                 key: "⌘I",
                 action: Action::AskAi(line.to_string()),
@@ -230,19 +230,6 @@ impl Completion {
     pub fn awaiting_exit_remove(&mut self, id: i64) {
         self.awaiting_exit.remove(&id);
     }
-}
-
-fn hl_color(kind: HlKind, valid: bool) -> gpui::Hsla {
-    use crate::theme::ui;
-    crate::theme::c(match kind {
-        HlKind::Command if valid => ui::GREEN,
-        HlKind::Command => ui::RED,
-        HlKind::Flag => ui::BLUE,
-        HlKind::String => ui::ORANGE,
-        HlKind::Variable => ui::PURPLE,
-        HlKind::Operator => ui::MUTED,
-        HlKind::Comment => ui::FAINT,
-    })
 }
 
 impl Telar {
@@ -378,11 +365,7 @@ impl Telar {
         let ctx = self.shell_context(id);
         let engine = self.completion.engine.clone();
         let req = engine.request(&text, cursor, ctx.clone(), generation);
-        self.completion.highlights = engine
-            .highlight(&text, &ctx)
-            .into_iter()
-            .map(|(range, kind, valid)| (range, hl_color(kind, valid)))
-            .collect();
+        self.completion.highlights = engine.highlight(&text, &ctx);
         let (response, pending) = if self.completion.menu.history {
             (engine.history_menu(&req), Vec::new())
         } else {
@@ -455,21 +438,32 @@ impl Telar {
         {
             self.completion.hover = None;
         }
-        let ghost = (!menu.open)
-            .then(|| response.ghost.clone())
-            .flatten()
-            .map(Into::into);
         self.completion.response = response;
         let len = self.menu_len(cx);
         self.completion.menu.selected = self.completion.menu.selected.min(len.saturating_sub(1));
         self.request_lazy(cx);
+        self.refresh_composer_colors(cx);
+        cx.notify();
+    }
+
+    pub(super) fn refresh_composer_colors(&self, cx: &mut Context<Self>) {
+        let comp = &self.completion;
         let decorations = Decorations {
-            highlights: self.completion.highlights.clone(),
-            ghost,
+            highlights: comp
+                .highlights
+                .iter()
+                .map(|(range, kind, valid)| {
+                    (range.clone(), crate::theme::composer_color(*kind, *valid))
+                })
+                .collect(),
+            ghost: if comp.menu.open {
+                None
+            } else {
+                comp.response.ghost.clone().map(Into::into)
+            },
         };
         self.command_input
             .update(cx, |input, cx| input.set_decorations(decorations, cx));
-        cx.notify();
     }
 
     /// Composer keys handled before the text input. Returns true if consumed.
@@ -500,13 +494,18 @@ impl Telar {
         let showing_detail =
             detail && self.completion.menu.selected < self.completion.response.items.len();
         match ks.key.as_str() {
-            "tab" if plain && m.shift => {
+            "tab" if plain && m.shift && open => self.move_selection(-1, cx),
+            "tab" if plain && m.shift => self.open_completion_choices(cx),
+            "space" if m.control && !m.platform && !m.alt && !m.shift && !m.function => {
                 if !open {
-                    return false;
+                    self.open_completion_choices(cx);
                 }
-                self.move_selection(-1, cx);
             }
-            "tab" if plain => self.tab(window, cx),
+            "tab" if plain => {
+                if !open {
+                    self.open_completion_choices(cx);
+                }
+            }
             "down" if open && plain => self.move_selection(1, cx),
             "up" if open && plain => self.move_selection(-1, cx),
             "n" if open && m.control => self.move_selection(1, cx),
@@ -517,7 +516,10 @@ impl Telar {
             }
             "escape" if open && showing_detail => self.set_detail(false, cx),
             "escape" if open => self.close_menu(cx),
-            "right" if open && plain && !m.shift => self.set_detail(true, cx),
+            "right" if open && plain && !m.shift => {
+                // Insert a suggestion, never run the corresponding action.
+                self.accept(self.completion.menu.selected, cx);
+            }
             "left" if open && plain && !m.shift && detail => self.set_detail(false, cx),
             "." if open && m.platform && !m.alt && !m.control => self.set_detail(!detail, cx),
             "right" | "end" if !open && plain && self.command_input.read(cx).has_ghost() => {
@@ -865,47 +867,29 @@ impl Telar {
         }
     }
 
-    /// Tab: complete a plain single match or the common prefix, otherwise open the menu.
-    fn tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = &self.completion.response.items;
-        if self.completion.menu.open {
-            let selected = self.completion.menu.selected;
-            if selected < items.len() {
-                self.accept(selected, cx);
-            } else {
-                self.activate(selected, window, cx);
-            }
+    fn open_completion_choices(&mut self, cx: &mut Context<Self>) {
+        let response = &self.completion.response;
+        if response.items.is_empty() && response.ghost.is_some() {
+            // History can offer a whole-line suggestion even if no token
+            // providers know about the unfinished argument.
+            self.completion.menu = MenuState {
+                history: true,
+                ..MenuState::opened()
+            };
+            self.composer_changed(cx);
             return;
         }
-        let single_with_detail = matches!(items.as_slice(), [item]
-            if item.candidate.detail.is_some() && item.candidate.kind != Kind::Directory);
-        if items.len() == 1 && self.completion.response.pending == 0 {
-            if !single_with_detail {
-                return self.accept(0, cx);
-            }
-            // Keep the draft intact so the user can inspect the sole match
-            // before accepting it. All providers have already answered.
-            self.completion.menu = MenuState::opened();
-            let response = std::mem::take(&mut self.completion.response);
-            return self.apply_response(response, cx);
-        }
-        if !single_with_detail && let Some(prefix) = telarterm_complete::rank::common_prefix(items)
-        {
-            let range = items[0].replace.clone();
-            let typed = self.command_input.read(cx).text().get(range.clone());
-            if typed.is_some_and(|t| prefix.len() > t.len() && prefix.starts_with(t)) {
-                self.completion.menu = MenuState::opened();
-                self.command_input
-                    .update(cx, |input, cx| input.replace_range(range, &prefix, cx));
-                return;
-            }
-        }
-        if items.is_empty() && self.completion.response.pending == 0 {
+        if response.items.is_empty() && response.pending == 0 {
             return;
         }
         self.completion.menu = MenuState::opened();
-        // Restart now without the ghost debounce so async results arrive promptly.
-        self.composer_changed(cx);
+        if response.pending == 0 {
+            let response = std::mem::take(&mut self.completion.response);
+            self.apply_response(response, cx);
+        } else {
+            // Skip ghost debounce when the menu is explicitly requested.
+            self.composer_changed(cx);
+        }
     }
 
     pub(crate) fn accept(&mut self, index: usize, cx: &mut Context<Self>) {

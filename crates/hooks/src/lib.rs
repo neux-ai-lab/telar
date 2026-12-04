@@ -2,6 +2,7 @@
 
 pub mod install;
 mod server;
+pub mod telemetry;
 
 pub use server::{HookServer, MAX_MESSAGE_BYTES, serve};
 
