@@ -10,14 +10,17 @@ Telar is still in development. Features and the interface may change.
 
 ### Homebrew
 
-Once the cask is published, open Terminal and run:
+On macOS 15 or later, install the development build from source:
 
 ```sh
-brew install --cask null-ai-lab/tap/telar
+brew tap neux-ai-lab/telar https://github.com/neux-ai-lab/telar.git
+brew install --HEAD neux-ai-lab/telar/telar
+telar
 ```
 
 If you don’t have Homebrew, follow the instructions at [brew.sh](https://brew.sh/).
-If the cask isn’t available yet, you can still build Telar using the steps below.
+The formula builds from `main` and installs the `telar` command, not a Finder app.
+Use `brew upgrade --fetch-HEAD neux-ai-lab/telar/telar` to get a newer development build.
 
 ### Build it yourself (optional)
 
