@@ -108,7 +108,16 @@ def main():
         env["TELAR_DUMP_AFTER"] = "2500"
         run(env)
         assert terminal_records(db) == before, "Terminal records changed after restart"
-    print("PASS: PTY flood/composer, history + shell integration, split, close/reopen, restart, exclusive startup, stale recovery, socket cleanup and SQLite integrity")
+        env["TELAR_AUTORUN"] = "sleep 3"
+        env["TELAR_DUMP_AFTER"] = "2450"
+        running = run(env)
+        assert any(line.startswith("running_command[") and line.endswith('=Some("sleep")')
+                   for line in running.splitlines()), "Foreground process not labeled"
+        env["TELAR_DUMP_AFTER"] = "5500"
+        finished = run(env)
+        assert all(line.endswith("=None") for line in finished.splitlines()
+                   if line.startswith("running_command[")), "Foreground process label did not clear"
+    print("PASS: PTY flood/composer, history + shell integration, live command labels, split, close/reopen, restart, exclusive startup, stale recovery, socket cleanup and SQLite integrity")
 
 
 if __name__ == "__main__":

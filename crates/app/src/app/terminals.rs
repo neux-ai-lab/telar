@@ -129,6 +129,8 @@ impl Telar {
                 view,
                 tracker: AgentTracker::default(),
                 fg: None,
+                agent_cwd: None,
+                running_command: None,
                 cwd,
                 interactive: false,
                 raw_input: false,
@@ -309,6 +311,7 @@ impl Telar {
     /// Keyboard goes to the running program, or to the composer while the shell is idle.
     pub fn focus_active_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_some()
+            || self.show_hook_picker
             || self.show_commands
             || self.show_workspace_menu
             || self.workspace_menu.is_some()

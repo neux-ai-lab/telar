@@ -47,6 +47,50 @@ pub struct SubAgent {
     pub finished: Option<Instant>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AgentUsage {
+    pub context: Option<f64>,
+    pub five_hour: Option<Quota>,
+    pub seven_day: Option<Quota>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quota {
+    pub remaining: f64,
+    pub resets_at: Option<u64>,
+}
+
+fn valid_percent(value: &Value) -> Option<f64> {
+    value.as_f64().filter(|v| (0.0..=100.0).contains(v))
+}
+
+impl AgentUsage {
+    fn read(ev: &Value) -> Self {
+        let quota = |name: &str| {
+            Some(Quota {
+                remaining: 100.0 - valid_percent(&ev[name]["used_percentage"])?,
+                resets_at: ev[name]["resets_at"].as_u64(),
+            })
+        };
+        Self {
+            context: valid_percent(&ev["context_remaining"]),
+            five_hour: quota("five_hour"),
+            seven_day: quota("seven_day"),
+        }
+    }
+}
+
+fn tool_activity(tool: &str) -> &'static str {
+    match tool.to_ascii_lowercase().as_str() {
+        "bash" | "shell" | "exec_command" | "run_command" => "Running a command",
+        "read" | "read_file" => "Reading",
+        "edit" | "write" | "apply_patch" | "multiedit" | "notebookedit" => "Editing",
+        "glob" | "grep" | "search" | "websearch" | "webfetch" => "Searching",
+        "task" | "agent" => "Delegating",
+        _ => "Using a tool",
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AgentTracker {
     pub agent_id: Option<String>,
@@ -54,6 +98,10 @@ pub struct AgentTracker {
     pub state: AgentState,
     /// Short context: current tool, notification text...
     pub detail: Option<String>,
+    pub reported_cwd: Option<std::path::PathBuf>,
+    pub activity: Option<&'static str>,
+    pub usage: AgentUsage,
+    session_id: Option<String>,
     pub subagents: Vec<SubAgent>,
     pub omitted_subagents: usize,
     /// Successful file edit/write hooks observed in this session (not a Git diff).
@@ -72,6 +120,10 @@ impl Default for AgentTracker {
             pid: None,
             state: AgentState::Idle,
             detail: None,
+            reported_cwd: None,
+            activity: None,
+            usage: AgentUsage::default(),
+            session_id: None,
             subagents: vec![],
             omitted_subagents: 0,
             touched_files: vec![],
@@ -124,6 +176,8 @@ impl AgentTracker {
 
     /// Event delivered by `telar-hook`. `source` = "claude" | "codex" | "opencode".
     pub fn on_hook(&mut self, source: &str, ev: &Value) -> bool {
+        let hook = ev["hook_event_name"].as_str().unwrap_or_default();
+        let kind = ev["type"].as_str().unwrap_or_default();
         let recognized = match source {
             "claude" => matches!(
                 ev["hook_event_name"].as_str(),
@@ -139,20 +193,35 @@ impl AgentTracker {
                         | "Notification"
                         | "Stop"
                         | "SessionEnd"
+                        | "TelarUsage"
                 )
             ),
-            "codex" => matches!(
-                ev["type"].as_str(),
-                Some("agent-turn-complete" | "approval-requested")
-            ),
+            "codex" => {
+                matches!(
+                    hook,
+                    "SessionStart"
+                        | "PreToolUse"
+                        | "PostToolUse"
+                        | "PermissionRequest"
+                        | "Stop"
+                        | "SessionEnd"
+                ) || matches!(
+                    ev["type"].as_str(),
+                    Some("agent-turn-complete" | "approval-requested")
+                )
+            }
             "opencode" => matches!(
                 ev["type"].as_str(),
                 Some(
-                    "session.idle"
+                    "session.started"
+                        | "session.ended"
+                        | "session.idle"
                         | "session.busy"
                         | "session.error"
                         | "permission.updated"
                         | "permission.asked"
+                        | "tool.execute.before"
+                        | "tool.execute.after"
                 )
             ),
             _ => false,
@@ -164,6 +233,62 @@ impl AgentTracker {
                 .is_some_and(|id| matches!(id, "claude" | "codex" | "opencode") && id != source)
         {
             return false;
+        }
+        let session = ev["session_id"]
+            .as_str()
+            .or_else(|| ev["thread-id"].as_str())
+            .filter(|id| !id.is_empty() && id.len() <= 256);
+        if hook == "TelarUsage" && session.is_none() {
+            return false;
+        }
+        if hook == "SessionStart" || kind == "session.started" {
+            let (agent_id, pid) = (self.agent_id.take(), self.pid);
+            *self = Self {
+                agent_id,
+                pid,
+                ..Self::default()
+            };
+        } else if let (Some(current), Some(incoming)) = (self.session_id.as_deref(), session)
+            && current != incoming
+        {
+            return false;
+        }
+        if self.session_id.is_none() {
+            self.session_id = session.map(str::to_owned);
+        }
+        if let Some(cwd) = ev["cwd"].as_str().filter(|s| s.len() <= 4096) {
+            let path = std::path::Path::new(cwd);
+            if path.is_absolute() && !cwd.chars().any(char::is_control) {
+                self.reported_cwd = Some(path.to_path_buf());
+            }
+        }
+        if hook == "TelarUsage" {
+            // A status-line sample is not an activity event and must not mask screen heuristics.
+            self.usage = AgentUsage::read(ev);
+            return true;
+        }
+        match (hook, kind) {
+            ("PreToolUse", _) | (_, "tool.execute.before") => {
+                self.activity = Some(tool_activity(ev["tool_name"].as_str().unwrap_or_default()));
+            }
+            (
+                "PostToolUse" | "UserPromptSubmit" | "PermissionRequest" | "Stop" | "StopFailure"
+                | "Notification",
+                _,
+            )
+            | (
+                _,
+                "tool.execute.after"
+                | "session.idle"
+                | "session.error"
+                | "permission.asked"
+                | "permission.updated"
+                | "agent-turn-complete"
+                | "approval-requested",
+            ) => {
+                self.activity = None;
+            }
+            _ => {}
         }
         // Keep only recent completed subagents; running work remains visible.
         self.subagents
@@ -323,6 +448,17 @@ impl AgentTracker {
     }
 
     fn on_codex(&mut self, ev: &Value) -> bool {
+        match ev["hook_event_name"].as_str().unwrap_or_default() {
+            "SessionStart" => return self.set_state(AgentState::Idle),
+            "PreToolUse" | "PostToolUse" => return self.set_state(AgentState::Running),
+            "PermissionRequest" => return self.set_state(AgentState::Waiting),
+            "Stop" => return self.set_state(AgentState::Done),
+            "SessionEnd" => {
+                *self = Self::default();
+                return true;
+            }
+            _ => {}
+        }
         match ev["type"].as_str().unwrap_or_default() {
             "agent-turn-complete" => {
                 self.detail = ev["last-assistant-message"]
@@ -337,8 +473,13 @@ impl AgentTracker {
 
     fn on_opencode(&mut self, ev: &Value) -> bool {
         match ev["type"].as_str().unwrap_or_default() {
+            "session.started" => self.set_state(AgentState::Idle),
+            "session.ended" => {
+                *self = Self::default();
+                true
+            }
             "session.idle" => self.set_state(AgentState::Done),
-            "session.busy" | "message.updated" | "tool.execute.before" => {
+            "session.busy" | "tool.execute.before" | "tool.execute.after" => {
                 self.set_state(AgentState::Running)
             }
             "permission.updated" | "permission.asked" => self.set_state(AgentState::Waiting),
@@ -412,6 +553,69 @@ mod tests {
     use super::*;
     use crate::registry::Registry;
     use serde_json::json;
+
+    #[test]
+    fn status_line_data_is_optional_and_scoped_to_its_session() {
+        let mut tracker = AgentTracker::default();
+        tracker.on_detect(Some(("claude", 42)));
+        tracker.on_hook(
+            "claude",
+            &serde_json::json!({
+                "hook_event_name": "SessionStart", "session_id": "old", "cwd": "/old"
+            }),
+        );
+        tracker.on_hook(
+            "claude",
+            &serde_json::json!({
+                "hook_event_name": "TelarUsage", "session_id": "old", "context_remaining": 42,
+                "five_hour": { "used_percentage": 80, "resets_at": 123 },
+                "seven_day": { "used_percentage": -1 }
+            }),
+        );
+        assert_eq!(tracker.usage.context, Some(42.0));
+        assert_eq!(tracker.usage.five_hour.unwrap().remaining, 20.0);
+        assert!(tracker.usage.seven_day.is_none());
+        assert_eq!(
+            tracker.reported_cwd.as_deref(),
+            Some(std::path::Path::new("/old"))
+        );
+        tracker.on_hook(
+            "claude",
+            &serde_json::json!({
+                "hook_event_name": "SessionStart", "session_id": "new", "cwd": "/new"
+            }),
+        );
+        assert!(!tracker.on_hook("claude", &serde_json::json!({
+            "hook_event_name": "TelarUsage", "session_id": "old", "cwd": "/old", "context_remaining": 42
+        })));
+        assert_eq!(tracker.usage, AgentUsage::default());
+        assert_eq!(
+            tracker.reported_cwd.as_deref(),
+            Some(std::path::Path::new("/new"))
+        );
+        tracker.on_detect(None);
+        assert!(tracker.reported_cwd.is_none());
+    }
+
+    #[test]
+    fn codex_activity_exposes_a_tool_category_and_clears_on_permission() {
+        let mut tracker = AgentTracker::default();
+        tracker.on_hook(
+            "codex",
+            &serde_json::json!({
+                "hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/repo",
+                "tool_input": { "command": "example --token=secret" }
+            }),
+        );
+        assert_eq!(tracker.activity, Some("Running a command"));
+        assert_eq!(tracker.state, AgentState::Running);
+        tracker.on_hook(
+            "codex",
+            &serde_json::json!({"hook_event_name": "PermissionRequest"}),
+        );
+        assert_eq!(tracker.activity, None);
+        assert_eq!(tracker.state, AgentState::Waiting);
+    }
 
     #[test]
     fn completion_only_hooks_do_not_disable_subsequent_codex_activity() {

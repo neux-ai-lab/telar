@@ -83,6 +83,8 @@ impl Telar {
                 .tracker
                 .on_detect(detected.as_ref().map(|(i, p)| (i.as_str(), *p)));
             entry.fg = scan.fg.into_iter().next();
+            entry.agent_cwd = scan.agent_cwd;
+            entry.running_command = scan.running_command;
             if let Some(def) = entry
                 .tracker
                 .agent_id

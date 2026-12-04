@@ -35,9 +35,9 @@ pub fn claude_settings_path() -> PathBuf {
         .join("settings.json")
 }
 pub fn codex_config_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_default()
-        .join(".codex")
+    std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"))
         .join("config.toml")
 }
 pub fn opencode_plugin_path() -> PathBuf {
@@ -67,46 +67,11 @@ pub fn claude_installed(settings: &Path) -> bool {
 }
 
 pub fn install_claude(settings: &Path, hook_bin: &Path) -> Result<Outcome> {
-    let mut root: Value = match std::fs::read_to_string(settings) {
-        Ok(s) if !s.trim().is_empty() => {
-            serde_json::from_str(&s).context("invalid settings.json")?
-        }
-        Ok(_) => json!({}),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(err) => return Err(err).context("could not read settings.json"),
-    };
-    let command = format!("{} claude", quote(hook_bin));
-    let hooks = root
-        .as_object_mut()
-        .context("settings.json is not an object")?
-        .entry("hooks")
-        .or_insert_with(|| json!({}));
-    let hooks = hooks.as_object_mut().context("`hooks` is not an object")?;
-    let mut changed = false;
-    for event in CLAUDE_EVENTS {
-        let list = hooks.entry(*event).or_insert_with(|| json!([]));
-        let Some(arr) = list.as_array_mut() else {
-            continue;
-        };
-        let present = arr.iter().any(|g| g.to_string().contains(MARKER));
-        if !present {
-            let mut group =
-                json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] });
-            if matches!(*event, "PreToolUse" | "PostToolUse" | "PermissionRequest") {
-                group["matcher"] = json!("*");
-            }
-            arr.push(group);
-            changed = true;
-        }
-    }
-    if !changed {
+    let mut root = parse_json(&read_optional(settings)?)?;
+    if !merge_json_hooks(&mut root, CLAUDE_EVENTS, hook_bin, "claude")? {
         return Ok(Outcome::AlreadyInstalled);
     }
-    backup(settings)?;
-    if let Some(dir) = settings.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(settings, serde_json::to_string_pretty(&root)? + "\n")?;
+    write_config(settings, &(serde_json::to_string_pretty(&root)? + "\n"))?;
     Ok(Outcome::Installed)
 }
 
@@ -148,35 +113,56 @@ pub fn opencode_installed(plugin: &Path) -> bool {
     std::fs::read_to_string(plugin).is_ok_and(|source| source == OPENCODE_PLUGIN)
 }
 
+const OPENCODE_HEADER: &str = "// Telar — reports opencode session state";
+
 pub const OPENCODE_PLUGIN: &str = r#"// Telar — reports opencode session state to the Telar terminal.
 // Does nothing outside Telar (TELAR_SOCK / TELAR_TERM_ID unset).
 import net from "node:net"
 
-export const TelarPlugin = async () => {
+export const TelarPlugin = async ({ directory }) => {
   const sock = process.env.TELAR_SOCK
   const term = Number(process.env.TELAR_TERM_ID)
   const token = process.env.TELAR_HOOK_TOKEN
-  const send = (type) => {
+  let active
+  const send = (type, session_id, tool_name) => {
+    if (session_id && active && session_id !== active) return
+    if (session_id && !active) active = session_id
     if (!sock || !term || !token) return
     try {
       const c = net.createConnection(sock, () => {
-        c.end(JSON.stringify({ term_id: term, token, source: "opencode", event: { type } }) + "\n")
+        c.end(JSON.stringify({ term_id: term, token, source: "opencode", event: { type, session_id, cwd: directory, tool_name } }) + "\n")
       })
       c.setTimeout(300, () => c.destroy())
       c.on("error", () => {})
     } catch {}
   }
   return {
+    "tool.execute.before": async ({ tool, sessionID }) => send("tool.execute.before", sessionID, tool),
+    "tool.execute.after": async ({ tool, sessionID }) => send("tool.execute.after", sessionID, tool),
     event: async ({ event }) => {
       switch (event.type) {
+        case "session.created": {
+          const info = event.properties?.info
+          if (info?.id && !info.parentID) {
+            active = info.id
+            send("session.started", active)
+          }
+          break
+        }
+        case "session.deleted":
+          if (event.properties?.info?.id && event.properties.info.id === active) {
+            send("session.ended", active)
+            active = undefined
+          }
+          break
         case "session.idle":
         case "session.error":
         case "permission.updated":
         case "permission.asked":
-          send(event.type)
+          send(event.type, event.properties?.sessionID)
           break
         case "session.status":
-          send(event.properties?.status?.type === "busy" ? "session.busy" : "session.idle")
+          send(event.properties?.status?.type === "busy" ? "session.busy" : "session.idle", event.properties?.sessionID)
           break
       }
     },
@@ -191,7 +177,7 @@ pub fn install_opencode(plugin: &Path) -> Result<Outcome> {
             return Ok(Outcome::AlreadyInstalled);
         }
         anyhow::ensure!(
-            source.starts_with("// Telar — reports opencode session state"),
+            source.starts_with(OPENCODE_HEADER),
             "refusing to replace an unrelated plugin"
         );
         backup(plugin)?;
@@ -200,6 +186,332 @@ pub fn install_opencode(plugin: &Path) -> Result<Outcome> {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(plugin, OPENCODE_PLUGIN)?;
+    Ok(Outcome::Installed)
+}
+
+const CODEX_EVENTS: &[&str] = &[
+    "SessionStart",
+    "PreToolUse",
+    "PostToolUse",
+    "PermissionRequest",
+    "Stop",
+    "SessionEnd",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent {
+    Claude,
+    Codex,
+    OpenCode,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    NotInstalled,
+    Installed,
+    UpdateAvailable,
+}
+
+impl Agent {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::OpenCode];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::OpenCode => "OpenCode",
+        }
+    }
+
+    pub fn path(self) -> PathBuf {
+        match self {
+            Self::Claude => claude_settings_path(),
+            Self::Codex => codex_activity_path(&codex_config_path()),
+            Self::OpenCode => opencode_plugin_path(),
+        }
+    }
+
+    pub fn status(self, hook: &Path) -> Status {
+        self.status_at(&self.path(), hook)
+    }
+
+    fn status_at(self, path: &Path, hook: &Path) -> Status {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return Status::NotInstalled;
+        };
+        let installed = match self {
+            Self::Claude => serde_json::from_str::<Value>(&text).is_ok_and(|json| {
+                CLAUDE_EVENTS
+                    .iter()
+                    .all(|event| json_registered(&json, event, &command(hook, "claude")))
+            }),
+            Self::Codex if path.extension().is_some_and(|ext| ext == "toml") => {
+                text.parse::<toml_edit::DocumentMut>().is_ok_and(|doc| {
+                    CODEX_EVENTS
+                        .iter()
+                        .all(|event| toml_registered(&doc, event, &command(hook, "codex")))
+                })
+            }
+            Self::Codex => serde_json::from_str::<Value>(&text).is_ok_and(|json| {
+                CODEX_EVENTS
+                    .iter()
+                    .all(|event| json_registered(&json, event, &command(hook, "codex")))
+            }),
+            Self::OpenCode => text == OPENCODE_PLUGIN,
+        };
+        if installed {
+            Status::Installed
+        } else if text.contains(MARKER)
+            || (self == Self::OpenCode && text.starts_with(OPENCODE_HEADER))
+        {
+            Status::UpdateAvailable
+        } else {
+            Status::NotInstalled
+        }
+    }
+
+    pub fn install_at(self, path: &Path, hook: &Path) -> Result<Outcome> {
+        match self {
+            Self::Claude => install_claude(path, hook),
+            Self::Codex => install_codex_activity(path, hook),
+            Self::OpenCode => install_opencode(path),
+        }
+    }
+}
+
+fn command(hook: &Path, source: &str) -> String {
+    format!("{} {source}", quote(hook))
+}
+
+fn owned_command(value: &str, source: &str) -> bool {
+    value.starts_with('\'') && value.ends_with(&format!("/telar-hook' {source}"))
+}
+
+fn json_registered(root: &Value, event: &str, command: &str) -> bool {
+    root["hooks"][event].as_array().is_some_and(|groups| {
+        groups.iter().any(|group| {
+            group["hooks"].as_array().is_some_and(|hooks| {
+                hooks
+                    .iter()
+                    .any(|hook| hook["command"].as_str() == Some(command))
+            })
+        })
+    })
+}
+
+fn codex_activity_path(config: &Path) -> PathBuf {
+    let json = config.with_file_name("hooks.json");
+    // Continue using whichever user-level format is already configured.
+    if !json.exists()
+        && std::fs::read_to_string(config)
+            .ok()
+            .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
+            .is_some_and(|doc| doc.get("hooks").is_some())
+    {
+        config.to_path_buf()
+    } else {
+        json
+    }
+}
+
+fn read_optional(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(value) => Ok(value),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
+    }
+}
+
+fn write_config(path: &Path, data: &str) -> Result<()> {
+    backup(path)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, data)?;
+    Ok(())
+}
+
+fn toml_registered(doc: &toml_edit::DocumentMut, event: &str, command: &str) -> bool {
+    doc.get("hooks")
+        .and_then(|hooks| hooks.get(event))
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .is_some_and(|groups| {
+            groups.iter().any(|group| {
+                group
+                    .get("hooks")
+                    .and_then(toml_edit::Item::as_array_of_tables)
+                    .is_some_and(|hooks| {
+                        hooks.iter().any(|hook| {
+                            hook.get("command").and_then(toml_edit::Item::as_str) == Some(command)
+                        })
+                    })
+            })
+        })
+}
+
+fn merge_json_hooks(root: &mut Value, events: &[&str], hook: &Path, source: &str) -> Result<bool> {
+    let command = command(hook, source);
+    let hooks = root
+        .as_object_mut()
+        .context("configuration is not an object")?
+        .entry("hooks")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .context("hooks is not an object")?;
+    let mut changed = false;
+    for event in events {
+        let groups = hooks
+            .entry(*event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .with_context(|| format!("{event} is not a list of hook groups"))?;
+        let mut found = false;
+        for group in groups.iter_mut() {
+            if let Some(entries) = group["hooks"].as_array_mut() {
+                for entry in entries {
+                    if let Some(existing) = entry["command"].as_str()
+                        && (existing == command || owned_command(existing, source))
+                    {
+                        found = true;
+                        if existing != command {
+                            entry["command"] = json!(command);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !found {
+            let mut group =
+                json!({ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] });
+            if matches!(*event, "PreToolUse" | "PostToolUse" | "PermissionRequest") {
+                group["matcher"] = json!(if source == "claude" { "*" } else { ".*" });
+            }
+            groups.push(group);
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+fn install_codex_activity(path: &Path, hook: &Path) -> Result<Outcome> {
+    let old = read_optional(path)?;
+    let next = if path.extension().is_some_and(|ext| ext == "toml") {
+        use toml_edit::{ArrayOfTables, Item, Table, value};
+        let mut doc: toml_edit::DocumentMut = old.parse().context("invalid config.toml")?;
+        let command = command(hook, "codex");
+        let mut changed = false;
+        for event in CODEX_EVENTS {
+            let hooks = doc
+                .entry("hooks")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_mut()
+                .context("hooks must be a TOML table")?;
+            let groups = hooks
+                .entry(event)
+                .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
+                .as_array_of_tables_mut()
+                .with_context(|| format!("{event} is not an array of hook tables"))?;
+            let mut found = false;
+            for group in groups.iter_mut() {
+                if let Some(entries) = group
+                    .get_mut("hooks")
+                    .and_then(Item::as_array_of_tables_mut)
+                {
+                    for entry in entries.iter_mut() {
+                        if let Some(existing) = entry.get("command").and_then(Item::as_str)
+                            && (existing == command || owned_command(existing, "codex"))
+                        {
+                            found = true;
+                            if existing != command {
+                                entry.insert("command", value(&command));
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !found {
+                let mut entry = Table::new();
+                entry.insert("type", value("command"));
+                entry.insert("command", value(&command));
+                entry.insert("timeout", value(5));
+                let mut entries = ArrayOfTables::new();
+                entries.push(entry);
+                let mut group = Table::new();
+                if matches!(*event, "PreToolUse" | "PostToolUse" | "PermissionRequest") {
+                    group.insert("matcher", value(".*"));
+                }
+                group.insert("hooks", Item::ArrayOfTables(entries));
+                groups.push(group);
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(Outcome::AlreadyInstalled);
+        }
+        doc.to_string()
+    } else {
+        let mut doc = parse_json(&old)?;
+        if !merge_json_hooks(&mut doc, CODEX_EVENTS, hook, "codex")? {
+            return Ok(Outcome::AlreadyInstalled);
+        }
+        serde_json::to_string_pretty(&doc)? + "\n"
+    };
+    write_config(path, &next)?;
+    Ok(Outcome::Installed)
+}
+
+fn parse_json(input: &str) -> Result<Value> {
+    if input.trim().is_empty() {
+        Ok(json!({}))
+    } else {
+        serde_json::from_str(input).context("invalid JSON configuration")
+    }
+}
+
+pub fn claude_usage_status(path: &Path, hook: &Path) -> Option<Status> {
+    let root = parse_json(&read_optional(path).ok()?).ok()?;
+    match root.get("statusLine") {
+        None => Some(Status::NotInstalled),
+        Some(line) if line["type"] == "command" => {
+            let existing = line["command"].as_str()?;
+            if existing == command(hook, "claude-statusline") {
+                Some(Status::Installed)
+            } else if owned_command(existing, "claude-statusline") {
+                Some(Status::UpdateAvailable)
+            } else {
+                None
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+pub fn install_claude_usage(path: &Path, hook: &Path) -> Result<Outcome> {
+    let mut root = parse_json(&read_optional(path)?)?;
+    let root = root
+        .as_object_mut()
+        .context("settings.json is not an object")?;
+    let command = command(hook, "claude-statusline");
+    if let Some(line) = root.get_mut("statusLine") {
+        let existing = line["command"].as_str().unwrap_or_default();
+        anyhow::ensure!(
+            line["type"] == "command"
+                && (existing == command || owned_command(existing, "claude-statusline")),
+            "existing Claude status line was left unchanged"
+        );
+        if existing == command {
+            return Ok(Outcome::AlreadyInstalled);
+        }
+        line["command"] = json!(command);
+    } else {
+        root.insert(
+            "statusLine".into(),
+            json!({ "type": "command", "command": command }),
+        );
+    }
+    write_config(path, &(serde_json::to_string_pretty(root)? + "\n"))?;
     Ok(Outcome::Installed)
 }
 
@@ -273,5 +585,82 @@ mod tests {
 
         std::fs::write(&p, "notify = [\"other\"]\n").unwrap();
         assert!(install_codex(&p, Path::new("/opt/telar-hook")).is_err());
+    }
+
+    #[test]
+    fn installing_one_agent_does_not_touch_other_configs() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = dir.path().join("settings.json");
+        let config = dir.path().join("config.toml");
+        let codex = dir.path().join("hooks.json");
+        let plugin = dir.path().join("telar.js");
+        let hook = Path::new("/bin/telar-hook");
+        std::fs::write(&claude, "{}").unwrap();
+        std::fs::write(&config, "notify = [\"user-notify\"]\n").unwrap();
+        std::fs::write(&plugin, "// unrelated").unwrap();
+        assert_eq!(
+            Agent::Codex.install_at(&codex, hook).unwrap(),
+            Outcome::Installed
+        );
+        assert_eq!(
+            Agent::Codex.install_at(&codex, hook).unwrap(),
+            Outcome::AlreadyInstalled
+        );
+        assert_eq!(Agent::Codex.status_at(&codex, hook), Status::Installed);
+        assert_eq!(std::fs::read_to_string(claude).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(config).unwrap(),
+            "notify = [\"user-notify\"]\n"
+        );
+        assert_eq!(std::fs::read_to_string(plugin).unwrap(), "// unrelated");
+    }
+
+    #[test]
+    fn updates_inline_codex_hooks_without_replacing_user_hooks_or_notify() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let hook = Path::new("/new/telar-hook");
+        let old = "notify = [\"custom\"]\n[[hooks.PreToolUse]]\n[[hooks.PreToolUse.hooks]]\ncommand = \"other-service\"\n";
+        std::fs::write(&path, old).unwrap();
+        assert_eq!(codex_activity_path(&path), path);
+        assert_eq!(
+            Agent::Codex.install_at(&path, hook).unwrap(),
+            Outcome::Installed
+        );
+        assert_eq!(
+            Agent::Codex.install_at(&path, hook).unwrap(),
+            Outcome::AlreadyInstalled
+        );
+        let config = std::fs::read_to_string(&path).unwrap();
+        assert!(config.contains("notify = [\"custom\"]"));
+        assert!(config.contains("other-service"));
+        assert_eq!(Agent::Codex.status_at(&path, hook), Status::Installed);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml.telar-backup")).unwrap(),
+            old
+        );
+    }
+
+    #[test]
+    fn claude_usage_is_opt_in_and_leaves_custom_status_line_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let hook = Path::new("/bin/telar-hook");
+        Agent::Claude.install_at(&path, hook).unwrap();
+        assert_eq!(claude_usage_status(&path, hook), Some(Status::NotInstalled));
+        assert_eq!(
+            install_claude_usage(&path, hook).unwrap(),
+            Outcome::Installed
+        );
+        assert_eq!(claude_usage_status(&path, hook), Some(Status::Installed));
+        assert_eq!(
+            install_claude_usage(&path, hook).unwrap(),
+            Outcome::AlreadyInstalled
+        );
+        let custom = r#"{"statusLine":{"type":"command","command":"my-status"}}"#;
+        std::fs::write(&path, custom).unwrap();
+        assert_eq!(claude_usage_status(&path, hook), None);
+        assert!(install_claude_usage(&path, hook).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
     }
 }

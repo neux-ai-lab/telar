@@ -12,6 +12,7 @@ impl Telar {
     ) -> AnyElement {
         let port = p.port;
         let owner = p.owner;
+        let command = owner.and_then(|id| self.terms.get(&id)?.running_command.clone());
         let pinfo = p.clone();
         let key = ((p.port as u64) << 32) | p.pid as u64;
         let green = c(ui::GREEN);
@@ -61,7 +62,10 @@ impl Telar {
                             .text_size(px(11.))
                             .text_color(c(ui::MUTED))
                             .child(p.cmd.clone()),
-                    ),
+                    )
+                    .when_some(command, |row, command| {
+                        row.child(tree::running_label(command))
+                    }),
             )
             .child(
                 icon_button(("port-kill", key), icons::X, 20.)

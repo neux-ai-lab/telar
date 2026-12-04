@@ -33,7 +33,7 @@ struct Entry {
 
 impl Telar {
     pub(super) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal.is_some() {
+        if self.modal.is_some() || self.show_hook_picker {
             return;
         }
         self.workspace_menu = None;
@@ -182,9 +182,7 @@ impl Telar {
                 e(&format!("Go to {name}"), "Agent", "", Cmd::GoToTerminal(id))
             }));
         }
-        if !self.hooks_status.all() {
-            all.push(e("Install agent hooks…", "Agents", "", Cmd::InstallHooks));
-        }
+        all.push(e("Install agent hooks…", "Agents", "", Cmd::InstallHooks));
         all
     }
 

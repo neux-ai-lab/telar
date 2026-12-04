@@ -36,6 +36,11 @@ fn run() -> Option<()> {
         return None;
     }
     let event: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let (source, event) = if source == "claude-statusline" {
+        ("claude".to_owned(), claude_statusline(&event))
+    } else {
+        (source, event)
+    };
     let msg =
         serde_json::json!({ "term_id": term_id, "token": token, "source": source, "event": event });
 
@@ -52,6 +57,25 @@ fn run() -> Option<()> {
         .set_write_timeout(Some(Duration::from_millis(300)))
         .ok()?;
     writeln!(stream, "{encoded}").ok()
+}
+
+fn claude_statusline(event: &serde_json::Value) -> serde_json::Value {
+    let quota = |window: &str| {
+        serde_json::json!({
+            "used_percentage": event["rate_limits"][window]["used_percentage"].as_f64(),
+            "resets_at": event["rate_limits"][window]["resets_at"].as_u64(),
+        })
+    };
+    serde_json::json!({
+        "hook_event_name": "TelarUsage",
+        "session_id": event["session_id"].as_str(),
+        "cwd": event["workspace"]["current_dir"].as_str().or_else(|| event["cwd"].as_str()),
+        "context_remaining": event["context_window"]["remaining_percentage"].as_f64().or_else(||
+            event["context_window"]["used_percentage"].as_f64().filter(|v| (0.0..=100.0).contains(v)).map(|v| 100.0 - v)
+        ),
+        "five_hour": quota("five_hour"),
+        "seven_day": quota("seven_day"),
+    })
 }
 
 fn read_payload(input: &mut (impl Read + AsRawFd), timeout: Duration) -> Option<String> {
@@ -90,6 +114,20 @@ fn read_payload(input: &mut (impl Read + AsRawFd), timeout: Duration) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn claude_status_line_only_forwards_known_fields() {
+        let event = claude_statusline(&serde_json::json!({
+            "session_id": "current", "workspace": { "current_dir": "/repo" },
+            "transcript_path": "/private/transcript",
+            "context_window": { "used_percentage": 30 },
+            "rate_limits": { "five_hour": { "used_percentage": 20 } }
+        }));
+        assert_eq!(event["context_remaining"], 70.0);
+        assert_eq!(event["five_hour"]["used_percentage"], 20.0);
+        assert!(event["seven_day"]["used_percentage"].is_null());
+        assert!(!event.to_string().contains("/private/transcript"));
+    }
+
     #[test]
     fn stdin_payload_has_a_total_deadline() {
         let (mut reader, _writer) = UnixStream::pair().unwrap();
