@@ -117,6 +117,10 @@ pub struct Telar {
     /// Account rate limits per hook source, shared by every terminal and
     /// restored from the usage ledger at launch.
     agent_quotas: HashMap<String, agent_usage::AccountQuotas>,
+    /// Last Codex log read per terminal, to skip unchanged files.
+    codex_rollouts: HashMap<i64, (PathBuf, std::time::SystemTime)>,
+    codex_poll: std::time::Instant,
+    codex_polling: bool,
     pub ports: Vec<PortInfo>,
     pub show_other_ports: bool,
     pub modal: Option<Modal>,
@@ -208,9 +212,26 @@ impl HooksStatus {
         {
             agents[1] = install::Status::UpdateAvailable;
         }
+        let settings = install::claude_settings_path();
+        let mut claude_usage = install::claude_usage_status(&settings, hook_bin);
+        // With Claude hooks on, context and limits are always collected: the
+        // status line is enabled, or the user's own one is wrapped (it still
+        // draws the bar). settings.json is backed up first.
+        if agents[0] == install::Status::Installed
+            && std::env::var_os("TELAR_TEST_HIDDEN").is_none()
+            && matches!(
+                claude_usage,
+                Some(install::Status::NotInstalled | install::Status::UpdateAvailable)
+            )
+        {
+            match install::install_claude_usage(&settings, hook_bin) {
+                Ok(_) => claude_usage = Some(install::Status::Installed),
+                Err(err) => eprintln!("telar: could not enable Claude usage metrics: {err}"),
+            }
+        }
         Self {
             agents,
-            claude_usage: install::claude_usage_status(&install::claude_settings_path(), hook_bin),
+            claude_usage,
         }
     }
 }
@@ -393,6 +414,9 @@ impl Telar {
             agent_usage_worker: None,
             agent_usage_totals: HashMap::new(),
             agent_quotas: HashMap::new(),
+            codex_rollouts: HashMap::new(),
+            codex_poll: std::time::Instant::now(),
+            codex_polling: false,
             toasts: Vec::new(),
             attachments: None,
             attachment_focus: cx.focus_handle(),

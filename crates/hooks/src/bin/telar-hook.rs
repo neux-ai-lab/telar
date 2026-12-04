@@ -18,7 +18,14 @@ fn main() {
 fn run() -> Option<()> {
     let mut args = std::env::args().skip(1);
     let source = args.next()?;
-    let arg_json = args.last();
+    let rest: Vec<String> = args.collect();
+    // `claude-statusline --then '<user command>'` wraps the user's own status line.
+    let (wrapped, arg_json) = match rest.as_slice() {
+        [flag, user] if source == "claude-statusline" && flag == "--then" => {
+            (Some(user.clone()), None)
+        }
+        _ => (None, rest.last().cloned()),
+    };
 
     let raw = match arg_json {
         Some(j) => j,
@@ -34,11 +41,17 @@ fn run() -> Option<()> {
     }
     let mut event: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
     if source == "claude-statusline" {
-        // Claude shows whatever a status line command prints; never leave it blank,
-        // even when this Claude runs outside Telar.
-        let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{}", status_text(&event));
-        let _ = out.flush();
+        match &wrapped {
+            // The user's status line draws the bar, from the same input.
+            Some(user) => run_wrapped(user, raw.as_bytes()),
+            // Claude shows whatever a status line command prints; never leave it
+            // blank, even when this Claude runs outside Telar.
+            None => {
+                let mut out = std::io::stdout().lock();
+                let _ = writeln!(out, "{}", status_text(&event));
+                let _ = out.flush();
+            }
+        }
     }
     let term_id: i64 = std::env::var("TELAR_TERM_ID").ok()?.parse().ok()?;
     let sock = std::env::var("TELAR_SOCK").ok()?;
@@ -65,6 +78,25 @@ fn run() -> Option<()> {
         .set_write_timeout(Some(Duration::from_millis(300)))
         .ok()?;
     writeln!(stream, "{encoded}").ok()
+}
+
+/// Runs the user's status line command with Claude's JSON on stdin; its
+/// output goes straight to Claude. Claude enforces its own timeout.
+fn run_wrapped(command: &str, input: &[u8]) {
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("/bin/sh")
+        .args(["-c", command])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let _ = child.wait();
 }
 
 /// One short line for Claude's status bar: `Opus 4.7 · ctx 62% left · 5h 40%`.

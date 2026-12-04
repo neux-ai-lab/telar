@@ -248,6 +248,14 @@ impl AgentTracker {
         }
     }
 
+    /// Usage read by Telar itself (an agent's own log), not sent by a hook.
+    /// Returns whether anything shown changed.
+    pub fn apply_usage(&mut self, ev: &Value) -> bool {
+        let before = self.usage.clone();
+        self.usage.update(ev);
+        self.usage != before
+    }
+
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }

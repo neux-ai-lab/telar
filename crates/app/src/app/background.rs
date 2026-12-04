@@ -118,6 +118,7 @@ impl Telar {
             }
         }
         self.refresh_agent_usage();
+        self.refresh_codex_usage(cx);
         self.publish_processes(cx);
         self.reorder.keep_live_ports(&result.ports);
         self.ports = result.ports;

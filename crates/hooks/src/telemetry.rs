@@ -166,6 +166,97 @@ fn codex_tail(bytes: &[u8], now: u64) -> Value {
     metadata
 }
 
+/// Day folders (`sessions/YYYY/MM/DD`) searched for a running Codex session.
+const CODEX_DAYS: usize = 2;
+/// The first line (`session_meta`) carries long instructions; read at most this.
+const META_LIMIT: u64 = 256 * 1024;
+
+fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort_unstable_by(|a, b| b.cmp(a));
+    dirs
+}
+
+/// Newest day folders first.
+fn recent_day_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut days = Vec::new();
+    for year in sorted_dirs(root) {
+        for month in sorted_dirs(&year) {
+            for day in sorted_dirs(&month) {
+                days.push(day);
+                if days.len() == CODEX_DAYS {
+                    return days;
+                }
+            }
+        }
+    }
+    days
+}
+
+fn session_cwd(path: &Path) -> Option<PathBuf> {
+    use std::io::BufRead;
+    let file = fs::File::open(path).ok()?;
+    let mut line = Vec::new();
+    std::io::BufReader::new(file.take(META_LIMIT))
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    let row: Value = serde_json::from_slice(&line).ok()?;
+    (row["type"] == "session_meta")
+        .then(|| row["payload"]["cwd"].as_str().map(PathBuf::from))
+        .flatten()
+}
+
+/// The rollout log of a running Codex session, found from the session id a
+/// hook reported or, without hooks, the newest session started in `cwd`.
+pub fn find_codex_rollout(cwd: &Path, session: Option<&str>) -> Option<PathBuf> {
+    find_rollout_in(
+        &home("CODEX_HOME", ".codex")?.join("sessions"),
+        cwd,
+        session,
+    )
+}
+
+fn find_rollout_in(root: &Path, cwd: &Path, session: Option<&str>) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for day in recent_day_dirs(root) {
+        for entry in fs::read_dir(&day).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("rollout-") || !name.ends_with(".jsonl") {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            if best.as_ref().is_some_and(|(t, _)| *t >= modified) {
+                continue;
+            }
+            let matches = match session {
+                Some(id) => name.ends_with(&format!("{id}.jsonl")),
+                None => session_cwd(&path).is_some_and(|c| c == cwd),
+            };
+            if matches {
+                best = Some((modified, path));
+            }
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// Context, session tokens and rate limits from a Codex rollout log.
+pub fn codex_usage(path: &Path) -> Option<Value> {
+    let root = home("CODEX_HOME", ".codex")?;
+    let bytes = tail(path, &root.join("sessions"))?;
+    Some(codex_tail(&bytes, now_secs())).filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+}
+
 pub fn enrich(source: &str, event: &mut Value) {
     let event_name = event["hook_event_name"].as_str();
     let Some(path) = event["transcript_path"].as_str().filter(|p| p.len() < 4096) else {
@@ -231,5 +322,47 @@ mod tests {
         assert_eq!(sample["seven_day"]["used_percentage"], 5);
         assert_eq!(sample["seven_day"]["resets_at"], 99);
         assert_eq!(window_key(0), None);
+    }
+
+    #[test]
+    fn finds_codex_rollouts_by_session_or_cwd() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12/03");
+        fs::create_dir_all(&day).unwrap();
+        let meta = |cwd: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"session_meta","payload":{"id":"x","cwd":cwd}})
+            )
+        };
+        fs::write(
+            day.join("rollout-2026-12-03T10-00-00-aaaa.jsonl"),
+            meta("/repo/a"),
+        )
+        .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(
+            day.join("rollout-2026-12-03T11-00-00-bbbb.jsonl"),
+            meta("/repo/b"),
+        )
+        .unwrap();
+        let sessions = home.path().join("sessions");
+        let found = |cwd: &str, s| {
+            find_rollout_in(&sessions, Path::new(cwd), s)
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        };
+        assert_eq!(
+            found("/repo/a", None).as_deref(),
+            Some("rollout-2026-12-03T10-00-00-aaaa.jsonl")
+        );
+        assert_eq!(
+            found("/repo/b", None).as_deref(),
+            Some("rollout-2026-12-03T11-00-00-bbbb.jsonl")
+        );
+        assert_eq!(
+            found("/other", Some("aaaa")).as_deref(),
+            Some("rollout-2026-12-03T10-00-00-aaaa.jsonl")
+        );
+        assert_eq!(found("/other", None), None);
     }
 }

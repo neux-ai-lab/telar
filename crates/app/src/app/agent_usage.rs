@@ -5,6 +5,17 @@ use futures::{SinkExt, channel::mpsc};
 use telarterm_agents::state::{AgentUsage, Quota};
 use telarterm_workspace::usage::{StoredQuota, TokenSample, TokenTotals, UsageLedger};
 
+/// Terminal, session cwd, session id, and the log read last time.
+type CodexTarget = (
+    i64,
+    PathBuf,
+    Option<String>,
+    Option<(PathBuf, std::time::SystemTime)>,
+);
+
+/// How often running Codex logs are checked for new usage.
+const CODEX_POLL: Duration = Duration::from_secs(5);
+
 const SOURCES: [&str; 3] = ["claude", "codex", "opencode"];
 
 /// Account-wide rate limits for one agent CLI.
@@ -275,6 +286,84 @@ impl Telar {
         {
             eprintln!("telar: agent usage queue unavailable");
         }
+    }
+
+    /// Reads context and limits straight from each running Codex session's log,
+    /// so they show even without hooks or between hook events.
+    pub(super) fn refresh_codex_usage(&mut self, cx: &mut Context<Self>) {
+        if self.codex_poll.elapsed() < CODEX_POLL || self.codex_polling {
+            return;
+        }
+        let targets: Vec<CodexTarget> = self
+            .terms
+            .iter()
+            .filter(|(_, term)| {
+                term.tracker
+                    .agent_id
+                    .as_deref()
+                    .and_then(|id| self.registry.get(id))
+                    .is_some_and(|def| def.hook.as_deref() == Some("codex"))
+            })
+            .map(|(id, term)| {
+                let cwd = term
+                    .tracker
+                    .reported_cwd
+                    .clone()
+                    .or_else(|| term.agent_cwd.clone())
+                    .unwrap_or_else(|| term.cwd.clone());
+                (
+                    *id,
+                    cwd,
+                    term.tracker.session_id().map(str::to_owned),
+                    self.codex_rollouts.get(id).cloned(),
+                )
+            })
+            .collect();
+        self.codex_poll = std::time::Instant::now();
+        if targets.is_empty() {
+            self.codex_rollouts.clear();
+            return;
+        }
+        self.codex_polling = true;
+        cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_spawn(async move {
+                    targets
+                        .into_iter()
+                        .filter_map(|(id, cwd, session, last)| {
+                            let path = telarterm_hooks::telemetry::find_codex_rollout(
+                                &cwd,
+                                session.as_deref(),
+                            )?;
+                            let modified =
+                                std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
+                            // Unchanged log: nothing new to read.
+                            if last.as_ref() == Some(&(path.clone(), modified)) {
+                                return Some((id, path, modified, None));
+                            }
+                            let usage = telarterm_hooks::telemetry::codex_usage(&path);
+                            Some((id, path, modified, usage))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.codex_polling = false;
+                let mut changed = false;
+                for (id, path, modified, usage) in results {
+                    this.codex_rollouts.insert(id, (path, modified));
+                    let Some(usage) = usage else { continue };
+                    if let Some(term) = this.terms.get_mut(&id) {
+                        changed |= term.tracker.apply_usage(&usage);
+                    }
+                    this.observe_agent_quotas(id, "codex");
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Shares the limits an agent just reported with every terminal running

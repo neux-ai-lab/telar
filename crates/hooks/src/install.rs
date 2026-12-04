@@ -537,18 +537,59 @@ fn parse_json(input: &str) -> Result<Value> {
     }
 }
 
+/// Flag after which a wrapped user status line command follows.
+pub const STATUSLINE_THEN: &str = "--then";
+
+/// Splits a Telar status line command into (hook binary part, wrapped user
+/// command). Returns None for commands Telar does not own.
+fn parse_statusline(value: &str) -> Option<Option<String>> {
+    let prefix_end =
+        value.find("/telar-hook' claude-statusline")? + "/telar-hook' claude-statusline".len();
+    if !value.starts_with('\'') {
+        return None;
+    }
+    let rest = value[prefix_end..].trim_start();
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let quoted = rest.strip_prefix(STATUSLINE_THEN)?.trim_start();
+    Some(Some(unquote(quoted)?))
+}
+
+/// Inverse of [`quote`] for one single-quoted shell word.
+fn unquote(word: &str) -> Option<String> {
+    let inner = word.strip_prefix('\'')?.strip_suffix('\'')?;
+    let text = inner.replace("'\\''", "'");
+    // Any other bare quote means this was not produced by `quote`.
+    (!text.is_empty() && quote(Path::new(&text)) == word).then_some(text)
+}
+
+/// The status line command Telar installs; a user's own command keeps
+/// running after Telar reads the data.
+fn statusline_command(hook: &Path, wrapped: Option<&str>) -> String {
+    match wrapped {
+        None => command(hook, "claude-statusline"),
+        Some(user) => format!(
+            "{} {STATUSLINE_THEN} {}",
+            command(hook, "claude-statusline"),
+            quote(Path::new(user))
+        ),
+    }
+}
+
 pub fn claude_usage_status(path: &Path, hook: &Path) -> Option<Status> {
     let root = parse_json(&read_optional(path).ok()?).ok()?;
     match root.get("statusLine") {
         None => Some(Status::NotInstalled),
         Some(line) if line["type"] == "command" => {
             let existing = line["command"].as_str()?;
-            if existing == command(hook, "claude-statusline") {
-                Some(Status::Installed)
-            } else if owned_command(existing, "claude-statusline") {
-                Some(Status::UpdateAvailable)
-            } else {
-                None
+            match parse_statusline(existing) {
+                Some(wrapped) if existing == statusline_command(hook, wrapped.as_deref()) => {
+                    Some(Status::Installed)
+                }
+                Some(_) => Some(Status::UpdateAvailable),
+                // A custom status line is wrapped, not replaced.
+                None => Some(Status::NotInstalled),
             }
         }
         Some(_) => None,
@@ -560,22 +601,27 @@ pub fn install_claude_usage(path: &Path, hook: &Path) -> Result<Outcome> {
     let root = root
         .as_object_mut()
         .context("settings.json is not an object")?;
-    let command = command(hook, "claude-statusline");
     if let Some(line) = root.get_mut("statusLine") {
-        let existing = line["command"].as_str().unwrap_or_default();
         anyhow::ensure!(
-            line["type"] == "command"
-                && (existing == command || owned_command(existing, "claude-statusline")),
+            line["type"] == "command",
             "existing Claude status line was left unchanged"
         );
+        let existing = line["command"].as_str().unwrap_or_default().to_owned();
+        let wrapped = match parse_statusline(&existing) {
+            Some(wrapped) => wrapped,
+            None if existing.trim().is_empty() => None,
+            None => Some(existing.clone()),
+        };
+        let command = statusline_command(hook, wrapped.as_deref());
         if existing == command {
             return Ok(Outcome::AlreadyInstalled);
         }
+        backup(path)?;
         line["command"] = json!(command);
     } else {
         root.insert(
             "statusLine".into(),
-            json!({ "type": "command", "command": command }),
+            json!({ "type": "command", "command": statusline_command(hook, None) }),
         );
     }
     write_config(path, &(serde_json::to_string_pretty(root)? + "\n"))?;
@@ -738,10 +784,46 @@ mod tests {
             install_claude_usage(&path, hook).unwrap(),
             Outcome::AlreadyInstalled
         );
-        let custom = r#"{"statusLine":{"type":"command","command":"my-status"}}"#;
+        // A custom status line is wrapped: Telar reads the data, the user's
+        // command still draws the bar.
+        let custom = r#"{"statusLine":{"type":"command","command":"bash ~/it's.sh"}}"#;
         std::fs::write(&path, custom).unwrap();
-        assert_eq!(claude_usage_status(&path, hook), None);
-        assert!(install_claude_usage(&path, hook).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), custom);
+        assert_eq!(claude_usage_status(&path, hook), Some(Status::NotInstalled));
+        assert_eq!(
+            install_claude_usage(&path, hook).unwrap(),
+            Outcome::Installed
+        );
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let installed = saved["statusLine"]["command"].as_str().unwrap();
+        assert_eq!(
+            parse_statusline(installed),
+            Some(Some("bash ~/it's.sh".into()))
+        );
+        assert_eq!(claude_usage_status(&path, hook), Some(Status::Installed));
+        assert_eq!(
+            install_claude_usage(&path, hook).unwrap(),
+            Outcome::AlreadyInstalled
+        );
+        // A moved binary keeps the wrapped command.
+        let moved = Path::new("/new/place/telar-hook");
+        assert_eq!(
+            claude_usage_status(&path, moved),
+            Some(Status::UpdateAvailable)
+        );
+        install_claude_usage(&path, moved).unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            parse_statusline(saved["statusLine"]["command"].as_str().unwrap()),
+            Some(Some("bash ~/it's.sh".into()))
+        );
+        // The shell sees the wrapped command as one argument.
+        let out = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                &format!("printf '%s|' {}", quote(Path::new("bash ~/it's.sh"))),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), "bash ~/it's.sh|");
     }
 }
