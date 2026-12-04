@@ -88,15 +88,15 @@ def check_composer_autosuggestion():
         draft = "echo telar-inline-sugg"
         env = dict(os.environ, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
                    TELAR_DUMP_AFTER="3500",
-                   TELAR_DEBUG_OPS=f"key:escape,input:{line},type:{draft},key:tab")
+                   TELAR_DEBUG_OPS=f"key:escape,input:{line},type:{draft},key:right")
         env.pop("TELAR_AUTORUN", None)
         output = subprocess.run([str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
                                 check=True, text=True, capture_output=True, timeout=20).stdout
         assert f'composer text="{line}" menu_open=false' in output, output
         with sqlite3.connect(Path(directory) / "telar.db") as conn:
             saved = conn.execute("SELECT command FROM command_history").fetchall()
-        assert saved == [(line,)], saved  # Tab fills the draft; it never executes a second command.
-    print("PASS: Tab accepts a live history suggestion in the composer without executing it")
+        assert saved == [(line,)], saved  # The arrow fills the draft; it never executes a second command.
+    print("PASS: Right Arrow accepts a live history suggestion in the composer without executing it")
 
 
 def check_appearance():

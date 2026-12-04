@@ -479,7 +479,7 @@ impl Telar {
                                         && !ai
                                         && !self.completion.menu.open
                                         && self.command_input.read(cx).has_ghost(),
-                                    |d| d.child(div().flex_shrink_0().child(kbd("Tab"))),
+                                    |d| d.child(div().flex_shrink_0().child(kbd("→"))),
                                 )
                                 .child(
                                     div()

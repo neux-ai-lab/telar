@@ -35,20 +35,21 @@ It also detects Rust, Node.js, Python, and Go from markers in the nearest projec
 
 | Key | Action |
 |---|---|
-| Tab | Accept the visible inline suggestion without running it. If none is visible, complete a single match/common prefix or open the menu. In the menu: insert the selected suggestion |
+| Tab | Open the list of completion choices without changing the draft |
 | ⌃Space or ⇧Tab (menu closed) | Show completion choices without changing the draft |
 | ↑ / ↓ · ⌃P / ⌃N · ⇧Tab | Move in the menu |
 | Enter | Menu open: run the highlighted item when it is runnable (checkout, `cd`, scripts, hosts, `kill`), else complete it; otherwise send to the terminal |
 | ⌥Enter | Secondary action of the highlighted item (open as worktree, run in a new terminal, open in Zed, `RUST_LOG=debug`, go to terminal) |
-| → / ← · ⌘. | Open / close the detail panel, or toggle it with ⌘. (also opens after hovering over a completion for 500 ms) |
+| ⌘. · ← | Toggle the detail panel, or close it with ←. Hovering for 500 ms also opens it |
 | ⌘I or ✦ | Switch the composer between Command and AI mode (AI mode sends the prompt to the first installed agent, e.g. `claude '…'`) |
 | Esc | Close the detail panel first, then close the menu |
-| → / End | Accept the ghost suggestion (⌥→: one word) |
+| → | Insert the selected menu item or accept the inline suggestion without running it |
+| End · ⌥→ | Accept the inline suggestion at end of line · accept one word |
 | ↑ / ↓ (empty draft) | Browse history |
 | ⌃R | Search history |
 | ⌃C | Clear the draft (empty draft: send ⌃C to the shell) |
 
-The detail panel opens by default with the completion menu once a suggestion is selected. Use **Hide details** or **Details** in the footer to toggle it, or click outside the menu to dismiss both. Single matches with details (such as a Git branch) open the menu before you accept them; directory matches still complete directly so you can keep drilling down.
+The detail panel opens by default with the completion menu once a suggestion is selected. Use **Hide details** or **Details** in the footer to toggle it, or click outside the menu to dismiss both. Even a single match is shown when opening the menu with Tab. Press → to accept it; accepting a directory lets you keep drilling down.
 
 Ghost text prefers a whole-line history match (same directory, frequent, recent and successful runs rank higher), then the top completion. Sources: commands on the session's PATH and builtins, aliases, `$VARIABLES` (names only), paths (`.gitignore`d entries last), Carapace subcommands/flags/values, agent CLIs from `agents.toml` (`[agent.completions]`) and resumable Claude sessions (`claude --resume <Tab>`). Commands are highlighted green/red by whether they exist in that terminal's session; flags, quoted strings, variables, paths, and shell operators use distinct theme-aware colors. `TELAR_DEBUG_COMPLETE=1` prints per-provider timings to stderr.
 

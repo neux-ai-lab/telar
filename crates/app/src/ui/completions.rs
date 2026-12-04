@@ -200,7 +200,7 @@ impl Telar {
                     .text_color(c(ui::muted()))
                     .child(d)
             }))
-            .when(selected, |d| d.child(key_hint("Tab")))
+            .when(selected, |d| d.child(key_hint("→")))
             .on_hover(
                 cx.listener(move |this, hovered: &bool, _, cx| this.hover_row(i, *hovered, cx)),
             )
@@ -457,9 +457,11 @@ impl Telar {
                     .gap(px(14.))
                     .overflow_hidden()
                     .child(hint("↑↓", "navigate"))
-                    .when(history, |d| d.child(hint("⌃R", "next")))
+                    .when(history, |d| {
+                        d.child(hint("⌃R", "next")).child(hint("→", "complete"))
+                    })
                     .when(!history, |d| {
-                        d.child(hint("Tab", "complete"))
+                        d.child(hint("→", "complete"))
                             .child(hint("↵", "run"))
                             .when(detail, |d| d.child(hint("⌥↵", "secondary action")))
                     })
@@ -480,7 +482,7 @@ impl Telar {
                         .cursor_pointer()
                         .text_color(c(ui::blue()))
                         .hover(|s| s.bg(theme::glass(0.08)))
-                        .child(key_hint(if detail { "←" } else { "→" }))
+                        .child(key_hint("⌘."))
                         .child(if detail { "Hide details" } else { "Details" })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -741,7 +743,7 @@ mod tests {
 
         cx.simulate_keystrokes("left");
         assert_eq!(menu_state(cx), (true, false, 0));
-        cx.simulate_keystrokes("right");
+        cx.simulate_keystrokes("cmd-.");
         assert_eq!(menu_state(cx), (true, true, 0));
         cx.simulate_keystrokes("cmd-.");
         assert_eq!(menu_state(cx), (true, false, 0));
@@ -788,7 +790,7 @@ mod tests {
             });
             telar
         });
-        cx.simulate_keystrokes("ctrl-space");
+        cx.simulate_keystrokes("tab");
         assert_eq!(menu_state(cx), (true, true, 0));
         cx.update(|_, cx| assert_eq!(telar.read(cx).command_input.read(cx).text(), draft));
 
@@ -799,6 +801,8 @@ mod tests {
         cx.simulate_click(toggle.center(), Modifiers::none());
         assert_eq!(menu_state(cx), (true, true, 0));
         cx.simulate_keystrokes("tab");
+        assert_eq!(menu_state(cx), (true, true, 0));
+        cx.simulate_keystrokes("right");
         assert_eq!(menu_state(cx), (false, false, 0));
         cx.update(|_, cx| {
             assert_eq!(

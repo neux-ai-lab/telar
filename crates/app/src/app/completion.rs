@@ -501,7 +501,11 @@ impl Telar {
                     self.open_completion_choices(cx);
                 }
             }
-            "tab" if plain => self.tab(cx),
+            "tab" if plain => {
+                if !open {
+                    self.open_completion_choices(cx);
+                }
+            }
             "down" if open && plain => self.move_selection(1, cx),
             "up" if open && plain => self.move_selection(-1, cx),
             "n" if open && m.control => self.move_selection(1, cx),
@@ -512,7 +516,10 @@ impl Telar {
             }
             "escape" if open && showing_detail => self.set_detail(false, cx),
             "escape" if open => self.close_menu(cx),
-            "right" if open && plain && !m.shift => self.set_detail(true, cx),
+            "right" if open && plain && !m.shift => {
+                // Insert a suggestion, never run the corresponding action.
+                self.accept(self.completion.menu.selected, cx);
+            }
             "left" if open && plain && !m.shift && detail => self.set_detail(false, cx),
             "." if open && m.platform && !m.alt && !m.control => self.set_detail(!detail, cx),
             "right" | "end" if !open && plain && self.command_input.read(cx).has_ghost() => {
@@ -860,48 +867,18 @@ impl Telar {
         }
     }
 
-    /// Accept exactly what the composer shows; otherwise keep token completion and menu fallback.
-    fn tab(&mut self, cx: &mut Context<Self>) {
-        let items = &self.completion.response.items;
-        if self.completion.menu.open {
-            let selected = self.completion.menu.selected;
-            if selected < items.len() {
-                self.accept(selected, cx);
-            }
-            // Tab only edits the draft. Context actions use Enter or their own shortcut.
-            return;
-        }
-        if self.command_input.read(cx).has_ghost() {
-            return self.accept_ghost(false, cx);
-        }
-        let single_with_detail = matches!(items.as_slice(), [item]
-            if item.candidate.detail.is_some() && item.candidate.kind != Kind::Directory);
-        if items.len() == 1 && self.completion.response.pending == 0 {
-            if !single_with_detail {
-                return self.accept(0, cx);
-            }
-            // Keep the draft intact so the user can inspect the sole match
-            // before accepting it. All providers have already answered.
-            self.completion.menu = MenuState::opened();
-            let response = std::mem::take(&mut self.completion.response);
-            return self.apply_response(response, cx);
-        }
-        if !single_with_detail && let Some(prefix) = telarterm_complete::rank::common_prefix(items)
-        {
-            let range = items[0].replace.clone();
-            let typed = self.command_input.read(cx).text().get(range.clone());
-            if typed.is_some_and(|t| prefix.len() > t.len() && prefix.starts_with(t)) {
-                self.completion.menu = MenuState::opened();
-                self.command_input
-                    .update(cx, |input, cx| input.replace_range(range, &prefix, cx));
-                return;
-            }
-        }
-        self.open_completion_choices(cx);
-    }
-
     fn open_completion_choices(&mut self, cx: &mut Context<Self>) {
         let response = &self.completion.response;
+        if response.items.is_empty() && response.ghost.is_some() {
+            // History can offer a whole-line suggestion even if no token
+            // providers know about the unfinished argument.
+            self.completion.menu = MenuState {
+                history: true,
+                ..MenuState::opened()
+            };
+            self.composer_changed(cx);
+            return;
+        }
         if response.items.is_empty() && response.pending == 0 {
             return;
         }
