@@ -18,30 +18,16 @@ fn remaining_color(remaining: f64) -> u32 {
     }
 }
 
-/// Unix seconds, for quota reset checks.
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-/// Account limits worth showing, with when each one resets.
-fn quota_rows(quotas: AccountQuotas, now: u64) -> Vec<(&'static str, f64, Option<String>)> {
+/// Account limits worth showing. Windows that already reset are dropped
+/// upstream; no countdown is shown.
+fn quota_rows(quotas: AccountQuotas) -> Vec<(&'static str, f64)> {
     [
         ("Session (5h)", quotas.five_hour),
         ("Daily", quotas.one_day),
         ("Weekly", quotas.seven_day),
     ]
     .into_iter()
-    .filter_map(|(label, quota)| {
-        let q = quota?;
-        let resets = q
-            .resets_at
-            .filter(|at| *at > now)
-            .map(|at| format!("resets in {}", elapsed(at - now)));
-        Some((label, q.remaining, resets))
-    })
+    .filter_map(|(label, quota)| Some((label, quota?.remaining)))
     .collect()
 }
 
@@ -73,7 +59,7 @@ struct AgentSummary {
     branch: Option<String>,
     pid: Option<u32>,
     context: Option<f64>,
-    quotas: Vec<(&'static str, f64, Option<String>)>,
+    quotas: Vec<(&'static str, f64)>,
     tokens: Vec<(&'static str, String)>,
     cost: Option<f64>,
     subs: Vec<(String, bool)>,
@@ -87,7 +73,6 @@ impl Telar {
     ) -> impl IntoElement {
         let agents = self.ordered_agents(ws);
         let selected = self.inspected_agent(ws);
-        let now = unix_now();
         div()
             .flex()
             .flex_col()
@@ -151,7 +136,7 @@ impl Telar {
                     branch,
                     pid: tracker.pid,
                     context: tracker.usage.context,
-                    quotas: quota_rows(account, now),
+                    quotas: quota_rows(account),
                     cost: tracker.usage.cost_usd,
                     tokens: [
                         ("Session", session_tokens),
@@ -326,7 +311,6 @@ impl Telar {
         let entry = self.terms.get(&id)?;
         let tracker = &entry.tracker;
         let usage = &tracker.usage;
-        let now = unix_now();
         let name = entry
             .agent_name(&self.registry)
             .map(str::to_string)
@@ -435,9 +419,9 @@ impl Telar {
         let usage_card = (!usage_rows.is_empty()).then(|| panel_card("Usage").children(usage_rows));
 
         // Provider quotas that are still current.
-        let quotas: Vec<_> = quota_rows(self.agent_quotas(entry), now)
+        let quotas: Vec<_> = quota_rows(self.agent_quotas(entry))
             .into_iter()
-            .map(|(label, remaining, resets)| meter_row(label, remaining, resets))
+            .map(|(label, remaining)| meter_row(label, remaining, None))
             .collect();
         // Claude only reports context and limits through its status line.
         let is_claude = tracker
@@ -656,7 +640,7 @@ impl Render for AgentHoverCard {
             .children(
                 s.quotas
                     .iter()
-                    .map(|(label, remaining, resets)| meter_row(label, *remaining, resets.clone())),
+                    .map(|(label, remaining)| meter_row(label, *remaining, None)),
             )
             .when(s.quotas.is_empty(), |d| {
                 d.child(kv("Limits", "Not reported".into()))
