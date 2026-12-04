@@ -75,7 +75,8 @@ impl Telar {
         let multi = ws.panes.len() > 1;
         let panes = ws.panes.iter().enumerate().filter_map(|(i, id)| {
             let e = self.terms.get(id)?;
-            Some(
+            let terminal = *id;
+            Some(attachments::file_drop_target(
                 div()
                     .id(("pane", i as u64))
                     .group("pane")
@@ -99,7 +100,9 @@ impl Telar {
                                 })),
                         )
                     }),
-            )
+                Some(terminal),
+                cx,
+            ))
         });
         div()
             .flex_1()

@@ -93,6 +93,19 @@ impl Telar {
                 TerminalEvent::Exited => this.close_terminal(id, window, cx),
                 TerminalEvent::TitleChanged | TerminalEvent::Bell => cx.notify(),
                 TerminalEvent::Activity => this.refresh_interactive(id, window, cx),
+                TerminalEvent::PasteRequest => {
+                    // A program reading the keyboard gets the paste; otherwise it
+                    // goes to the composer, like typed keys.
+                    let target = if this.takes_raw_keys(id) {
+                        crate::app::attachments::PasteTarget::Terminal(id)
+                    } else {
+                        if this.active_ws().and_then(|ws| ws.active_terminal()) != Some(id) {
+                            this.show_terminal(id, window, cx);
+                        }
+                        crate::app::attachments::PasteTarget::Composer
+                    };
+                    this.paste_into(target, window, cx);
+                }
                 TerminalEvent::InputRedirect(text) => {
                     let text = text.clone();
                     if this.active_ws().and_then(|ws| ws.active_terminal()) != Some(id) {

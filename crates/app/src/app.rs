@@ -1,6 +1,7 @@
 //! Root state: workspaces, terminals, agent trackers, ports.
 pub(crate) mod agent_usage;
 mod appearance;
+pub(crate) mod attachments;
 pub(crate) mod background;
 pub mod completion;
 mod operations;
@@ -121,6 +122,9 @@ pub struct Telar {
     pub modal: Option<Modal>,
     pub banner: Option<(bool, String)>,
     pub toasts: Vec<background::Toast>,
+    /// Files or a pasted image waiting for ↵ (insert paths) or Esc.
+    pub attachments: Option<attachments::Attachments>,
+    pub attachment_focus: gpui::FocusHandle,
     next_toast: u64,
     /// Last notified state per terminal, to drop duplicates.
     last_notified: HashMap<i64, (AgentState, std::time::Instant)>,
@@ -287,7 +291,11 @@ impl Telar {
             .and_then(|p| p.parent().map(|d| d.join("telar-hook")))
             .unwrap_or_else(|| PathBuf::from("telar-hook"));
 
-        let command_input = cx.new(|cx| TextInput::new("Type a command…", "", cx));
+        let command_input = cx.new(|cx| {
+            let mut input = TextInput::new("Type a command…", "", cx);
+            input.set_rich_paste(true);
+            input
+        });
         let palette_input =
             cx.new(|cx| TextInput::new("Search commands, workspaces, ports…", "", cx));
         let palette_subs = vec![
@@ -299,6 +307,7 @@ impl Telar {
                     InputEvent::Submit(_) => this.run_first_command(window, cx),
                     InputEvent::Cancel => this.close_commands(window, cx),
                     InputEvent::Changed => this.palette_selected = 0,
+                    InputEvent::PasteRequest => {}
                 },
             ),
         ];
@@ -348,6 +357,9 @@ impl Telar {
                 }
                 InputEvent::Cancel => this.focus_active_pane(window, cx),
                 InputEvent::Changed => this.composer_changed(cx),
+                InputEvent::PasteRequest => {
+                    this.paste_into(attachments::PasteTarget::Composer, window, cx)
+                }
                 _ => {}
             },
         );
@@ -382,6 +394,8 @@ impl Telar {
             agent_usage_totals: HashMap::new(),
             agent_quotas: HashMap::new(),
             toasts: Vec::new(),
+            attachments: None,
+            attachment_focus: cx.focus_handle(),
             next_toast: 0,
             last_notified: HashMap::new(),
             ports: vec![],
@@ -453,6 +467,7 @@ impl Telar {
             async {}
         }));
         this.start_agent_usage(usage_path, cx);
+        this.prune_pasted_images(cx);
         this.start_hook_server(server, events, window, cx);
         this.start_monitor(window, cx);
         this.activate_workspace(active, window, cx);

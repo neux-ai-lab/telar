@@ -24,7 +24,7 @@ impl Telar {
             |this, _input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Submit(text) => this.submit_modal(text.clone(), window, cx),
                 InputEvent::Cancel => this.dismiss_modal(window, cx),
-                InputEvent::Changed => {}
+                InputEvent::Changed | InputEvent::PasteRequest => {}
             },
         );
         window.focus(&input.focus_handle(cx));

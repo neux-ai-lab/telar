@@ -4,6 +4,7 @@ mod assets;
 mod input;
 mod monitor;
 mod notify;
+mod pasteboard;
 mod settings;
 mod startup;
 mod theme;
@@ -133,7 +134,8 @@ fn main() -> anyhow::Result<()> {
 }
 
 /// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup;
-/// `type:<text>` types into the composer and `key:<keystroke>` dispatches a key.
+/// `type:<text>` types into the composer, `key:<keystroke>` dispatches a key and
+/// `drop:<path>` drops a file on the active pane.
 fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx: &mut App) {
     let Ok(ops) = std::env::var("TELAR_DEBUG_OPS") else {
         return;
@@ -180,6 +182,20 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                             t.focus_active_pane(window, cx);
                             t.command_input
                                 .update(cx, |input, cx| input.insert(text, cx));
+                        }
+                        ("drop", path) => {
+                            let term = t.active_ws().and_then(|ws| ws.active_terminal());
+                            t.drop_paths(term, &[std::path::PathBuf::from(path)], window, cx);
+                            if let Some(a) = &t.attachments {
+                                println!(
+                                    "attachments open items={:?} target={:?}",
+                                    a.items
+                                        .iter()
+                                        .map(|i| (i.path.display().to_string(), i.size, i.is_image))
+                                        .collect::<Vec<_>>(),
+                                    a.target
+                                );
+                            }
                         }
                         ("new_ws", name) => t.add_workspace(name, window, cx),
                         ("close", _) => t.do_close_workspace(t.active, false, window, cx),
@@ -257,6 +273,7 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                         println!("    | {l}");
                     }
                 }
+                println!("attachments_open={}", t.attachments.is_some());
                 for toast in &t.toasts {
                     println!("toast term={} {:?} {:?}", toast.terminal, toast.title, toast.body);
                 }

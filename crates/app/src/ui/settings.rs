@@ -67,6 +67,7 @@ impl Telar {
                 &search,
                 window,
                 |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PasteRequest => {}
                     InputEvent::Changed => this.settings_search_changed(cx),
                     InputEvent::Submit(_) => {
                         if let Some(id) = this
@@ -547,6 +548,35 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(div().flex_1().child("Notify when an agent"))
+                    .children(
+                        [
+                            ("Finishes", NotifyKind::Done),
+                            ("Needs input", NotifyKind::Waiting),
+                            ("Fails", NotifyKind::Error),
+                        ]
+                        .map(|(label, kind)| {
+                            let on = kind.get(self.appearance.notifications);
+                            settings_button(
+                                label,
+                                &if on {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                },
+                            )
+                            .when(on, |d| {
+                                d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .activate(cx, move |this, _, cx| this.toggle_notification(kind, cx))
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .child(div().flex_1().child("Window blur"))
                     .children(
                         [
@@ -576,35 +606,6 @@ impl Telar {
                         )
                     })
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child("Notify when an agent"))
-                    .children(
-                        [
-                            ("Finishes", NotifyKind::Done),
-                            ("Needs input", NotifyKind::Waiting),
-                            ("Fails", NotifyKind::Error),
-                        ]
-                        .map(|(label, kind)| {
-                            let on = kind.get(self.appearance.notifications);
-                            settings_button(
-                                label,
-                                &if on {
-                                    format!("✓ {label}")
-                                } else {
-                                    label.to_string()
-                                },
-                            )
-                            .when(on, |d| {
-                                d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
-                            })
-                            .activate(cx, move |this, _, cx| this.toggle_notification(kind, cx))
-                        }),
-                    ),
-            )
             .child(
                 div()
                     .flex()

@@ -131,7 +131,7 @@ def check_settings_keyboard():
     with tempfile.TemporaryDirectory(prefix="telar-keys-", dir="/tmp") as directory:
         ops = ["settings", "key:shift-tab", "key:enter", "key:tab"]
         ops += ["key:down"] * 4 + ["key:enter"]  # Rosé Pine Dawn
-        ops += ["key:shift-tab"] * 4 + ["key:enter"]  # Agents
+        ops += ["key:shift-tab"] * 7 + ["key:enter"]  # Agents (past the notification toggles)
         ops += ["key:tab", "key:enter"]  # Edit the first agent
         ops += ["key:tab", "key:tab", "key:enter", "key:escape"]  # Apply Indigo and close
         env = dict(os.environ, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
@@ -146,6 +146,7 @@ def check_settings_keyboard():
         prefs = json.loads(value)
         assert prefs["agents"] == {"claude": 0x6D72F0}, prefs
         assert prefs["blur"] == "off", prefs
+        assert prefs["notifications"] == {"done": True, "waiting": True, "error": True}, prefs
     print("PASS: keyboard navigation through theme results, global blur and agent color controls")
 
 

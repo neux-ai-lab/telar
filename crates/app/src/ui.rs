@@ -1,5 +1,6 @@
 //! Rendering: the Telar glass shell (top bar, workspace detail, sessions, agent panel).
 mod agent_hooks;
+mod attachments;
 mod overlays;
 mod palette;
 mod panes;
@@ -466,6 +467,7 @@ impl Render for Telar {
             .children(self.render_commands(cx))
             .children(self.render_agent_hook_picker(cx))
             .children(self.render_toasts(cx))
+            .children(self.render_attachments(cx))
             .children(self.render_modal(cx))
             .children(self.render_settings(cx))
     }

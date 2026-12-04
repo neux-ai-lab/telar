@@ -374,7 +374,7 @@ impl Telar {
         let focused = self.command_input.read(cx).is_focused(window);
         let focus_color = c(if ai { ui::purple() } else { ui::blue() });
 
-        div()
+        attachments::file_drop_target(div(), id, cx)
             .flex_shrink_0()
             .px(px(14.))
             .pt(px(8.))

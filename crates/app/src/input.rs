@@ -16,6 +16,8 @@ pub enum InputEvent {
     Cancel,
     /// Text or cursor changed (typing, IME, paste, programmatic edits).
     Changed,
+    /// ⌘V in an input with rich paste on: the owner reads the clipboard.
+    PasteRequest,
 }
 
 /// Optional presentation over the text: syntax colors and inline ghost text.
@@ -35,6 +37,7 @@ pub struct TextInput {
     selecting: bool,
     tab_stop: bool,
     decorations: Decorations,
+    rich_paste: bool,
 }
 impl EventEmitter<InputEvent> for TextInput {}
 impl Focusable for TextInput {
@@ -57,6 +60,7 @@ impl TextInput {
             selecting: false,
             tab_stop: false,
             decorations: Decorations::default(),
+            rich_paste: false,
         }
     }
     pub fn with_tab_stop(mut self) -> Self {
@@ -126,6 +130,11 @@ impl TextInput {
         self.focus.is_focused(window)
     }
     /// Inserts `text` at the cursor (replacing any selection).
+    /// Lets the owner handle ⌘V (files, images) through [`InputEvent::PasteRequest`].
+    pub fn set_rich_paste(&mut self, on: bool) {
+        self.rich_paste = on;
+    }
+
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
         self.model.replace(None, text, false, None);
         self.changed(cx);
@@ -181,6 +190,11 @@ impl TextInput {
                         self.model.replace(None, "", false, None);
                     }
                 }
+            }
+            "v" if ks.modifiers.platform && self.rich_paste => {
+                cx.stop_propagation();
+                cx.emit(InputEvent::PasteRequest);
+                return;
             }
             "v" if ks.modifiers.platform => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {

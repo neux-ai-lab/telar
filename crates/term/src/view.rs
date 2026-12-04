@@ -36,6 +36,9 @@ pub enum TerminalEvent {
     /// A key was pressed while input is locked: the app should move typing to its own
     /// command field, inserting `text` when the key produced plain text.
     InputRedirect(Option<String>),
+    /// ⌘V: the app decides what the clipboard holds (files, an image, text)
+    /// and calls [`TerminalView::paste_text`] for plain text.
+    PasteRequest,
 }
 
 /// Look & feel shared by all terminals (from the Ghostty config).
@@ -283,8 +286,7 @@ impl TerminalView {
                     }
                 }
                 "v" => {
-                    let text = cx.read_from_clipboard().and_then(|i| i.text());
-                    cx.emit(TerminalEvent::InputRedirect(text));
+                    cx.emit(TerminalEvent::PasteRequest);
                     cx.stop_propagation();
                 }
                 // App shortcuts (⌘T, ⌘D…) keep bubbling.
@@ -321,10 +323,9 @@ impl TerminalView {
         }
     }
 
-    pub fn paste(&self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
-            return;
-        };
+    /// Writes `text` as a paste: bracketed when the program asked for it, so a
+    /// shell or agent never runs pasted lines on its own.
+    pub fn paste_text(&self, text: &str) {
         self.scroll_to_bottom();
         if self.mode().contains(TermMode::BRACKETED_PASTE) {
             let clean = text.replace('\x1b', "");
@@ -355,7 +356,7 @@ impl TerminalView {
                     }
                 }
                 "v" => {
-                    self.paste(cx);
+                    cx.emit(TerminalEvent::PasteRequest);
                     cx.stop_propagation();
                 }
                 "k" => {

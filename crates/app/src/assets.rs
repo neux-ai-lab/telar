@@ -38,6 +38,8 @@ icons!(
     "rocket",
     "zap",
     "star",
+    "file",
+    "image",
 );
 
 pub struct Assets;
