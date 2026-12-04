@@ -8,12 +8,6 @@ Telar is still in development. Features and the interface may change.
 
 ## Install on macOS
 
-### Download the Mac app (.dmg)
-
-Open [Telar Releases](https://github.com/neux-ai-lab/telar/releases) and download
-the `.dmg` listed under **Assets** once it's published. Open the download, drag
-**Telar** into **Applications**, then open it from there.
-
 ### Homebrew
 
 Once the cask is published, open Terminal and run:
@@ -22,9 +16,8 @@ Once the cask is published, open Terminal and run:
 brew install --cask null-ai-lab/tap/telar
 ```
 
-If you don’t have Homebrew, follow the instructions at [brew.sh](https://brew.sh/)
-or use the Mac download above. If the release hasn’t been published yet, you can
-still build Telar using the steps below.
+If you don’t have Homebrew, follow the instructions at [brew.sh](https://brew.sh/).
+If the cask isn’t available yet, you can still build Telar using the steps below.
 
 ### Build it yourself (optional)
 
@@ -70,18 +63,10 @@ the agent you want and sign in using its own instructions first.
 | **Workspaces** | Keep each project’s terminals together. Telar restores your saved workspace layout when you reopen it, but does not resume running processes. |
 | **Split terminals** | Keep your agent, shell, and dev server visible at the same time. |
 | **Git worktrees** | See which checkout a terminal belongs to and switch between branches without mixing their sessions. |
-| **Agent activity** | Spot agents that are running, waiting for input, or finished. Available details vary by agent and by whether its hooks are enabled. |
-| **Command suggestions** | Get suggestions from your command history and current project. Try **Tab** when typing a command or file path. |
+| **Agent activity** | Spot agents that are running, waiting for input, or finished. Open the inspector for token usage, context, and other details when the agent reports them. |
+| **Command suggestions** | Get suggestions from your history and current project. Press **Tab** to see choices and **→** to fill in the selected suggestion without running it. |
 | **Project ports** | See which local ports are open and which terminals belong to them. |
-
-## In preview
-
-The [Settings preview](https://github.com/neux-ai-lab/telar/pull/4) adds live
-themes, adjustable window blur and opacity, and custom colors for agents.
-The console uses colors to distinguish commands, flags, and paths: **Tab**
-opens suggestions and **→** fills in the selected suggestion without running it.
-The agent inspector also shows token and context details as each agent reports
-them. These features depend on the version you install.
+| **Appearance** | Use Settings to switch themes, adjust window blur and opacity, and choose a color for each agent type. |
 
 ## Good to know
 
