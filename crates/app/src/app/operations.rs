@@ -42,6 +42,7 @@ impl Telar {
         &mut self,
         repo: PathBuf,
         text: String,
+        launch: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -64,9 +65,16 @@ impl Telar {
                             .iter()
                             .position(|w| Some(w.rec.id) == workspace_id)
                             && let Some(id) = t.spawn_terminal(idx, path, None, window, cx)
-                            && t.active == idx
                         {
-                            t.show_terminal(id, window, cx);
+                            // "Move to a new worktree": start the same agent CLI there.
+                            if let Some(command) = &launch
+                                && let Some(entry) = t.terms.get(&id)
+                            {
+                                entry.view.read(cx).write_str(&format!("{command}\r"));
+                            }
+                            if t.active == idx {
+                                t.show_terminal(id, window, cx);
+                            }
                         }
                     }
                     Err(e) => t.banner = Some((true, format!("git worktree add failed: {e}"))),
@@ -103,13 +111,16 @@ impl Telar {
                 self.add_workspace(&name, window, cx);
                 return;
             }
-            ModalKind::NewWorktree { ref repo } => {
+            ModalKind::NewWorktree {
+                ref repo,
+                ref launch,
+            } => {
                 if text.is_empty() {
                     self.modal = Some(modal);
                     return;
                 }
-                let repo = repo.clone();
-                self.create_worktree(repo, text, window, cx);
+                let (repo, launch) = (repo.clone(), launch.clone());
+                self.create_worktree(repo, text, launch, window, cx);
             }
             ModalKind::RenameTerminal(id) => {
                 let name = (!text.is_empty()).then_some(text);
@@ -141,53 +152,6 @@ impl Telar {
         }
         self.focus_active_pane(window, cx);
         cx.notify();
-    }
-
-    pub fn remove_worktree(
-        &mut self,
-        repo: PathBuf,
-        wt: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Delete worktree {}?", wt.display()),
-            Some("Runs `git worktree remove`. Fails if there are uncommitted changes."),
-            &["Delete", "Cancel"],
-            cx,
-        );
-        let git = self.git.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(0) {
-                return;
-            }
-            let worktree = wt.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move { git.remove_worktree(&repo, &worktree, false) })
-                .await;
-            let _ = this.update_in(cx, |t, window, cx| {
-                match result {
-                    Ok(()) => {
-                        let ids: Vec<i64> = t
-                            .terms
-                            .iter()
-                            .filter(|(_, e)| e.cwd.starts_with(&wt))
-                            .map(|(id, _)| *id)
-                            .collect();
-                        for id in ids {
-                            t.close_terminal(id, window, cx);
-                        }
-                        t.refresh_repos(true, cx);
-                        t.banner = Some((false, "Worktree deleted".into()));
-                    }
-                    Err(e) => t.banner = Some((true, format!("Could not delete: {e}"))),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     // ---------- ports ----------

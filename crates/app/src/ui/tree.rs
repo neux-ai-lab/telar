@@ -1,9 +1,10 @@
-//! Terminals section: one row per terminal, its repo's worktrees nested below.
+//! Terminals section: one row per working copy (terminals in the same folder
+//! group together), its sessions and its repo's worktrees nested below.
 //! No process or persistence I/O.
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use gpui::{anchored, deferred, relative};
+use gpui::{Animation, AnimationExt, anchored, deferred, ease_out_quint, relative};
 
 use super::*;
 
@@ -45,7 +46,7 @@ pub(super) fn running_label(command: String) -> Div {
         .child(format!("Running: {command}"))
 }
 
-fn tag(text: &'static str) -> Div {
+fn tag(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
         .px_1()
@@ -54,7 +55,7 @@ fn tag(text: &'static str) -> Div {
         .border_color(theme::glass(0.12))
         .text_size(px(10.))
         .text_color(c(ui::muted()))
-        .child(text)
+        .child(text.into())
 }
 
 /// Row actions revealed on hover, drawn over the tag so they cost no width.
@@ -143,12 +144,113 @@ fn row_popover(
 }
 
 pub(super) struct TerminalTree {
+    /// First session of each top-level group, in workspace order.
     pub roots: Vec<i64>,
+    /// Repo → first session of its main-checkout group.
     pub parents: HashMap<PathBuf, i64>,
     listed: Vec<i64>,
+    groups: Vec<Group>,
+}
+
+/// Terminals sharing one working copy: a main checkout, a worktree without
+/// its main checkout open, or a plain folder.
+struct Group {
+    path: PathBuf,
+    repo: Option<PathBuf>,
+    kind: GroupKind,
+    sessions: Vec<i64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupKind {
+    Primary,
+    Worktree,
+    Folder,
+}
+
+/// Vertical line from the parent icon (ending at the last child) plus elbow.
+fn tree_lines(d: Stateful<Div>, first: bool, last: bool) -> Stateful<Div> {
+    let line = theme::glass(0.14);
+    d.when(first, |d| {
+        d.child(
+            div()
+                .absolute()
+                .left(px(15.))
+                .top(px(-6.))
+                .w(px(1.))
+                .h(px(6.))
+                .bg(line),
+        )
+    })
+    .child(
+        div()
+            .absolute()
+            .left(px(15.))
+            .top_0()
+            .w(px(1.))
+            .h(relative(if last { 0.5 } else { 1. }))
+            .bg(line),
+    )
+    .child(
+        div()
+            .absolute()
+            .left(px(15.))
+            .top(relative(0.5))
+            .w(px(8.))
+            .h(px(1.))
+            .bg(line),
+    )
+}
+
+/// Small filled square: a terminal session.
+fn session_mark(selected: bool) -> Div {
+    div()
+        .flex_shrink_0()
+        .size(px(7.))
+        .rounded(px(1.5))
+        .bg(c(if selected { ui::blue() } else { ui::muted() }))
 }
 
 impl Telar {
+    /// Pulse over a row whose terminal just arrived: a blue glow and a left
+    /// accent that fade out. The id carries the flash number so each new
+    /// arrival restarts it.
+    fn flash_overlay(&self, ids: &[i64]) -> Option<impl IntoElement + use<>> {
+        let (_, seq) = ids
+            .iter()
+            .filter_map(|id| self.tree_flash.get(id))
+            .filter(|(at, _)| at.elapsed() < worktrees::TREE_FLASH)
+            .max_by_key(|(at, _)| *at)?;
+        let blue = c(ui::blue());
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(7.))
+                .border_1()
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .bottom(px(5.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(blue),
+                )
+                .with_animation(
+                    ("tree-flash", *seq),
+                    Animation::new(worktrees::TREE_FLASH).with_easing(ease_out_quint()),
+                    move |d, t| {
+                        let fade = 1. - t;
+                        d.bg(blue.opacity(0.28 * fade))
+                            .border_color(blue.opacity(0.75 * fade))
+                            .opacity(fade)
+                    },
+                ),
+        )
+    }
+
     fn set_hovered_row(&mut self, key: &str, hovered: bool, cx: &mut Context<Self>) {
         if hovered && self.hovered_row.as_deref() != Some(key) {
             self.hovered_row = Some(key.to_string());
@@ -181,62 +283,149 @@ impl Telar {
             .is_none_or(|w| w.is_main)
     }
 
-    fn terminal_row(&self, id: i64, selected: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let Some(e) = self.terms.get(&id) else {
-            return div().id(("term-row", id as u64));
+    /// The idle shell's name, for sessions with nothing running.
+    fn shell_name(&self) -> String {
+        let program = match &self.config.command {
+            Some((program, _)) => program.clone(),
+            None => std::env::var("SHELL").unwrap_or_default(),
         };
-        let (cwd, branch) = self.terminal_context(id);
-        let place = self.locate(id);
-        let in_worktree = place
-            .as_ref()
-            .is_some_and(|(repo, wi)| !self.is_main_wt(repo, *wi));
-        let repo = place.map(|(repo, _)| repo);
-        // A main checkout that has worktrees is the repo's primary.
-        let has_worktrees = repo
+        program
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("shell")
+            .to_string()
+    }
+
+    /// A session is named by what runs in it: `bun test --watch`, `claude`,
+    /// `nvim`, else the shell. A name the user gave wins.
+    fn session_name(&self, id: i64) -> String {
+        let Some(e) = self.terms.get(&id) else {
+            return "?".into();
+        };
+        if let Some(name) = &e.rec.name {
+            return name.clone();
+        }
+        if let Some(command) = &e.running_command {
+            return command.clone();
+        }
+        if let Some(fg) = &e.fg {
+            return fg
+                .args
+                .first()
+                .map(|a| a.rsplit('/').next().unwrap_or(a).to_string())
+                .unwrap_or_else(|| fg.name.clone());
+        }
+        self.shell_name()
+    }
+
+    fn short_path(path: &Path) -> String {
+        let home = dirs::home_dir().unwrap_or_default();
+        path.strip_prefix(&home)
+            .map(|p| format!("~/{}", p.display()))
+            .unwrap_or_else(|_| path.display().to_string())
+    }
+
+    fn group_row(
+        &self,
+        group: &Group,
+        active: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let first = group.sessions[0];
+        let single = group.sessions.len() == 1;
+        let n = group.sessions.len();
+        // With several sessions the selection sits on the session, not here.
+        let selected = single && active == Some(first);
+        let (cwd, branch) = if single {
+            self.terminal_context(first)
+        } else {
+            (
+                Self::short_path(&group.path),
+                self.terminal_context(first).1,
+            )
+        };
+        let has_worktrees = group
+            .repo
             .as_ref()
             .and_then(|r| self.repos.get(r))
             .is_some_and(|wts| wts.iter().any(|w| !w.is_main));
-        let hover_key = format!("t:{id}");
+        let label = match (group.kind, n) {
+            (GroupKind::Primary, 1) if has_worktrees => Some("primary".to_string()),
+            (GroupKind::Primary, 1) => None,
+            (GroupKind::Primary, n) => Some(format!("primary · {n}")),
+            (GroupKind::Worktree, 1) => Some("worktree".to_string()),
+            (GroupKind::Worktree, n) => Some(format!("worktree · {n}")),
+            (GroupKind::Folder, 1) => None,
+            (GroupKind::Folder, n) => Some(format!("{n} sessions")),
+        };
+        // Clicking a multi-session parent opens the agent's session, else the first.
+        let target = group
+            .sessions
+            .iter()
+            .copied()
+            .find(|id| {
+                self.terms
+                    .get(id)
+                    .is_some_and(|e| e.tracker.agent_id.is_some())
+            })
+            .unwrap_or(first);
+        let hover_key = format!("g:{}", group.path.display());
         let popover = (self.hovered_row.as_deref() == Some(hover_key.as_str())).then(|| {
-            let process = e
-                .agent_name(&self.registry)
-                .map(str::to_string)
-                .or_else(|| e.running_command.clone())
-                .unwrap_or_else(|| "shell".into());
-            // Same rule as the row chip: no worktrees, no kind line.
-            let kind = if in_worktree {
-                Some((icons::GIT_FORK, "Worktree"))
-            } else if has_worktrees {
-                Some((icons::GIT_BRANCH, "Primary"))
+            let process = if single {
+                self.session_name(first)
             } else {
-                None
+                format!("{n} sessions")
             };
-            let kind = kind.map(|(kind_icon, kind)| {
+            let kind = match group.kind {
+                GroupKind::Worktree => Some((icons::GIT_FORK, "Worktree")),
+                GroupKind::Primary if has_worktrees || !single => {
+                    Some((icons::GIT_BRANCH, "Primary"))
+                }
+                _ => None,
+            }
+            .map(|(kind_icon, kind)| {
                 let label = match &branch {
                     Some(branch) => format!("{kind} · {branch}"),
                     None => kind.to_string(),
                 };
                 (kind_icon, label)
             });
-            row_popover(cwd.clone(), Some(process), kind, vec![])
+            row_popover(Self::short_path(&group.path), Some(process), kind, vec![])
         });
-        let rename_name = e.rec.name.clone().unwrap_or_default();
-        let agent_dot = e
-            .tracker
-            .agent_id
-            .is_some()
-            .then(|| glow_dot(c(self.agent_color(e)), 7.));
+        let rename_name = self
+            .terms
+            .get(&first)
+            .and_then(|e| e.rec.name.clone())
+            .unwrap_or_default();
+        let agent_dot = single
+            .then(|| self.terms.get(&first))
+            .flatten()
+            .filter(|e| e.tracker.agent_id.is_some())
+            .map(|e| glow_dot(c(self.agent_color(e)), 7.));
+        let running = single
+            .then(|| self.terms.get(&first)?.running_command.clone())
+            .flatten();
+        let repo = group.repo.clone();
+        let menu_repo = (group.kind == GroupKind::Primary)
+            .then(|| group.repo.clone())
+            .flatten();
+        let id_key = SharedString::from(format!("group:{}", group.path.display()));
         div()
-            .id(("term-row", id as u64))
+            .id(id_key)
             .group("term-row")
             .relative()
             .flex()
             .items_center()
             .gap(px(10.))
             .w_full()
-            .min_h(px(if branch.is_some() { 44. } else { 32. }))
+            .min_h(px(if branch.is_some() || running.is_some() {
+                40.
+            } else {
+                30.
+            }))
             .px_2()
-            .py(px(6.))
+            .py(px(4.))
             .rounded(px(7.))
             .cursor_pointer()
             .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
@@ -275,24 +464,24 @@ impl Telar {
                                 .child(div().truncate().child(branch)),
                         )
                     })
-                    .when_some(e.running_command.as_ref(), |d, command| {
-                        d.child(running_label(command.to_owned()))
-                    }),
+                    .when_some(running, |d, command| d.child(running_label(command))),
             )
+            .children(single.then(|| self.flash_overlay(&[first])).flatten())
             .children(agent_dot)
-            // "primary" only means something when the repo has worktrees.
-            .when(in_worktree, |d| d.child(tag("worktree")))
-            .when(!in_worktree && has_worktrees, |d| d.child(tag("primary")))
+            .children(label.map(tag))
             .child(
                 hover_actions("term-row")
                     .when_some(repo, |d, repo| {
                         d.child(
-                            icon_button(("wt-add", id as u64), icons::GIT_BRANCH_PLUS, 22.)
+                            icon_button(("wt-add", first as u64), icons::GIT_BRANCH_PLUS, 22.)
                                 .bg(theme::raised_surface(ui::popover()))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.open_modal(
-                                        ModalKind::NewWorktree { repo: repo.clone() },
+                                        ModalKind::NewWorktree {
+                                            repo: repo.clone(),
+                                            launch: None,
+                                        },
                                         "New worktree",
                                         "branch name (e.g. feat/login)",
                                         "",
@@ -302,19 +491,117 @@ impl Telar {
                                 })),
                         )
                     })
-                    .child(
-                        icon_button(("term-close", id as u64), icons::X, 22.)
-                            .bg(theme::raised_surface(ui::popover()))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.close_terminal(id, window, cx);
-                            })),
-                    ),
+                    .when(single, |d| {
+                        d.child(
+                            icon_button(("term-close", first as u64), icons::X, 22.)
+                                .bg(theme::raised_surface(ui::popover()))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_terminal(first, window, cx);
+                                })),
+                        )
+                    }),
             )
             .children(popover)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.set_hovered_row(&hover_key, *hovered, cx)
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    let Some(repo) = menu_repo.clone() else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    let mut items = vec![(
+                        "New worktree…".to_string(),
+                        worktrees::TreeAction::New(repo.clone()),
+                    )];
+                    items.extend(this.closed_worktrees_of(&repo).into_iter().map(
+                        |(path, label)| {
+                            (
+                                format!("Open worktree {label}"),
+                                worktrees::TreeAction::Open(path),
+                            )
+                        },
+                    ));
+                    this.open_tree_menu(ev.position, items, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if single && ev.click_count() >= 2 {
+                    this.open_modal(
+                        ModalKind::RenameTerminal(first),
+                        "Rename terminal",
+                        "name (empty = automatic)",
+                        &rename_name,
+                        window,
+                        cx,
+                    );
+                } else {
+                    this.show_terminal(target, window, cx);
+                }
+            }))
+    }
+
+    /// One session of a multi-session group, named by its foreground process.
+    fn session_row(
+        &self,
+        id: i64,
+        (k, n): (usize, usize),
+        active: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(e) = self.terms.get(&id) else {
+            return div().into_any_element();
+        };
+        let selected = active == Some(id);
+        let name = self.session_name(id);
+        let rename_name = e.rec.name.clone().unwrap_or_default();
+        let agent_dot = e
+            .tracker
+            .agent_id
+            .is_some()
+            .then(|| glow_dot(c(self.agent_color(e)), 7.));
+        let row = div()
+            .id(("session-row", id as u64))
+            .group("session-row")
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .w_full()
+            .h(px(30.))
+            .pl(px(28.))
+            .pr_2()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
+            .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))));
+        tree_lines(row, k == 0, k + 1 == n)
+            .children(self.flash_overlay(&[id]))
+            .child(session_mark(selected))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme::mono())
+                    .text_size(px(12.5))
+                    .text_color(c(if selected { ui::text() } else { ui::text2() }))
+                    .child(name),
+            )
+            .children(agent_dot)
+            .child(
+                hover_actions("session-row").child(
+                    icon_button(("session-close", id as u64), icons::X, 20.)
+                        .bg(theme::raised_surface(ui::popover()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.close_terminal(id, window, cx);
+                        })),
+                ),
+            )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 if ev.click_count() >= 2 {
                     this.open_modal(
@@ -329,6 +616,7 @@ impl Telar {
                     this.show_terminal(id, window, cx);
                 }
             }))
+            .into_any_element()
     }
 
     fn worktree_row(
@@ -345,7 +633,6 @@ impl Telar {
         let Some(wt) = self.repos.get(repo).and_then(|w| w.get(wi)) else {
             return div().into_any_element();
         };
-        let (first, last) = (k == 0, k + 1 == n);
         let here: Vec<i64> = listed
             .iter()
             .copied()
@@ -382,18 +669,11 @@ impl Telar {
             .map(|e| glow_dot(c(self.agent_color(e)), 7.))
             .collect();
         let path = wt.path.clone();
-        let rm_repo = repo.clone();
-        let rm_path = wt.path.clone();
+        let close_path = wt.path.clone();
+        let menu_path = wt.path.clone();
         let key = format!("wt:{}", wt.path.display());
-        let line = theme::glass(0.14);
         let hover_key = format!("w:{}", wt.path.display());
         let popover = (self.hovered_row.as_deref() == Some(hover_key.as_str())).then(|| {
-            let home = dirs::home_dir().unwrap_or_default();
-            let title = wt
-                .path
-                .strip_prefix(&home)
-                .map(|p| format!("~/{}", p.display()))
-                .unwrap_or_else(|_| wt.path.display().to_string());
             let kind = match here.len() {
                 0 => "Worktree · no terminal yet".to_string(),
                 1 => "Worktree · 1 terminal".to_string(),
@@ -408,7 +688,7 @@ impl Telar {
                 .take(12)
                 .collect();
             row_popover(
-                title,
+                Self::short_path(&wt.path),
                 Some(wt.label()),
                 Some((icons::GIT_FORK, kind)),
                 commands,
@@ -420,48 +700,20 @@ impl Telar {
             .relative()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(9.))
             .w_full()
-            .min_h(px(if summary.is_some() { 44. } else { 32. }))
+            .min_h(px(if summary.is_some() { 40. } else { 30. }))
             .pl(px(26.))
             .pr_2()
             .rounded(px(7.))
             .cursor_pointer()
             .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
-            .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
-            // Tree lines: vertical from the parent icon (ends at the last child) + elbow.
-            .when(first, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(15.))
-                        .top(px(-14.))
-                        .w(px(1.))
-                        .h(px(14.))
-                        .bg(line),
-                )
-            })
-            .child(
-                div()
-                    .absolute()
-                    .left(px(15.))
-                    .top_0()
-                    .w(px(1.))
-                    .h(relative(if last { 0.5 } else { 1. }))
-                    .bg(line),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(15.))
-                    .top(relative(0.5))
-                    .w(px(8.))
-                    .h(px(1.))
-                    .bg(line),
-            )
+            .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))));
+        let row = tree_lines(row, k == 0, k + 1 == n)
+            .children(self.flash_overlay(&here))
             .child(icon(
-                icons::GIT_FORK,
-                14.,
+                icons::CIRCLE,
+                11.,
                 c(if selected { ui::blue() } else { ui::muted() }),
             ))
             .child(
@@ -470,7 +722,7 @@ impl Telar {
                     .min_w_0()
                     .truncate()
                     .font_family(theme::mono())
-                    .text_size(px(13.))
+                    .text_size(px(12.5))
                     .text_color(c(if selected { ui::text() } else { ui::text2() }))
                     .child(div().truncate().child(wt.label()))
                     .when_some(summary, |d, text| d.child(running_label(text))),
@@ -478,25 +730,34 @@ impl Telar {
             .children(dots)
             .child(tag("worktree"))
             .child(
+                // Close only: ends the sessions and hides the row. Never deletes.
                 hover_actions("wt-row").child(
-                    icon_button(
-                        SharedString::from(format!("remove:{key}")),
-                        icons::TRASH,
-                        22.,
-                    )
-                    .bg(theme::raised_surface(ui::popover()))
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
+                    icon_button(SharedString::from(format!("close:{key}")), icons::X, 22.)
+                        .bg(theme::raised_surface(ui::popover()))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            this.remove_worktree(rm_repo.clone(), rm_path.clone(), window, cx)
-                        },
-                    )),
+                            this.close_worktree(close_path.clone(), window, cx)
+                        })),
                 ),
             )
             .children(popover)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 this.set_hovered_row(&hover_key, *hovered, cx)
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_tree_menu(
+                        ev.position,
+                        vec![(
+                            "Close worktree".into(),
+                            worktrees::TreeAction::Close(menu_path.clone()),
+                        )],
+                        cx,
+                    );
+                }),
+            )
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| match target {
                     Some(id) => this.show_terminal(id, window, cx),
@@ -511,6 +772,88 @@ impl Telar {
             cx,
         )
         .into_any_element()
+    }
+
+    /// Orange notice when two or more agents share one working copy.
+    fn clash_notice(
+        &self,
+        group: &Group,
+        has_children: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let agents: Vec<(i64, String)> = group
+            .sessions
+            .iter()
+            .filter_map(|id| {
+                Some((
+                    *id,
+                    self.terms.get(id)?.agent_name(&self.registry)?.to_owned(),
+                ))
+            })
+            .collect();
+        if agents.len() < 2 {
+            return None;
+        }
+        let names: Vec<String> = agents.iter().map(|(_, n)| n.clone()).collect();
+        // The most recently opened agent moves; the first keeps the checkout.
+        let mover = agents.iter().map(|(id, _)| *id).max()?;
+        let repo = group.repo.clone();
+        let orange = c(ui::orange());
+        Some(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(6.))
+                .ml(px(26.))
+                .mr_1()
+                .my(px(3.))
+                .px(px(9.))
+                .py(px(7.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(orange.opacity(0.35))
+                .bg(orange.opacity(0.10))
+                .when(has_children, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .left(px(-11.))
+                            .top(px(-3.))
+                            .bottom(px(-3.))
+                            .w(px(1.))
+                            .bg(theme::glass(0.14)),
+                    )
+                })
+                .child(div().text_size(px(11.5)).text_color(orange).child(format!(
+                    "⚠ {} agents in the same working copy: {}",
+                    agents.len(),
+                    worktrees::join_names(&names)
+                )))
+                .when_some(repo, |d, repo| {
+                    d.child(
+                        div()
+                            .id(("clash-move", mover as u64))
+                            .w(gpui::Length::Auto)
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(3.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(orange.opacity(0.45))
+                            .text_size(px(11.))
+                            .text_color(c(ui::text()))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(orange.opacity(0.18)))
+                            .child("Move to a new worktree")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.move_agent_to_worktree(repo.clone(), mover, window, cx)
+                            })),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     pub(super) fn terminal_tree(&self, ws: &WorkspaceState) -> TerminalTree {
@@ -535,19 +878,51 @@ impl Telar {
                     .or_insert(id);
             }
         }
-        let roots = listed
-            .iter()
-            .copied()
-            .filter(|id| {
-                !located.get(id).is_some_and(|(repo, wi)| {
-                    !self.is_main_wt(repo, *wi) && parents.contains_key(repo)
-                })
-            })
-            .collect();
+        let mut groups: Vec<Group> = vec![];
+        for &id in &listed {
+            let (path, repo, kind) = match located.get(&id) {
+                Some((repo, wi)) => {
+                    let main = self.is_main_wt(repo, *wi);
+                    // A worktree whose main checkout is open nests under it.
+                    if !main && parents.contains_key(repo) {
+                        continue;
+                    }
+                    let path = self.repos[repo][*wi].path.clone();
+                    let kind = if main {
+                        GroupKind::Primary
+                    } else {
+                        GroupKind::Worktree
+                    };
+                    (path, Some(repo.clone()), kind)
+                }
+                None => match self.terms.get(&id) {
+                    Some(e) => (e.cwd.clone(), None, GroupKind::Folder),
+                    None => continue,
+                },
+            };
+            match groups.iter_mut().find(|g| g.path == path) {
+                Some(group) => group.sessions.push(id),
+                None => groups.push(Group {
+                    path,
+                    repo,
+                    kind,
+                    sessions: vec![id],
+                }),
+            }
+        }
+        // The main group's first session anchors worktree drag & drop.
+        for group in &groups {
+            if group.kind == GroupKind::Primary
+                && let Some(repo) = &group.repo
+            {
+                parents.insert(repo.clone(), group.sessions[0]);
+            }
+        }
         TerminalTree {
-            roots,
+            roots: groups.iter().map(|g| g.sessions[0]).collect(),
             parents,
             listed,
+            groups,
         }
     }
 
@@ -574,32 +949,49 @@ impl Telar {
     ) -> impl IntoElement {
         let active = ws.active_terminal();
         let tree = self.terminal_tree(ws);
-        let mut groups: Vec<AnyElement> = vec![];
-        for id in tree.roots {
-            let label = self.display_name(id, cx);
+        let mut rendered: Vec<AnyElement> = vec![];
+        for group in &tree.groups {
+            let first = group.sessions[0];
+            let label = self.display_name(first, cx);
             let row = self.reorder_row(
-                self.terminal_row(id, active == Some(id), cx),
-                reorder::Row::Terminal(ws.rec.id, id),
+                self.group_row(group, active, cx),
+                reorder::Row::Terminal(ws.rec.id, first),
                 label,
                 reorder::List::Sidebar,
                 cx,
             );
-            let mut group = div().flex().flex_col().child(row);
-            if let Some((repo, _)) = tree.parents.iter().find(|(_, parent)| **parent == id) {
-                let worktrees = self.ordered_worktrees(ws.rec.id, repo);
-                let n = worktrees.len();
-                for (k, wi) in worktrees.into_iter().enumerate() {
-                    group = group.child(self.worktree_row(
-                        (ws.rec.id, id, repo),
+            let sessions: &[i64] = if group.sessions.len() > 1 {
+                &group.sessions
+            } else {
+                &[]
+            };
+            let worktrees: Vec<usize> = match (&group.repo, group.kind) {
+                (Some(repo), GroupKind::Primary) => self
+                    .ordered_worktrees(ws.rec.id, repo)
+                    .into_iter()
+                    .filter(|wi| self.worktree_visible(&self.repos[repo][*wi].path, &tree.listed))
+                    .collect(),
+                _ => vec![],
+            };
+            let n = sessions.len() + worktrees.len();
+            let mut column = div().flex().flex_col().child(row);
+            column = column.children(self.clash_notice(group, n > 0, cx));
+            for (k, id) in sessions.iter().enumerate() {
+                column = column.child(self.session_row(*id, (k, n), active, cx));
+            }
+            if let Some(repo) = &group.repo {
+                for (j, wi) in worktrees.into_iter().enumerate() {
+                    column = column.child(self.worktree_row(
+                        (ws.rec.id, first, repo),
                         wi,
-                        (k, n),
+                        (sessions.len() + j, n),
                         &tree.listed,
                         active,
                         cx,
                     ));
                 }
             }
-            groups.push(group.into_any_element());
+            rendered.push(column.into_any_element());
         }
         div()
             .id("tree")
@@ -620,7 +1012,7 @@ impl Telar {
                         })),
                 ),
             )
-            .when(groups.is_empty(), |d| {
+            .when(rendered.is_empty(), |d| {
                 d.child(
                     div()
                         .px_2()
@@ -630,7 +1022,91 @@ impl Telar {
                         .child("No terminals"),
                 )
             })
-            .children(groups)
+            .children(rendered)
+    }
+
+    /// Headless dump: one line per group of the active workspace's tree.
+    pub(crate) fn debug_tree(&self) -> Vec<String> {
+        let Some(ws) = self.active_ws() else {
+            return vec![];
+        };
+        let tree = self.terminal_tree(ws);
+        tree.groups
+            .iter()
+            .map(|g| {
+                let kind = match g.kind {
+                    GroupKind::Primary => "primary",
+                    GroupKind::Worktree => "worktree",
+                    GroupKind::Folder => "folder",
+                };
+                let sessions: Vec<String> =
+                    g.sessions.iter().map(|id| self.session_name(*id)).collect();
+                let worktrees: Vec<String> = match &g.repo {
+                    Some(repo) if g.kind == GroupKind::Primary => self
+                        .ordered_worktrees(ws.rec.id, repo)
+                        .into_iter()
+                        .filter(|wi| {
+                            self.worktree_visible(&self.repos[repo][*wi].path, &tree.listed)
+                        })
+                        .map(|wi| self.repos[repo][wi].label())
+                        .collect(),
+                    _ => vec![],
+                };
+                format!(
+                    "tree {kind} {} sessions={sessions:?} worktrees={worktrees:?}",
+                    g.path.display()
+                )
+            })
+            .collect()
+    }
+
+    /// Right-click menu of a tree row.
+    pub(super) fn render_tree_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let menu = self.tree_menu.as_ref()?;
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(
+                        div()
+                            .id("tree-menu")
+                            .occlude()
+                            .min_w(px(190.))
+                            .flex()
+                            .flex_col()
+                            .p(px(4.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(theme::glass(0.14))
+                            .bg(c(ui::glass()))
+                            .shadow_lg()
+                            .text_size(px(12.5))
+                            .text_color(c(ui::text()))
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.tree_menu = None;
+                                cx.notify();
+                            }))
+                            .children(menu.items.iter().enumerate().map(|(i, (label, action))| {
+                                let action = action.clone();
+                                div()
+                                    .id(("tree-menu-item", i))
+                                    .px(px(9.))
+                                    .py(px(5.))
+                                    .rounded(px(5.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c(ui::blue()).opacity(0.16)))
+                                    .child(label.clone())
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.run_tree_action(action.clone(), window, cx)
+                                        },
+                                    ))
+                            })),
+                    ),
+            )
+            .with_priority(3),
+        )
     }
 }
 

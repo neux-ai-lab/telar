@@ -748,7 +748,7 @@ impl Telar {
                 });
                 match existing {
                     Some(path) => self.new_terminal(Some(path), window, cx),
-                    None => self.create_worktree(repo, branch, window, cx),
+                    None => self.create_worktree(repo, branch, None, window, cx),
                 }
             }
             Action::OpenInZed(path) => {

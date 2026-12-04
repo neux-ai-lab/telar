@@ -18,6 +18,7 @@ enum Cmd {
     NewTerminal,
     OpenFolder,
     NewWorktree(std::path::PathBuf),
+    OpenWorktree(std::path::PathBuf),
     OpenInZed,
     GoToTerminal(i64),
     InstallHooks,
@@ -144,6 +145,14 @@ impl Telar {
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
+                for (path, label) in self.closed_worktrees_of(&repo) {
+                    all.push(e(
+                        &format!("Open worktree {label} ({repo_name})"),
+                        "Project",
+                        "",
+                        Cmd::OpenWorktree(path),
+                    ));
+                }
                 all.push(e(
                     &format!("New worktree in {repo_name}…"),
                     "Project",
@@ -271,13 +280,14 @@ impl Telar {
             Cmd::NewTerminal => self.new_terminal(None, window, cx),
             Cmd::OpenFolder => self.open_folder_dialog(window, cx),
             Cmd::NewWorktree(repo) => self.open_modal(
-                ModalKind::NewWorktree { repo },
+                ModalKind::NewWorktree { repo, launch: None },
                 "New worktree",
                 "branch name (e.g. feat/login)",
                 "",
                 window,
                 cx,
             ),
+            Cmd::OpenWorktree(path) => self.reopen_worktree(path, window, cx),
             Cmd::OpenInZed => self.open_active_in_zed(cx),
             Cmd::GoToTerminal(id) => self.show_terminal(id, window, cx),
             Cmd::InstallHooks => self.install_hooks(window, cx),

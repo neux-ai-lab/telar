@@ -369,9 +369,9 @@ pub mod svg {
     pub const SQUARE_TERMINAL: &str = "icons/square-terminal.svg";
     pub const GIT_FORK: &str = "icons/git-fork.svg";
     pub const GIT_BRANCH_PLUS: &str = "icons/git-branch-plus.svg";
-    pub const TRASH: &str = "icons/trash.svg";
     pub const FILE: &str = "icons/file.svg";
     pub const IMAGE: &str = "icons/image.svg";
+    pub const CIRCLE: &str = "icons/circle.svg";
 }
 
 #[cfg(test)]

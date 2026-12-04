@@ -135,6 +135,7 @@ impl Telar {
         for (id, _, to) in transitions {
             self.notify_transition(id, to, window, cx);
         }
+        self.track_tree_moves(cx);
         cx.notify();
     }
 

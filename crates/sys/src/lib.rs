@@ -322,6 +322,11 @@ pub fn kill(pid: u32, sig: i32) -> bool {
     unsafe { libc::kill(pid, sig) == 0 }
 }
 
+/// Ctrl-C: asks a program (an agent) to stop in an orderly way.
+pub fn interrupt(pid: u32) -> bool {
+    kill(pid, libc::SIGINT)
+}
+
 pub fn kill_term(pid: u32) -> bool {
     kill(pid, libc::SIGTERM)
 }

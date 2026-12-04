@@ -9,6 +9,7 @@ mod project_runtimes;
 mod repositories;
 mod terminals;
 mod workspaces;
+pub(crate) mod worktrees;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -92,7 +93,11 @@ impl TermEntry {
 
 pub enum ModalKind {
     NewWorkspace,
-    NewWorktree { repo: PathBuf },
+    /// `launch`: agent command started in the new worktree's terminal.
+    NewWorktree {
+        repo: PathBuf,
+        launch: Option<String>,
+    },
     RenameTerminal(i64),
     RenameWorkspace(i64),
 }
@@ -128,6 +133,14 @@ pub struct Telar {
     pub toasts: Vec<background::Toast>,
     /// Files or a pasted image waiting for ↵ (insert paths) or Esc.
     pub attachments: Option<attachments::Attachments>,
+    /// Worktrees the user closed (by path): hidden until reopened, never deleted.
+    pub closed_worktrees: std::collections::HashSet<PathBuf>,
+    pub tree_menu: Option<worktrees::TreeMenu>,
+    /// Terminals whose sidebar row just appeared or moved: (when, animation id).
+    pub tree_flash: HashMap<i64, (std::time::Instant, u64)>,
+    /// Working copy each terminal was in at the last check (None until the first).
+    tree_seen: Option<HashMap<i64, PathBuf>>,
+    tree_flash_seq: u64,
     pub attachment_focus: gpui::FocusHandle,
     next_toast: u64,
     /// Last notified state per terminal, to drop duplicates.
@@ -392,6 +405,7 @@ impl Telar {
             .ok();
         let registry = Registry::load();
         let completion = completion::Completion::new(&store, &registry);
+        let closed_worktrees = worktrees::load_closed(&store);
         let integration = (store.get("shell_integration").as_deref() != Some("false"))
             .then(|| {
                 Integration::install(&telarterm_workspace::default_data_dir())
@@ -419,6 +433,11 @@ impl Telar {
             codex_polling: false,
             toasts: Vec::new(),
             attachments: None,
+            closed_worktrees,
+            tree_menu: None,
+            tree_flash: HashMap::new(),
+            tree_seen: None,
+            tree_flash_seq: 0,
             attachment_focus: cx.focus_handle(),
             next_toast: 0,
             last_notified: HashMap::new(),

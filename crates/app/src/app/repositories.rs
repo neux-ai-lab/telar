@@ -56,6 +56,7 @@ impl Telar {
                 t.repos = repos.into_iter().collect();
                 prune(&mut t.repo_of, &mut t.repos, &live);
                 t.repo_refresh = None;
+                t.track_tree_moves(cx);
                 cx.notify();
             });
         }));

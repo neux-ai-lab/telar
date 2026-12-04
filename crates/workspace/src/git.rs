@@ -156,10 +156,6 @@ pub fn add_worktree(repo: &Path, branch: &str) -> Result<PathBuf> {
     Client::default().add_worktree(repo, branch)
 }
 
-pub fn remove_worktree(repo: &Path, path: &Path, force: bool) -> Result<()> {
-    Client::default().remove_worktree(repo, path, force)
-}
-
 /// Git repositories directly inside `folder` (depth 1, plus `folder` itself).
 pub fn discover_repos(folder: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -286,14 +282,14 @@ impl Client {
         }
         Ok(path)
     }
-    pub fn remove_worktree(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
-        let mut command = Command::new("git");
-        command.arg("-C").arg(repo).args(["worktree", "remove"]);
-        if force {
-            command.arg("--force");
-        }
-        command.arg(path);
-        self.execute(&mut command).map(|_| ())
+    /// Files with uncommitted changes (tracked or untracked) in a working copy.
+    /// Read-only: Telar never removes worktrees, branches or their folders.
+    pub fn uncommitted(&self, dir: &Path) -> Result<usize> {
+        Ok(self
+            .git(dir, &["status", "--porcelain"])?
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count())
     }
 }
 
@@ -392,7 +388,10 @@ mod tests {
             canon
         );
         assert!(main_repo(dir.path()).is_none());
-        remove_worktree(&repo, &wt, false).unwrap();
-        assert_eq!(worktrees(&repo).len(), 1);
+        assert_eq!(Client::default().uncommitted(&wt).unwrap(), 0);
+        std::fs::write(wt.join("new.txt"), "x").unwrap();
+        assert_eq!(Client::default().uncommitted(&wt).unwrap(), 1);
+        // Nothing here ever removes a worktree: it stays listed.
+        assert_eq!(worktrees(&repo).len(), 2);
     }
 }

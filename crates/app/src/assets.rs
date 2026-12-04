@@ -40,6 +40,7 @@ icons!(
     "star",
     "file",
     "image",
+    "circle",
 );
 
 pub struct Assets;

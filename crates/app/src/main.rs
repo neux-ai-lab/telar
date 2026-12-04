@@ -197,6 +197,12 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                                 );
                             }
                         }
+                        ("close_worktree", path) => {
+                            t.close_worktree(std::path::PathBuf::from(path), window, cx)
+                        }
+                        ("open_worktree", path) => {
+                            t.reopen_worktree(std::path::PathBuf::from(path), window, cx)
+                        }
                         ("new_ws", name) => t.add_workspace(name, window, cx),
                         ("close", _) => t.do_close_workspace(t.active, false, window, cx),
                         ("delete", _) => t.do_close_workspace(t.active, true, window, cx),
@@ -274,6 +280,12 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                     }
                 }
                 println!("attachments_open={}", t.attachments.is_some());
+                let mut flashed: Vec<_> = t.tree_flash.iter().map(|(id, (at, _))| (*id, at.elapsed().as_millis())).collect();
+                flashed.sort();
+                println!("tree_flash={flashed:?}");
+                for line in t.debug_tree() {
+                    println!("{line}");
+                }
                 for toast in &t.toasts {
                     println!("toast term={} {:?} {:?}", toast.terminal, toast.title, toast.body);
                 }
