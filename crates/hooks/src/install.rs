@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 pub const CLAUDE_EVENTS: &[&str] = &[
     "SessionStart",
+    "InstructionsLoaded",
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
@@ -124,27 +125,38 @@ export const TelarPlugin = async ({ directory }) => {
   const term = Number(process.env.TELAR_TERM_ID)
   const token = process.env.TELAR_HOOK_TOKEN
   let active
-  const send = (type, session_id, tool_name) => {
+  const skills = new Map()
+  const send = (type, session_id, tool_name, metadata = {}) => {
     if (session_id && active && session_id !== active) return
     if (session_id && !active) active = session_id
     if (!sock || !term || !token) return
     try {
       const c = net.createConnection(sock, () => {
-        c.end(JSON.stringify({ term_id: term, token, source: "opencode", event: { type, session_id, cwd: directory, tool_name } }) + "\n")
+        c.end(JSON.stringify({ term_id: term, token, source: "opencode", event: { type, session_id, cwd: directory, tool_name, ...metadata } }) + "\n")
       })
       c.setTimeout(300, () => c.destroy())
       c.on("error", () => {})
     } catch {}
   }
   return {
-    "tool.execute.before": async ({ tool, sessionID }) => send("tool.execute.before", sessionID, tool),
-    "tool.execute.after": async ({ tool, sessionID }) => send("tool.execute.after", sessionID, tool),
+    "tool.execute.before": async ({ tool, sessionID, callID }, output) => {
+      send("tool.execute.before", sessionID, tool)
+      if (tool === "skill" && sessionID === active && typeof output?.args?.name === "string" && skills.size < 64) {
+        skills.set(callID, output.args.name.slice(0, 128))
+      }
+    },
+    "tool.execute.after": async ({ tool, sessionID, callID }) => {
+      const skill = skills.get(callID)
+      skills.delete(callID)
+      send("tool.execute.after", sessionID, tool, { skill })
+    },
     event: async ({ event }) => {
       switch (event.type) {
         case "session.created": {
           const info = event.properties?.info
           if (info?.id && !info.parentID) {
             active = info.id
+            skills.clear()
             send("session.started", active)
           }
           break
@@ -155,6 +167,29 @@ export const TelarPlugin = async ({ directory }) => {
             active = undefined
           }
           break
+        case "message.part.updated": {
+          const part = event.properties?.part
+          if (part?.type !== "step-finish" || !active || part.sessionID !== active) break
+          const t = part.tokens
+          if (!t || typeof part.id !== "string") break
+          const sum = [t.input, t.output, t.reasoning, t.cache?.read, t.cache?.write]
+            .filter(Number.isSafeInteger).reduce((a, b) => a + b, 0)
+          const tokens = Number.isSafeInteger(t.total) ? t.total : sum
+          if (tokens > 0) send("usage.step", active, undefined, {
+            token_samples: [{ id: part.id, tokens }],
+            context_tokens: t.input,
+            output_tokens: t.output,
+            cached_input_tokens: t.cache?.read,
+          })
+          break
+        }
+        case "message.updated": {
+          const info = event.properties?.info
+          if (info?.role === "assistant" && info.time?.completed && active && info.sessionID === active) {
+            send("usage.step", active, undefined, { model: info.modelID })
+          }
+          break
+        }
         case "session.idle":
         case "session.error":
         case "permission.updated":

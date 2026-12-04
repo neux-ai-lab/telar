@@ -11,7 +11,7 @@ impl Telar {
         let port = ws
             .active_terminal()
             .and_then(|id| self.ports_of(id).first().map(|p| p.port))?;
-        let green = c(ui::GREEN);
+        let green = c(ui::green());
         Some(
             div()
                 .flex()
@@ -33,7 +33,7 @@ impl Telar {
                     div()
                         .id("port-link")
                         .font_family(theme::mono())
-                        .text_color(c(ui::BLUE))
+                        .text_color(c(ui::blue()))
                         .cursor_pointer()
                         .hover(|s| s.text_color(c(0xc4d9ff)))
                         .child(format!("localhost:{port}"))
@@ -44,7 +44,7 @@ impl Telar {
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_color(c(ui::MUTED))
+                        .text_color(c(ui::muted()))
                         .child("This session lives in Ports"),
                 ),
         )
@@ -63,8 +63,8 @@ impl Telar {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .text_color(c(ui::MUTED))
-                .child(icon(icons::TERMINAL, 32., c(ui::FAINT)))
+                .text_color(c(ui::muted()))
+                .child(icon(icons::TERMINAL, 32., c(ui::faint())))
                 .child("No terminals in this workspace")
                 .child(
                     button("empty-new", "New terminal  ⌘T").on_click(cx.listener(

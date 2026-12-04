@@ -24,6 +24,7 @@ cargo run -p telarterm-app --bin telar
 | ⌘O | Open a folder in a new terminal |
 | ⌘C / ⌘V / ⌘K | Copy selection / paste / clear |
 | ⌘⇧P | Open commands |
+| ⌘, | Open or close Settings |
 | ⌘⌥B / ⌘⌥I | Toggle sidebar / agent inspector |
 | ⌘⇧I | Toggle raw shell input (keys go straight to the shell prompt: native completion, vi-mode) |
 
@@ -34,23 +35,25 @@ It also detects Rust, Node.js, Python, and Go from markers in the nearest projec
 
 | Key | Action |
 |---|---|
-| Tab | Complete a plain single match or the common prefix; otherwise open the menu. In the menu: accept |
+| Tab | Open the list of completion choices without changing the draft |
+| ⌃Space or ⇧Tab (menu closed) | Show completion choices without changing the draft |
 | ↑ / ↓ · ⌃P / ⌃N · ⇧Tab | Move in the menu |
 | Enter | Menu open: run the highlighted item when it is runnable (checkout, `cd`, scripts, hosts, `kill`), else complete it; otherwise send to the terminal |
 | ⌥Enter | Secondary action of the highlighted item (open as worktree, run in a new terminal, open in Zed, `RUST_LOG=debug`, go to terminal) |
-| → / ← · ⌘. | Open / close the detail panel, or toggle it with ⌘. (also opens after hovering over a completion for 500 ms) |
+| ⌘. · ← | Toggle the detail panel, or close it with ←. Hovering for 500 ms also opens it |
 | ⌘I or ✦ | Switch the composer between Command and AI mode (AI mode sends the prompt to the first installed agent, e.g. `claude '…'`) |
 | Esc | Close the detail panel first, then close the menu |
-| → / End | Accept the ghost suggestion (⌥→: one word) |
+| → | Insert the selected menu item or accept the inline suggestion without running it |
+| End · ⌥→ | Accept the inline suggestion at end of line · accept one word |
 | ↑ / ↓ (empty draft) | Browse history |
 | ⌃R | Search history |
 | ⌃C | Clear the draft (empty draft: send ⌃C to the shell) |
 
-The detail panel opens by default with the completion menu once a suggestion is selected. Use **Hide details** or **Details** in the footer to toggle it, or click outside the menu to dismiss both. Single matches with details (such as a Git branch) open the menu before you accept them; directory matches still complete directly so you can keep drilling down.
+The detail panel opens by default with the completion menu once a suggestion is selected. Use **Hide details** or **Details** in the footer to toggle it, or click outside the menu to dismiss both. Even a single match is shown when opening the menu with Tab. Press → to accept it; accepting a directory lets you keep drilling down.
 
-Ghost text prefers a whole-line history match (same directory, frequent, recent and successful runs rank higher), then the top completion. Sources: commands on the session's PATH and builtins, aliases, `$VARIABLES` (names only), paths (`.gitignore`d entries last), Carapace subcommands/flags/values, agent CLIs from `agents.toml` (`[agent.completions]`) and resumable Claude sessions (`claude --resume <Tab>`). Commands are highlighted green/red by whether they exist in that terminal's session. `TELAR_DEBUG_COMPLETE=1` prints per-provider timings to stderr.
+Ghost text prefers a whole-line history match (same directory, frequent, recent and successful runs rank higher), then the top completion. Sources: commands on the session's PATH and builtins, aliases, `$VARIABLES` (names only), paths (`.gitignore`d entries last), Carapace subcommands/flags/values, agent CLIs from `agents.toml` (`[agent.completions]`) and resumable Claude sessions (`claude --resume <Tab>`). Commands are highlighted green/red by whether they exist in that terminal's session; flags, quoted strings, variables, paths, and shell operators use distinct theme-aware colors. `TELAR_DEBUG_COMPLETE=1` prints per-provider timings to stderr.
 
-Double-click a terminal or workspace name to rename it. Right-click a workspace tab, an open row in the grouped workspace selector, or the workspace header for workspace actions and appearance. A color swatch is the default marker; the icon picker can replace it with a Nerd Font glyph.
+Double-click a terminal or workspace name to rename it. Right-click a workspace tab, an open row in the grouped workspace selector, or the workspace header for workspace actions and appearance. A color swatch is the default marker; the icon picker can replace it with a bundled [Lucide](https://github.com/lucide-icons/lucide/tree/0.468.0/icons) SVG. Existing workspace icon selections are preserved.
 
 Drag workspace tabs, open workspace selector rows, or sidebar rows to reorder them before or after a sibling. A terminal parent carries its worktree rows; worktree rows only move within that parent. Ports and agent cards have independent, in-memory ordering. Workspace, terminal, and worktree order are saved across restarts.
 
@@ -66,15 +69,64 @@ The screenshot-inspired shell keeps pure-black surfaces with subtle glass overla
 
 For isolated runtime smoke checks, use a temporary `TELAR_DATA_DIR`, `TELAR_TEST_HIDDEN=1`, `TELAR_DEBUG_OPS="split,input:echo smoke-ok"`, and `TELAR_DUMP_AFTER=5000`. Hidden windows validate state/PTY behavior, not visual layout.
 
-## Ghostty appearance
+## Appearance and agent colors
 
-At startup, Telar reads your Ghostty configuration, including `config-file` includes and the theme, from `~/.config/ghostty/config` (or `$XDG_CONFIG_HOME/ghostty/config`) and, on macOS, `~/Library/Application Support/com.mitchellh.ghostty/config`.
+Open **Telar → Settings…** (⌘,) or search for Settings in the command palette.
+Themes apply immediately to the terminal and app UI without restarting shells.
+**Telar Default** retains the existing glass tint and Ghostty-derived terminal
+colors. **Current Ghostty** reads the effective Ghostty palette and opacity on
+selection and startup, including configured colors and includes. Telar does
+not write Ghostty configuration or import its keybindings. Choosing a theme
+does not change the baseline font, padding, shell, or clipboard behavior.
 
-Font family and size, ANSI colors, background and foreground, selection, cursor, and padding are imported. Sidebar and tab colors are derived from the same theme. Explicit colors override theme colors. Restart Telar to pick up changes.
+Use Tab/Shift+Tab to move between Settings controls. While theme search is
+focused, use ↑/↓ (or Page Up/Page Down) to highlight a result and Enter to
+apply it. Enter/Space activate focused buttons; Esc returns to the workspace.
+**Window blur → Custom** lets you set **Window Opacity** (1–100%) and
+**Window Blur Radius** (1–64) independently of the theme. The toolbar, sidebars,
+terminal and app menus share the backdrop; the workspace and agent sidebars
+use the same opacity as the terminal without an extra tint layer. Foreground
+text stays opaque. At
+100% window opacity, the background is solid and the saved blur radius has no
+visible effect. Drag either slider, or use arrow keys and Home/End.
+**Off** makes the window opaque; **Follow theme** uses the existing theme
+behavior. On macOS, Telar falls back to system blur if the compositor rejects a
+custom radius.
 
-Telar overrides Ghostty's background with pure black (`#000000`) and uses native background blur with `0.9` (90%) opacity. Sidebar, tabs, panes, and dialogs use black surfaces; hover states and dividers use translucent white glass overlays, not solid gray fills. Ghostty fonts, ANSI colors, and accents are preserved. macOS controls the blur; `0.9` is opacity, not a blur radius.
+Rosé Pine, Tokyo Night and the bundled Warp palettes are available offline.
+Telar discovers local palettes under `~/.warp/themes` once per launch. **Import Warp
+Theme…** accepts a Warp `.yaml` or `.yml` palette from another location.
+Telar stores a copy of an applied local or imported palette, so it continues to
+work if the original file is moved. Background image references are ignored,
+and gradients are converted to a single color.
 
-**`keybind` and `macos-option-as-alt` are not imported.** Telar keeps its own shortcuts without forwarding combinations to tmux. Ghostty's configuration is never modified. Shaders and all Ghostty-specific window settings are not reproduced.
+**Agents** lets you set one identity color per registered type with a preset
+or a custom `#RRGGBB` value. Reset restores the color from the agent registry.
+Agent identity colors and status (such as attention) are independent.
+
+
+## Agent metrics
+
+Click an agent in the sidebar to see tokens, context, model, available provider
+quotas, observed skills, and reported instruction files. Install or update the
+agent hooks from **Agents → Install Hooks**, then start a new agent session.
+For Claude, **Enable Usage Metrics** also provides context and reported quotas;
+Telar does not replace an existing custom status line.
+
+- **Observed · 24 h / 7 days** are rolling token totals available to this Telar
+  installation, grouped by provider. They are not account-wide totals or billing
+  figures. **Provider limits** are separate and show only windows reported by the
+  agent. Codex's first cumulative sample establishes the local baseline if a
+  session was already running.
+- Claude context and estimated session cost come from its status line. Claude
+  rules and skill invocations come from their corresponding hooks. On Claude
+  and Codex, the hook reads a bounded tail of the local session log to project
+  token metadata. Compatible OpenCode plugin versions report completed step
+  tokens and observed skill calls. Unsupported fields show **Not reported**.
+- Only usage metadata is recorded in the local `agent-usage.db`. The token
+  ledger does not include prompts, log excerpts, or rule contents, and needs
+  no network access. A bounded log tail and live events do not replace a
+  complete historical usage report.
 
 ## How it works
 

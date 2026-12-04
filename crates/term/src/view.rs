@@ -234,6 +234,12 @@ impl TerminalView {
     }
 
     /// Origin and cell size of the grid as laid out in the last frame (debugging).
+    /// Replace the ANSI and default colors without touching terminal state.
+    pub fn set_palette(&mut self, palette: Arc<Palette>, cx: &mut Context<Self>) {
+        self.palette = palette;
+        cx.notify();
+    }
+
     pub fn debug_geom(&self) -> String {
         let g = *self.geom.lock().unwrap();
         format!(

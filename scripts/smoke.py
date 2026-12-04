@@ -4,6 +4,7 @@
 Requires `cargo build --workspace --bins --locked` first.
 Hidden windows test PTY/state/persistence, not visual correctness or performance.
 """
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -81,6 +82,102 @@ def check_history_and_integration(db, data_dir):
         assert submitted[0][1] == 0, f"Exit status not recorded from shell integration: {rows}"
 
 
+def check_composer_autosuggestion():
+    with tempfile.TemporaryDirectory(prefix="telar-ghost-", dir="/tmp") as directory:
+        line = "echo telar-inline-suggestion-smoke"
+        draft = "echo telar-inline-sugg"
+        env = dict(os.environ, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
+                   TELAR_DUMP_AFTER="3500",
+                   TELAR_DEBUG_OPS=f"key:escape,input:{line},type:{draft},key:right")
+        env.pop("TELAR_AUTORUN", None)
+        output = subprocess.run([str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
+                                check=True, text=True, capture_output=True, timeout=20).stdout
+        assert f'composer text="{line}" menu_open=false' in output, output
+        with sqlite3.connect(Path(directory) / "telar.db") as conn:
+            saved = conn.execute("SELECT command FROM command_history").fetchall()
+        assert saved == [(line,)], saved  # The arrow fills the draft; it never executes a second command.
+    print("PASS: Right Arrow accepts a live history suggestion in the composer without executing it")
+
+
+def check_appearance():
+    with tempfile.TemporaryDirectory(prefix="telar-theme-", dir="/tmp") as directory:
+        env = dict(os.environ, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
+                   TELAR_DUMP_AFTER="6800", TELAR_DEBUG_OPS=(
+                       "split,input:sleep 2; echo appearance-pty-alive,"
+                       "settings,theme:classic:rose-pine-dawn,theme:classic:tokyo-night,key:escape,"
+                       "type:appearance-draft,settings,theme:classic:rose-pine-dawn,key:escape"
+                   ))
+        env.pop("TELAR_AUTORUN", None)
+
+        def dump():
+            return subprocess.run([str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
+                                  check=True, text=True, capture_output=True, timeout=25).stdout
+
+        first = dump()
+        assert first.count("settings_open=true") == 3, first
+        assert "appearance id=classic:rose-pine-dawn bg=#faf4ed settings_open=false" in first, first
+        assert "| appearance-pty-alive" in first, first
+        assert 'composer text="appearance-draft"' in first, first
+        before = terminal_records(Path(directory) / "telar.db")
+        assert len(before) == 2, before
+        env.pop("TELAR_DEBUG_OPS")
+        env["TELAR_DUMP_AFTER"] = "2000"
+        assert "appearance id=classic:rose-pine-dawn bg=#faf4ed settings_open=false" in dump()
+        assert terminal_records(Path(directory) / "telar.db") == before
+    print("PASS: Settings shortcut and Escape, live dark/light palette swaps, PTY and draft preservation, theme persistence")
+
+
+def check_settings_keyboard():
+    with tempfile.TemporaryDirectory(prefix="telar-keys-", dir="/tmp") as directory:
+        ops = ["settings", "key:shift-tab", "key:enter", "key:tab"]
+        ops += ["key:down"] * 4 + ["key:enter"]  # Rosé Pine Dawn
+        ops += ["key:shift-tab"] * 4 + ["key:enter"]  # Agents
+        ops += ["key:tab", "key:enter"]  # Edit the first agent
+        ops += ["key:tab", "key:tab", "key:enter", "key:escape"]  # Apply Indigo and close
+        env = dict(os.environ, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
+                   TELAR_DUMP_AFTER="12500", TELAR_DEBUG_OPS=",".join(ops))
+        env.pop("TELAR_AUTORUN", None)
+        output = subprocess.run([str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
+                                check=True, text=True, capture_output=True, timeout=25).stdout
+        assert "appearance id=classic:rose-pine-dawn bg=#faf4ed settings_open=false" in output, output
+        assert "window_blur=Off opacity=1.00" in output, output
+        with sqlite3.connect(Path(directory) / "telar.db") as conn:
+            value, = conn.execute("SELECT value FROM kv WHERE key='appearance.v1'").fetchone()
+        prefs = json.loads(value)
+        assert prefs["agents"] == {"claude": 0x6D72F0}, prefs
+        assert prefs["blur"] == "off", prefs
+    print("PASS: keyboard navigation through theme results, global blur and agent color controls")
+
+
+def check_custom_blur():
+    with tempfile.TemporaryDirectory(prefix="telar-blur-", dir="/tmp") as directory:
+        ops = ["settings", "key:shift-tab", "key:shift-tab", "key:enter"]  # Custom
+        ops += ["key:tab", "key:tab", "key:end", "key:left"]  # Window Opacity: 100% -> 99%
+        ops += ["key:tab", "key:end"]  # Window Blur Radius: 64
+        ops += ["key:tab"] + ["key:down"] * 4 + ["key:enter", "key:escape"]  # Switch to Dawn
+        env = dict(os.environ, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
+                   TELAR_DUMP_AFTER="10000", TELAR_DEBUG_OPS=",".join(ops))
+        env.pop("TELAR_AUTORUN", None)
+
+        def dump():
+            return subprocess.run([str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
+                                  check=True, text=True, capture_output=True, timeout=25).stdout
+
+        def check(output):
+            assert "appearance id=classic:rose-pine-dawn bg=#faf4ed settings_open=false" in output, output
+            assert "window_blur=On opacity=0.99 radius=Some(64)" in output, output
+
+        check(dump())
+        with sqlite3.connect(Path(directory) / "telar.db") as conn:
+            value, = conn.execute("SELECT value FROM kv WHERE key='appearance.v1'").fetchone()
+        prefs = json.loads(value)
+        assert prefs["blur_radius"] == 64 and prefs["window_opacity"] == 99, value
+        env.pop("TELAR_DEBUG_OPS")
+        env["TELAR_DUMP_AFTER"] = "2000"
+        check(dump())
+    print("PASS: independent native blur radius and opacity, preserved across theme switch and restart")
+
+
 def main():
     # Keep Unix socket paths short even on macOS with a long default TMPDIR.
     with tempfile.TemporaryDirectory(prefix="telar-smoke-", dir="/tmp") as directory:
@@ -122,3 +219,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+    check_composer_autosuggestion()
+    check_appearance()
+    check_settings_keyboard()
+    check_custom_blur()

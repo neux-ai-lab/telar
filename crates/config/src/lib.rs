@@ -216,6 +216,26 @@ fn valid_padding(value: &str) -> Option<f32> {
 }
 
 impl Config {
+    /// Parse a bundled Ghostty color palette, without applying behavior or file includes.
+    pub fn from_color_theme(src: &str) -> Self {
+        let mut config = Self::default();
+        for (key, value) in parse_entries(src) {
+            if matches!(
+                key.as_str(),
+                "background"
+                    | "foreground"
+                    | "palette"
+                    | "cursor-color"
+                    | "cursor-text"
+                    | "selection-background"
+                    | "selection-foreground"
+            ) {
+                config.apply(&key, &value);
+            }
+        }
+        config
+    }
+
     /// Load the user's Ghostty config. Never fails: missing files give Telar defaults.
     pub fn load() -> Self {
         Self::load_from(&ghostty_config_paths(), &theme_dirs())

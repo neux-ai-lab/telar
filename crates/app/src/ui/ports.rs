@@ -15,7 +15,7 @@ impl Telar {
         let command = owner.and_then(|id| self.terms.get(&id)?.running_command.clone());
         let pinfo = p.clone();
         let key = ((p.port as u64) << 32) | p.pid as u64;
-        let green = c(ui::GREEN);
+        let green = c(ui::green());
         let row = div()
             .id(("port", key))
             .group("port-row")
@@ -37,7 +37,11 @@ impl Telar {
             .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
             .cursor_pointer()
             .child(glow_dot(
-                if owner.is_some() { green } else { c(ui::FAINT) },
+                if owner.is_some() {
+                    green
+                } else {
+                    c(ui::faint())
+                },
                 7.,
             ))
             .child(
@@ -60,7 +64,7 @@ impl Telar {
                             .truncate()
                             .font_family(theme::mono())
                             .text_size(px(11.))
-                            .text_color(c(ui::MUTED))
+                            .text_color(c(ui::muted()))
                             .child(p.cmd.clone()),
                     )
                     .when_some(command, |row, command| {
@@ -76,7 +80,7 @@ impl Telar {
                         this.kill_port(pinfo.clone(), window, cx);
                     })),
             )
-            .child(icon(icons::SQUARE_TERMINAL, 14., c(ui::MUTED)))
+            .child(icon(icons::SQUARE_TERMINAL, 14., c(ui::muted())))
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| match owner {
                     Some(id) => this.show_terminal(id, window, cx),
@@ -135,7 +139,7 @@ impl Telar {
                 section("Ports").pb_1().child(
                     div()
                         .font_family(theme::mono())
-                        .text_color(c(ui::GREEN))
+                        .text_color(c(ui::green()))
                         .child(format!("{count} active")),
                 ),
             )
@@ -145,7 +149,7 @@ impl Telar {
                         .px_2()
                         .py_1p5()
                         .text_size(px(12.))
-                        .text_color(c(ui::MUTED))
+                        .text_color(c(ui::muted()))
                         .child("No ports in use"),
                 )
             })
@@ -157,8 +161,8 @@ impl Telar {
                         .px_2()
                         .cursor_pointer()
                         .text_size(px(11.))
-                        .text_color(c(ui::MUTED))
-                        .hover(|s| s.text_color(c(ui::TEXT)))
+                        .text_color(c(ui::muted()))
+                        .hover(|s| s.text_color(c(ui::text())))
                         .child(format!(
                             "{} other ports on this Mac {}",
                             others.len(),

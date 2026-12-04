@@ -51,10 +51,10 @@ impl Render for Drag {
             .px_3()
             .py_1()
             .rounded_md()
-            .bg(c(ui::POPOVER))
+            .bg(theme::raised_surface(ui::popover()))
             .border_1()
-            .border_color(c(ui::BLUE))
-            .text_color(c(ui::TEXT))
+            .border_color(c(ui::blue()))
+            .text_color(c(ui::text()))
             .child(self.1.clone())
     }
 }
@@ -299,7 +299,7 @@ impl Telar {
                             };
                             Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, px(2.)))
                         };
-                        window.paint_quad(fill(marker, c(ui::BLUE)));
+                        window.paint_quad(fill(marker, c(ui::blue())));
                     },
                 )
                 .absolute()

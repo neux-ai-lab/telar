@@ -29,6 +29,15 @@ icons!(
     "git-fork",
     "git-branch-plus",
     "trash",
+    "code",
+    "database",
+    "cloud",
+    "server",
+    "globe",
+    "bug",
+    "rocket",
+    "zap",
+    "star",
 );
 
 pub struct Assets;
