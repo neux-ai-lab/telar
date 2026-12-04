@@ -172,31 +172,27 @@ impl Telar {
         cx.notify();
     }
 
-    pub(super) fn pending_notify(&mut self, id: i64, state: AgentState) {
-        let Some(entry) = self.terms.get(&id) else {
-            return;
-        };
+    /// Title and body of an agent notification, or None for states that never notify.
+    fn notification_text(&self, id: i64, state: AgentState) -> Option<(String, String)> {
+        let entry = self.terms.get(&id)?;
         let ws = self.workspaces.iter().find(|w| w.terminals.contains(&id));
-        let ws_name = ws.map(|w| w.rec.name.clone()).unwrap_or_default();
-        let agent = entry
-            .agent_name(&self.registry)
-            .unwrap_or("Agent")
-            .to_string();
+        let agent = entry.agent_name(&self.registry).unwrap_or("Agent");
         let what = match state {
-            AgentState::Waiting => entry
-                .tracker
-                .detail
-                .clone()
-                .unwrap_or_else(|| "needs your input".into()),
-            AgentState::Done => "finished".into(),
-            AgentState::Error => "failed".into(),
-            _ => return,
+            AgentState::Waiting => "needs your input",
+            AgentState::Done => "finished",
+            AgentState::Error => "failed",
+            _ => return None,
         };
-        if let Some(notifications) = &self.notifications
-            && !notifications.send(&format!("Telar · {ws_name}"), &format!("{agent} — {what}"))
-        {
-            eprintln!("telar: notification queue saturated");
-        }
+        let title = match ws {
+            Some(ws) => format!("{agent} {what} · {}", ws.rec.name),
+            None => format!("{agent} {what}"),
+        };
+        let body = entry.tracker.detail.clone().unwrap_or_else(|| match state {
+            AgentState::Waiting => "Waiting for a reply or permission.".into(),
+            AgentState::Done => "Turn complete.".into(),
+            _ => "The agent reported an error.".into(),
+        });
+        Some((title, body))
     }
 
     pub(super) fn notify_transition(
@@ -206,10 +202,93 @@ impl Telar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let visible_and_focused =
-            window.is_window_active() && self.focused_terminal(window, cx) == Some(id);
-        if !visible_and_focused {
-            self.pending_notify(id, to);
+        let prefs = self.appearance.notifications;
+        let enabled = match to {
+            AgentState::Done => prefs.done,
+            AgentState::Waiting => prefs.waiting,
+            AgentState::Error => prefs.error,
+            _ => false,
+        };
+        let active = window.is_window_active();
+        if !enabled || (active && self.focused_terminal(window, cx) == Some(id)) {
+            return;
         }
+        // The screen fallback and hooks can both report the same change.
+        let now = std::time::Instant::now();
+        if self
+            .last_notified
+            .get(&id)
+            .is_some_and(|(state, at)| *state == to && now.duration_since(*at) < NOTIFY_DEDUP)
+        {
+            return;
+        }
+        self.last_notified.insert(id, (to, now));
+        let Some((title, body)) = self.notification_text(id, to) else {
+            return;
+        };
+        if active {
+            self.push_toast(id, to, title, body, cx);
+            return;
+        }
+        if std::env::var_os("TELAR_TEST_HIDDEN").is_some() {
+            // Headless runs report instead of posting to the user's desktop.
+            println!("notification {title:?} {body:?}");
+            return;
+        }
+        if let Some(notifications) = &self.notifications
+            && !notifications.send(&title, &body, &format!("telar-{id}"))
+        {
+            eprintln!("telar: notification queue saturated");
+        }
+        notify::request_attention(to == AgentState::Waiting);
     }
+
+    /// In-app notice for an agent in another terminal; it closes by itself.
+    pub(super) fn push_toast(
+        &mut self,
+        terminal: i64,
+        state: AgentState,
+        title: String,
+        body: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.next_toast += 1;
+        let id = self.next_toast;
+        self.toasts.retain(|t| t.terminal != terminal);
+        self.toasts.push(Toast {
+            id,
+            terminal,
+            state,
+            title,
+            body,
+        });
+        if self.toasts.len() > MAX_TOASTS {
+            self.toasts.remove(0);
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(TOAST_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                let before = this.toasts.len();
+                this.toasts.retain(|t| t.id != id);
+                if this.toasts.len() != before {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+const NOTIFY_DEDUP: Duration = Duration::from_secs(10);
+const TOAST_FOR: Duration = Duration::from_secs(6);
+const MAX_TOASTS: usize = 3;
+
+/// An agent event shown inside the window.
+pub struct Toast {
+    pub id: u64,
+    pub terminal: i64,
+    pub state: AgentState,
+    pub title: String,
+    pub body: String,
 }

@@ -257,6 +257,9 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                         println!("    | {l}");
                     }
                 }
+                for toast in &t.toasts {
+                    println!("toast term={} {:?} {:?}", toast.terminal, toast.title, toast.body);
+                }
                 for w in &t.closed {
                     println!("closed {} panes={:?}", w.name, w.panes);
                 }

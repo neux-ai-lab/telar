@@ -74,6 +74,25 @@ pub enum WindowBlur {
     Off,
 }
 
+/// Which agent events raise a notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifyPrefs {
+    pub done: bool,
+    pub waiting: bool,
+    pub error: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        Self {
+            done: true,
+            waiting: true,
+            error: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -83,6 +102,7 @@ pub struct Preferences {
     pub window_opacity: u8,
     pub imported: Vec<Theme>,
     pub agents: BTreeMap<String, u32>,
+    pub notifications: NotifyPrefs,
 }
 
 impl Default for Preferences {
@@ -94,6 +114,7 @@ impl Default for Preferences {
             window_opacity: 82,
             imported: vec![],
             agents: BTreeMap::new(),
+            notifications: NotifyPrefs::default(),
         }
     }
 }

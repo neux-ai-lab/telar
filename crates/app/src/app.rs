@@ -1,7 +1,7 @@
 //! Root state: workspaces, terminals, agent trackers, ports.
 pub(crate) mod agent_usage;
 mod appearance;
-mod background;
+pub(crate) mod background;
 pub mod completion;
 mod operations;
 mod project_runtimes;
@@ -120,6 +120,10 @@ pub struct Telar {
     pub show_other_ports: bool,
     pub modal: Option<Modal>,
     pub banner: Option<(bool, String)>,
+    pub toasts: Vec<background::Toast>,
+    next_toast: u64,
+    /// Last notified state per terminal, to drop duplicates.
+    last_notified: HashMap<i64, (AgentState, std::time::Instant)>,
     pub hooks_status: HooksStatus,
     pub show_hook_picker: bool,
     pub installing_hook: bool,
@@ -377,6 +381,9 @@ impl Telar {
             agent_usage_worker: None,
             agent_usage_totals: HashMap::new(),
             agent_quotas: HashMap::new(),
+            toasts: Vec::new(),
+            next_toast: 0,
+            last_notified: HashMap::new(),
             ports: vec![],
             show_other_ports: false,
             modal: None,

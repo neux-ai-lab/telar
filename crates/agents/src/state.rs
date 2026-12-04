@@ -124,6 +124,19 @@ impl AgentUsage {
     }
 }
 
+/// First line of the agent's final reply, short enough for a notification.
+fn last_message(ev: &Value) -> Option<String> {
+    let text = ev["last_assistant_message"]
+        .as_str()
+        .or_else(|| ev["last-assistant-message"].as_str())?;
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut short: String = line.chars().filter(|c| !c.is_control()).take(120).collect();
+    if line.chars().count() > 120 {
+        short.push('…');
+    }
+    Some(short)
+}
+
 fn valid_label(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
@@ -530,7 +543,7 @@ impl AgentTracker {
                 self.set_state(AgentState::Waiting);
             }
             "Stop" => {
-                self.detail = None;
+                self.detail = last_message(ev);
                 for s in self.subagents.iter_mut().filter(|s| s.running) {
                     s.running = false;
                     s.finished = Some(Instant::now());
@@ -550,7 +563,10 @@ impl AgentTracker {
             "SessionStart" => return self.set_state(AgentState::Idle),
             "PreToolUse" | "PostToolUse" => return self.set_state(AgentState::Running),
             "PermissionRequest" => return self.set_state(AgentState::Waiting),
-            "Stop" => return self.set_state(AgentState::Done),
+            "Stop" => {
+                self.detail = last_message(ev);
+                return self.set_state(AgentState::Done);
+            }
             "SessionEnd" => {
                 *self = Self::default();
                 return true;
@@ -559,9 +575,7 @@ impl AgentTracker {
         }
         match ev["type"].as_str().unwrap_or_default() {
             "agent-turn-complete" => {
-                self.detail = ev["last-assistant-message"]
-                    .as_str()
-                    .map(|s| s.chars().take(80).collect());
+                self.detail = last_message(ev);
                 self.set_state(AgentState::Done)
             }
             "approval-requested" => self.set_state(AgentState::Waiting),

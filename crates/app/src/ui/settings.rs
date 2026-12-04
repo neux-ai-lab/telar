@@ -308,6 +308,12 @@ impl Telar {
         }
     }
 
+    fn toggle_notification(&mut self, kind: NotifyKind, cx: &mut Context<Self>) {
+        let mut prefs = self.appearance.clone();
+        kind.flip(&mut prefs.notifications);
+        self.save_appearance(prefs, cx);
+    }
+
     fn choose_window_blur(
         &mut self,
         blur: WindowBlur,
@@ -575,6 +581,35 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(div().flex_1().child("Notify when an agent"))
+                    .children(
+                        [
+                            ("Finishes", NotifyKind::Done),
+                            ("Needs input", NotifyKind::Waiting),
+                            ("Fails", NotifyKind::Error),
+                        ]
+                        .map(|(label, kind)| {
+                            let on = kind.get(self.appearance.notifications);
+                            settings_button(
+                                label,
+                                &if on {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                },
+                            )
+                            .when(on, |d| {
+                                d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .activate(cx, move |this, _, cx| this.toggle_notification(kind, cx))
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .child(
                         div()
                             .flex_1()
@@ -813,5 +848,30 @@ impl SettingsActivation for Stateful<Div> {
                 }
             }),
         )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NotifyKind {
+    Done,
+    Waiting,
+    Error,
+}
+
+impl NotifyKind {
+    fn get(self, prefs: crate::settings::NotifyPrefs) -> bool {
+        match self {
+            Self::Done => prefs.done,
+            Self::Waiting => prefs.waiting,
+            Self::Error => prefs.error,
+        }
+    }
+
+    fn flip(self, prefs: &mut crate::settings::NotifyPrefs) {
+        match self {
+            Self::Done => prefs.done = !prefs.done,
+            Self::Waiting => prefs.waiting = !prefs.waiting,
+            Self::Error => prefs.error = !prefs.error,
+        }
     }
 }

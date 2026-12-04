@@ -7,6 +7,7 @@ mod ports;
 pub(crate) mod reorder;
 pub(crate) mod settings;
 mod sidebar;
+mod toasts;
 mod tree;
 pub(crate) mod workspace_menu;
 mod workspaces;
@@ -464,6 +465,7 @@ impl Render for Telar {
             .children(self.render_workspace_context_menu(window, cx))
             .children(self.render_commands(cx))
             .children(self.render_agent_hook_picker(cx))
+            .children(self.render_toasts(cx))
             .children(self.render_modal(cx))
             .children(self.render_settings(cx))
     }
