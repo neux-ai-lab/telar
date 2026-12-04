@@ -19,7 +19,26 @@ use gpui::{
 
 use app::*;
 
-fn main() -> anyhow::Result<()> {
+/// Give the development executable its own database, lock, socket, and app data.
+/// This lets `cargo run --bin telar-dev` coexist with the installed production app.
+fn configure_development_profile() {
+    let is_dev = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.file_name().map(|name| name == "telar-dev"))
+        .unwrap_or(false);
+    if !is_dev || std::env::var_os("TELAR_DATA_DIR").is_some() {
+        return;
+    }
+
+    let data_dir = dirs::data_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("Telar Development");
+    // SAFETY: this runs at process startup before GPUI or any other threads exist.
+    unsafe { std::env::set_var("TELAR_DATA_DIR", data_dir) };
+}
+
+pub fn run() -> anyhow::Result<()> {
+    configure_development_profile();
     let config = telarterm_config::Config::load();
     let startup = startup::Startup::prepare(
         &telarterm_workspace::default_db_path(),
@@ -132,6 +151,10 @@ fn main() -> anyhow::Result<()> {
             }
         });
     Ok(())
+}
+
+fn main() -> anyhow::Result<()> {
+    run()
 }
 
 /// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup;

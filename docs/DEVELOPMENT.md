@@ -9,6 +9,18 @@ scripts/fetch-carapace.sh            # once: pinned Carapace sidecar → target/
 cargo run -p telarterm-app --bin telar
 ```
 
+To run a development instance alongside the installed production app, use the
+separate binary and profile:
+
+```sh
+cargo run -p telarterm-app --bin telar-dev
+```
+
+`telar-dev` stores its database, lock, hook socket, and other app data in
+`~/Library/Application Support/Telar Development`, so it does not contend with
+production's `Telar` profile. An explicit `TELAR_DATA_DIR` still overrides this.
+Build both executables with `cargo build -p telarterm-app --bins`.
+
 `scripts/fetch-carapace.sh release` installs it for release builds. Without the sidecar, Telar still completes commands, paths, variables, aliases, agents and history; the menu notes that Carapace is missing. The release bundle places `carapace` and `telar-hook` next to `telar` in `Contents/MacOS`, with licenses in `Contents/Resources/Licenses`. `TELAR_CARAPACE=/path/to/carapace` overrides the location; a globally installed `carapace` is never used.
 
 ## Keyboard shortcuts
