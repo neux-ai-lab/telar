@@ -186,6 +186,11 @@ pub struct HooksStatus {
 
 impl HooksStatus {
     pub fn read(hook_bin: &Path) -> Self {
+        // Our own plugin is upgraded in place so new events (subagents…) arrive
+        // without asking the user to reinstall hooks.
+        if let Err(err) = install::refresh_opencode(&install::opencode_plugin_path()) {
+            eprintln!("telar: could not update the OpenCode plugin: {err}");
+        }
         let mut agents = install::Agent::ALL.map(|agent| agent.status(hook_bin));
         if agents[1] == install::Status::NotInstalled
             && install::codex_installed(&install::codex_config_path())

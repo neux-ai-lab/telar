@@ -568,10 +568,41 @@ impl AgentTracker {
                 *self = Self::default();
                 true
             }
-            "session.idle" => self.set_state(AgentState::Done),
-            "session.busy" | "tool.execute.before" | "tool.execute.after" => {
-                self.set_state(AgentState::Running)
+            "session.idle" => {
+                // A finished turn ends any subagent whose result never arrived.
+                let now = Instant::now();
+                for s in self.subagents.iter_mut().filter(|s| s.running) {
+                    s.running = false;
+                    s.finished = Some(now);
+                }
+                self.set_state(AgentState::Done)
             }
+            "tool.execute.before" => {
+                let sub = &ev["subagent"];
+                if let Some(key) = sub["key"].as_str().filter(|k| !k.is_empty()) {
+                    self.record_subagent(SubAgent {
+                        key: key.to_string(),
+                        agent_id: None,
+                        label: sub["description"]
+                            .as_str()
+                            .filter(|d| !d.is_empty())
+                            .unwrap_or("subagent")
+                            .to_string(),
+                        kind: sub["subagent_type"].as_str().map(Into::into),
+                        running: true,
+                        started: Instant::now(),
+                        finished: None,
+                    });
+                }
+                self.set_state(AgentState::Running) || sub.is_object()
+            }
+            "tool.execute.after" => {
+                let finished = ev["subagent_done"]
+                    .as_str()
+                    .is_some_and(|key| self.finish_subagent(|s| s.key == key));
+                self.set_state(AgentState::Running) || finished
+            }
+            "session.busy" => self.set_state(AgentState::Running),
             "permission.updated" | "permission.asked" => self.set_state(AgentState::Waiting),
             "session.error" => self.set_state(AgentState::Error),
             _ => false,
@@ -842,6 +873,39 @@ mod tests {
         assert!(tracker.on_detect(Some(("claude", 11))));
         assert!(tracker.touched_files.is_empty());
         assert_eq!(tracker.pid, Some(11));
+    }
+
+    #[test]
+    fn opencode_task_tool_tracks_subagents() {
+        let mut t = AgentTracker::default();
+        let ev = |v: Value| v;
+        t.on_hook(
+            "opencode",
+            &ev(serde_json::json!({"type": "session.started", "session_id": "s1"})),
+        );
+        for key in ["c1", "c2"] {
+            t.on_hook(
+                "opencode",
+                &ev(serde_json::json!({
+                    "type": "tool.execute.before", "session_id": "s1", "tool_name": "task",
+                    "subagent": {"key": key, "description": format!("explore {key}"), "subagent_type": "general"}
+                })),
+            );
+        }
+        assert_eq!(t.running_subagents(), 2);
+        assert_eq!(t.subagents[0].label, "explore c1");
+        assert_eq!(t.subagents[0].kind.as_deref(), Some("general"));
+        // An unknown key does not finish another subagent.
+        t.on_hook("opencode", &ev(serde_json::json!({"type": "tool.execute.after", "session_id": "s1", "tool_name": "task", "subagent_done": "zz"})));
+        assert_eq!(t.running_subagents(), 2);
+        t.on_hook("opencode", &ev(serde_json::json!({"type": "tool.execute.after", "session_id": "s1", "tool_name": "task", "subagent_done": "c1"})));
+        assert_eq!(t.running_subagents(), 1);
+        t.on_hook(
+            "opencode",
+            &ev(serde_json::json!({"type": "session.idle", "session_id": "s1"})),
+        );
+        assert_eq!(t.running_subagents(), 0);
+        assert_eq!(t.visible_subagents().count(), 2);
     }
 
     #[test]

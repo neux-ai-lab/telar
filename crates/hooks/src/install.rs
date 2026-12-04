@@ -140,15 +140,21 @@ export const TelarPlugin = async ({ directory }) => {
   }
   return {
     "tool.execute.before": async ({ tool, sessionID, callID }, output) => {
-      send("tool.execute.before", sessionID, tool)
-      if (tool === "skill" && sessionID === active && typeof output?.args?.name === "string" && skills.size < 64) {
-        skills.set(callID, output.args.name.slice(0, 128))
+      const args = output?.args ?? {}
+      // The task tool runs a subagent in a child session.
+      const subagent = tool === "task" && typeof callID === "string"
+        ? { key: callID.slice(0, 256), description: String(args.description ?? "subagent").slice(0, 200), subagent_type: typeof args.subagent_type === "string" ? args.subagent_type.slice(0, 128) : undefined }
+        : undefined
+      send("tool.execute.before", sessionID, tool, { subagent })
+      if (tool === "skill" && sessionID === active && typeof args.name === "string" && skills.size < 64) {
+        skills.set(callID, args.name.slice(0, 128))
       }
     },
     "tool.execute.after": async ({ tool, sessionID, callID }) => {
       const skill = skills.get(callID)
       skills.delete(callID)
-      send("tool.execute.after", sessionID, tool, { skill })
+      const subagent_done = tool === "task" && typeof callID === "string" ? callID.slice(0, 256) : undefined
+      send("tool.execute.after", sessionID, tool, { skill, subagent_done })
     },
     event: async ({ event }) => {
       switch (event.type) {
@@ -204,6 +210,18 @@ export const TelarPlugin = async ({ directory }) => {
   }
 }
 "#;
+
+/// Rewrites an older copy of Telar's own OpenCode plugin with the current one.
+/// Unrelated plugins and missing files are left alone. Returns true if updated.
+pub fn refresh_opencode(plugin: &Path) -> Result<bool> {
+    let Ok(source) = std::fs::read_to_string(plugin) else {
+        return Ok(false);
+    };
+    if source == OPENCODE_PLUGIN || !source.starts_with(OPENCODE_HEADER) {
+        return Ok(false);
+    }
+    install_opencode(plugin).map(|_| true)
+}
 
 pub fn install_opencode(plugin: &Path) -> Result<Outcome> {
     if plugin.exists() {
@@ -553,6 +571,20 @@ pub fn install_claude_usage(path: &Path, hook: &Path) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_opencode_upgrades_only_our_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("telar.js");
+        std::fs::write(&ours, format!("{OPENCODE_HEADER} old\n")).unwrap();
+        assert!(refresh_opencode(&ours).unwrap());
+        assert_eq!(std::fs::read_to_string(&ours).unwrap(), OPENCODE_PLUGIN);
+        assert!(!refresh_opencode(&ours).unwrap());
+        let other = dir.path().join("other.js");
+        std::fs::write(&other, "export const X = 1\n").unwrap();
+        assert!(!refresh_opencode(&other).unwrap());
+        assert!(!refresh_opencode(&dir.path().join("missing.js")).unwrap());
+    }
 
     #[test]
     fn shell_quoting_preserves_literal_paths() {
