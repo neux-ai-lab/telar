@@ -9,7 +9,7 @@ scripts/fetch-carapace.sh            # once: pinned Carapace sidecar → target/
 cargo run -p telarterm-app --bin telar
 ```
 
-`scripts/fetch-carapace.sh release` installs it for release builds. Without the sidecar, Telar still completes commands, paths, variables, aliases, agents and history; the menu notes that Carapace is missing. App bundles must place `carapace` and `LICENSE-carapace` next to `telar` (or in `Contents/Resources/bin`). `TELAR_CARAPACE=/path/to/carapace` overrides the location; a globally installed `carapace` is never used.
+`scripts/fetch-carapace.sh release` installs it for release builds. Without the sidecar, Telar still completes commands, paths, variables, aliases, agents and history; the menu notes that Carapace is missing. The release bundle places `carapace` and `telar-hook` next to `telar` in `Contents/MacOS`, with licenses in `Contents/Resources/Licenses`. `TELAR_CARAPACE=/path/to/carapace` overrides the location; a globally installed `carapace` is never used.
 
 ## Keyboard shortcuts
 
@@ -145,6 +145,11 @@ Telar does not replace an existing custom status line.
 ## Branding
 
 `assets/banner.png` is the README banner. `assets/logo.svg` is the official user-supplied vector logo, preserved without changing its geometry. `assets/app-icon.svg` places the white mark on a pure-black rounded tile; `assets/logo.png` and `assets/Telar.icns` are deterministic icon exports. Run `scripts/generate-icon.sh` on macOS to regenerate them. Telar embeds the ICNS and applies it through AppKit at startup, so the Dock icon also works with `cargo run`. Finder/application-bundle icon metadata is a separate packaging concern. The banner was edited with the built-in image generator using the rendered logo as its identity reference; prompts are in `assets/PROMPTS.md`.
+
+## Distributing the app
+
+See the [macOS release guide](RELEASING.md) for DMG packaging, Homebrew casks,
+and the Developer ID and notarization setup.
 
 ## Validation and safety
 
