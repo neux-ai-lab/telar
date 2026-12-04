@@ -9,7 +9,7 @@ scripts/fetch-carapace.sh            # once: pinned Carapace sidecar → target/
 cargo run -p telarterm-app --bin telar
 ```
 
-`scripts/fetch-carapace.sh release` installs it for release builds. Without the sidecar, Telar still completes commands, paths, variables, aliases, agents and history; the menu notes that Carapace is missing. The release bundle places `carapace` next to `telar` and ships `LICENSE-carapace` in `Contents/Resources/Licenses`. `TELAR_CARAPACE=/path/to/carapace` overrides the location; a globally installed `carapace` is never used.
+`scripts/fetch-carapace.sh release` installs it for release builds. Without the sidecar, Telar still completes commands, paths, variables, aliases, agents and history; the menu notes that Carapace is missing. App bundles must place `carapace` and `LICENSE-carapace` next to `telar` (or in `Contents/Resources/bin`). `TELAR_CARAPACE=/path/to/carapace` overrides the location; a globally installed `carapace` is never used.
 
 ## Keyboard shortcuts
 
@@ -92,7 +92,7 @@ Telar overrides Ghostty's background with pure black (`#000000`) and uses native
 
 ## Branding
 
-`assets/banner.png` is the README banner. `assets/logo.svg` is the official user-supplied vector logo, preserved without changing its geometry. `assets/app-icon.svg` places the white mark on a pure-black rounded tile; `assets/logo.png` and `assets/Telar.icns` are deterministic icon exports. Run `scripts/generate-icon.sh` on macOS to regenerate them. Telar embeds the ICNS and applies it through AppKit at startup, so the Dock icon also works with `cargo run`. The release bundle also sets the Finder icon via its Info.plist. The banner was edited with the built-in image generator using the rendered logo as its identity reference; prompts are in `assets/PROMPTS.md`.
+`assets/banner.png` is the README banner. `assets/logo.svg` is the official user-supplied vector logo, preserved without changing its geometry. `assets/app-icon.svg` places the white mark on a pure-black rounded tile; `assets/logo.png` and `assets/Telar.icns` are deterministic icon exports. Run `scripts/generate-icon.sh` on macOS to regenerate them. Telar embeds the ICNS and applies it through AppKit at startup, so the Dock icon also works with `cargo run`. Finder/application-bundle icon metadata is a separate packaging concern. The banner was edited with the built-in image generator using the rendered logo as its identity reference; prompts are in `assets/PROMPTS.md`.
 
 ## Validation and safety
 
