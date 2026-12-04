@@ -74,6 +74,15 @@ the agent you want and sign in using its own instructions first.
 | **Command suggestions** | Get suggestions from your command history and current project. Try **Tab** when typing a command or file path. |
 | **Project ports** | See which local ports are open and which terminals belong to them. |
 
+## In preview
+
+The [Settings preview](https://github.com/neux-ai-lab/telar/pull/4) adds live
+themes, adjustable window blur and opacity, and custom colors for agents.
+The console uses colors to distinguish commands, flags, and paths: **Tab**
+opens suggestions and **→** fills in the selected suggestion without running it.
+The agent inspector also shows token and context details as each agent reports
+them. These features depend on the version you install.
+
 ## Good to know
 
 - **⌘⇧P** opens the command palette, where you can search for actions.
