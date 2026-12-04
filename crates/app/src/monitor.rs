@@ -18,6 +18,8 @@ pub struct TermScan {
     /// Foreground process group tree (leader first); empty when the shell is idle.
     pub fg: Vec<ProcInfo>,
     pub cwd: Option<PathBuf>,
+    pub agent_cwd: Option<PathBuf>,
+    pub running_command: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,6 +49,52 @@ fn short_cmd(p: &ProcInfo) -> String {
         .and_then(|arg| std::path::Path::new(arg).file_name())
         .map(|name| name.to_string_lossy().chars().take(48).collect())
         .unwrap_or_else(|| p.name.chars().take(48).collect())
+}
+
+/// Show only an executable name and known, literal subcommands. Never copy free-form argv.
+fn running_command(process: &ProcInfo) -> Option<String> {
+    let executable = process.name.trim();
+    if executable.is_empty() || is_shell(executable) {
+        return None;
+    }
+    let program = if executable == "rustup"
+        && process.args.first().is_some_and(|arg| {
+            std::path::Path::new(arg)
+                .file_name()
+                .is_some_and(|base| base == "cargo")
+        }) {
+        "cargo"
+    } else {
+        executable
+    };
+    let known: &[&str] = match program {
+        "cargo" => &[
+            "build", "check", "clippy", "doc", "fmt", "run", "test", "bench", "clean", "update",
+        ],
+        "go" => &[
+            "build", "test", "run", "vet", "fmt", "mod", "generate", "install",
+        ],
+        _ => &[],
+    };
+    let label: String = program
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(48)
+        .collect();
+    if label.is_empty() {
+        return None;
+    }
+    Some(
+        match process
+            .args
+            .get(1)
+            .map(String::as_str)
+            .filter(|arg| known.contains(arg))
+        {
+            Some(subcommand) => format!("{label} {subcommand}"),
+            None => label,
+        },
+    )
 }
 
 const SHELLS: &[&str] = &[
@@ -91,11 +139,22 @@ pub fn scan(targets: &[ScanTarget], registry: &Registry) -> ScanResult {
         } else {
             fg
         };
+        let agent_cwd = registry
+            .detect(&fg)
+            .and_then(|(_, agent)| sys::cwd(agent.pid));
+        let running_command = fg.iter().find_map(running_command).or_else(|| {
+            if is_login {
+                return None;
+            }
+            sys::info(t.shell_pid).as_ref().and_then(running_command)
+        });
         res.terms.insert(
             t.term_id,
             TermScan {
                 fg,
                 cwd: sys::cwd(shell),
+                agent_cwd,
+                running_command,
             },
         );
     }
@@ -145,6 +204,35 @@ fn is_harness(registry: &Registry, process: &ProcInfo) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_labels_include_only_known_subcommands() {
+        let label = |name: &str, args: &[&str]| {
+            running_command(&ProcInfo {
+                pid: 1,
+                ppid: 1,
+                name: name.to_owned(),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            })
+        };
+        assert_eq!(
+            label("cargo", &["cargo", "test", "--token=secret"]).as_deref(),
+            Some("cargo test")
+        );
+        assert_eq!(
+            label("go", &["go", "build", "private.example"]).as_deref(),
+            Some("go build")
+        );
+        assert_eq!(
+            label("python3", &["python3", "secret.py"]).as_deref(),
+            Some("python3")
+        );
+        assert_eq!(
+            label("cargo", &["cargo", "custom-secret"]).as_deref(),
+            Some("cargo")
+        );
+        assert_eq!(label("zsh", &["-zsh"]), None);
+    }
 
     #[test]
     fn agent_harness_ports_are_hidden() {

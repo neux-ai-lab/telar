@@ -36,6 +36,15 @@ pub(super) fn tail_path(path: &str, max: usize) -> String {
 /// Characters of path that fit beside the icon and tag of a 272px panel.
 const PATH_CHARS: usize = 20;
 
+pub(super) fn running_label(command: String) -> Div {
+    div()
+        .truncate()
+        .font_family(theme::mono())
+        .text_size(px(11.))
+        .text_color(c(ui::GREEN))
+        .child(format!("Running: {command}"))
+}
+
 fn tag(text: &'static str) -> Div {
     div()
         .flex_shrink_0()
@@ -68,6 +77,7 @@ fn row_popover(
     title: String,
     subtitle: Option<String>,
     kind: Option<(&'static str, String)>,
+    commands: Vec<String>,
 ) -> AnyElement {
     div()
         .absolute()
@@ -119,7 +129,12 @@ fn row_popover(
                                     .child(icon(kind_icon, 12., c(ui::MUTED)))
                                     .child(kind),
                             )
-                        }),
+                        })
+                        .children(
+                            commands
+                                .into_iter()
+                                .map(|line| div().text_xs().font_family(theme::mono()).child(line)),
+                        ),
                 ),
             )
             .with_priority(1),
@@ -186,7 +201,7 @@ impl Telar {
             let process = e
                 .agent_name(&self.registry)
                 .map(str::to_string)
-                .or_else(|| e.fg.as_ref().map(|f| f.name.clone()))
+                .or_else(|| e.running_command.clone())
                 .unwrap_or_else(|| "shell".into());
             // Same rule as the row chip: no worktrees, no kind line.
             let kind = if in_worktree {
@@ -203,7 +218,7 @@ impl Telar {
                 };
                 (kind_icon, label)
             });
-            row_popover(cwd.clone(), Some(process), kind)
+            row_popover(cwd.clone(), Some(process), kind, vec![])
         });
         let rename_name = e.rec.name.clone().unwrap_or_default();
         let agent_dot = e
@@ -259,6 +274,9 @@ impl Telar {
                                 .child(icon(icons::GIT_BRANCH, 11., c(ui::MUTED)))
                                 .child(div().truncate().child(branch)),
                         )
+                    })
+                    .when_some(e.running_command.as_ref(), |d, command| {
+                        d.child(running_label(command.to_owned()))
                     }),
             )
             .children(agent_dot)
@@ -340,6 +358,23 @@ impl Telar {
         } else {
             here.first().copied()
         };
+        let command = target.and_then(|id| self.terms.get(&id)?.running_command.clone());
+        let other_running = here
+            .iter()
+            .filter(|id| {
+                Some(**id) != target
+                    && self
+                        .terms
+                        .get(id)
+                        .is_some_and(|entry| entry.running_command.is_some())
+            })
+            .count();
+        let summary = match (command, other_running) {
+            (Some(command), 0) => Some(command),
+            (Some(command), count) => Some(format!("{command} +{count}")),
+            (None, 0) => None,
+            (None, count) => Some(format!("{count} other sessions")),
+        };
         let dots: Vec<Div> = here
             .iter()
             .filter_map(|id| self.terms.get(id))
@@ -364,7 +399,20 @@ impl Telar {
                 1 => "Worktree · 1 terminal".to_string(),
                 n => format!("Worktree · {n} terminals"),
             };
-            row_popover(title, Some(wt.label()), Some((icons::GIT_FORK, kind)))
+            let commands = here
+                .iter()
+                .filter_map(|id| {
+                    let command = self.terms.get(id)?.running_command.as_deref()?;
+                    Some(format!("{}: {command}", self.display_name(*id, cx)))
+                })
+                .take(12)
+                .collect();
+            row_popover(
+                title,
+                Some(wt.label()),
+                Some((icons::GIT_FORK, kind)),
+                commands,
+            )
         });
         let row = div()
             .id(SharedString::from(key.clone()))
@@ -374,7 +422,7 @@ impl Telar {
             .items_center()
             .gap(px(10.))
             .w_full()
-            .h(px(32.))
+            .min_h(px(if summary.is_some() { 44. } else { 32. }))
             .pl(px(26.))
             .pr_2()
             .rounded(px(7.))
@@ -424,7 +472,8 @@ impl Telar {
                     .font_family(theme::mono())
                     .text_size(px(13.))
                     .text_color(c(if selected { ui::TEXT } else { ui::TEXT2 }))
-                    .child(wt.label()),
+                    .child(div().truncate().child(wt.label()))
+                    .when_some(summary, |d, text| d.child(running_label(text))),
             )
             .children(dots)
             .child(tag("worktree"))

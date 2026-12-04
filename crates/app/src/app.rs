@@ -59,6 +59,8 @@ pub struct TermEntry {
     pub tracker: AgentTracker,
     /// Foreground process (None when the shell is idle).
     pub fg: Option<ProcInfo>,
+    pub agent_cwd: Option<PathBuf>,
+    pub running_command: Option<String>,
     pub cwd: PathBuf,
     /// A program (TUI, agent, server…) owns the terminal: it gets the keyboard and the
     /// composer hides. Otherwise the shell is idle and only the composer takes typing.
@@ -110,6 +112,8 @@ pub struct Telar {
     pub modal: Option<Modal>,
     pub banner: Option<(bool, String)>,
     pub hooks_status: HooksStatus,
+    pub show_hook_picker: bool,
+    pub installing_hook: bool,
     pub focus: FocusHandle,
     /// cwd -> main repo (None = not in a repo).
     pub repo_of: HashMap<PathBuf, Option<PathBuf>>,
@@ -160,26 +164,24 @@ pub struct Telar {
     integration: Option<Integration>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct HooksStatus {
-    pub claude: bool,
-    pub codex: bool,
-    pub opencode: bool,
+    pub agents: [install::Status; 3],
+    pub claude_usage: Option<install::Status>,
 }
 
 impl HooksStatus {
-    pub fn read() -> Self {
-        Self {
-            claude: install::claude_installed(&install::claude_settings_path()),
-            codex: install::codex_installed(&install::codex_config_path()),
-            opencode: install::opencode_installed(&install::opencode_plugin_path()),
+    pub fn read(hook_bin: &Path) -> Self {
+        let mut agents = install::Agent::ALL.map(|agent| agent.status(hook_bin));
+        if agents[1] == install::Status::NotInstalled
+            && install::codex_installed(&install::codex_config_path())
+        {
+            agents[1] = install::Status::UpdateAvailable;
         }
-    }
-    pub fn all(self) -> bool {
-        self.claude && self.codex && self.opencode
-    }
-    pub fn any(self) -> bool {
-        self.claude || self.codex || self.opencode
+        Self {
+            agents,
+            claude_usage: install::claude_usage_status(&install::claude_settings_path(), hook_bin),
+        }
     }
 }
 
@@ -336,7 +338,9 @@ impl Telar {
             show_other_ports: false,
             modal: None,
             banner: None,
-            hooks_status: HooksStatus::read(),
+            hooks_status: HooksStatus::read(&hook_bin),
+            show_hook_picker: false,
+            installing_hook: false,
             focus: cx.focus_handle(),
             closed,
             show_closed: false,

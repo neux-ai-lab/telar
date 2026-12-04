@@ -13,6 +13,7 @@ impl Telar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_hook_picker = false;
         self.workspace_menu = None;
         self.show_workspace_menu = false;
         self.show_commands = false;
@@ -221,54 +222,127 @@ impl Telar {
     // ---------- hooks ----------
 
     pub fn install_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_some() {
+            return;
+        }
+        self.show_commands = false;
+        self.show_workspace_menu = false;
+        self.workspace_menu = None;
+        self.show_color_menu = false;
+        self.show_hook_picker = true;
+        window.focus(&self.focus);
         let hook = self.hook_bin.clone();
+        cx.spawn(async move |this, cx| {
+            let status = cx
+                .background_executor()
+                .spawn(async move { HooksStatus::read(&hook) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.installing_hook {
+                    this.hooks_status = status;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn close_agent_hook_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_hook_picker = false;
+        self.focus_active_pane(window, cx);
+        cx.notify();
+    }
+
+    pub fn confirm_agent_hook(
+        &mut self,
+        agent: install::Agent,
+        usage: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.installing_hook || !self.show_hook_picker {
+            return;
+        }
+        self.close_agent_hook_picker(window, cx);
+        self.installing_hook = true;
+        let hook = self.hook_bin.clone();
+        let path = if usage {
+            install::claude_settings_path()
+        } else {
+            agent.path()
+        };
+        let title = if usage {
+            "Enable Claude usage metrics?".to_owned()
+        } else {
+            format!("Install {} hooks?", agent.label())
+        };
+        let mut detail = format!(
+            "Only {} will be configured:\n{}\n\nExisting settings are preserved. An existing file is backed up before writing.",
+            agent.label(),
+            path.display()
+        );
+        if usage {
+            detail.push_str("\nThe status line sends context and quota to Telar only. Existing custom status lines are not changed.");
+        }
+        if agent == install::Agent::Codex {
+            detail.push_str("\nOpen /hooks in Codex to review and trust the new hooks.");
+        }
         let answer = window.prompt(
             PromptLevel::Info,
-            "Install Telar hooks?",
-            Some(&format!(
-                "This will add {} to:\n• ~/.claude/settings.json (preserving your existing hooks)\n• ~/.codex/config.toml (notify)\n• ~/.config/opencode/plugins/telar.js\n\nA .telar-backup copy will be saved. Hooks do nothing outside Telar.",
-                hook.display()
-            )),
+            &title,
+            Some(&detail),
             &["Install", "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(0) {
-                return;
-            }
-            let mut msgs = vec![];
-            let mut err = false;
-            for (name, r) in [
-                (
-                    "Claude",
-                    install::install_claude(&install::claude_settings_path(), &hook),
-                ),
-                (
-                    "Codex",
-                    install::install_codex(&install::codex_config_path(), &hook),
-                ),
-                (
-                    "opencode",
-                    install::install_opencode(&install::opencode_plugin_path()),
-                ),
-            ] {
-                match r {
-                    Ok(install::Outcome::Installed) => msgs.push(format!("{name} ✓")),
-                    Ok(install::Outcome::AlreadyInstalled) => {
-                        msgs.push(format!("{name} (already installed)"))
-                    }
-                    Err(e) => {
-                        err = true;
-                        msgs.push(format!("{name}: {e}"))
-                    }
+            let outcome = if answer.await == Ok(0) {
+                Some(
+                    cx.background_executor()
+                        .spawn(async move {
+                            let result = if !hook.is_file() {
+                                Err(anyhow::anyhow!(
+                                    "telar-hook is missing; build or reinstall Telar"
+                                ))
+                            } else if usage {
+                                install::install_claude_usage(&path, &hook)
+                            } else {
+                                agent.install_at(&path, &hook)
+                            };
+                            (result, HooksStatus::read(&hook))
+                        })
+                        .await,
+                )
+            } else {
+                None
+            };
+            let _ = this.update_in(cx, |t, _, cx| {
+                t.installing_hook = false;
+                if let Some((result, status)) = outcome {
+                    t.hooks_status = status;
+                    t.banner = Some(match result {
+                        Ok(install::Outcome::Installed) if agent == install::Agent::Codex => (
+                            false,
+                            "Codex hooks installed. Restart Codex and review them with /hooks."
+                                .into(),
+                        ),
+                        Ok(install::Outcome::Installed) => (
+                            false,
+                            format!(
+                                "{} {} installed. Restart the agent.",
+                                agent.label(),
+                                if usage { "usage metrics" } else { "hooks" }
+                            ),
+                        ),
+                        Ok(install::Outcome::AlreadyInstalled) => {
+                            (false, format!("{} is already configured.", agent.label()))
+                        }
+                        Err(error) => (
+                            true,
+                            format!("Could not configure {}: {error}", agent.label()),
+                        ),
+                    });
                 }
-            }
-            let _ = this.update(cx, |t, cx| {
-                t.hooks_status = HooksStatus::read();
-                t.banner = Some((
-                    err,
-                    format!("Hooks: {}. Restart running agents.", msgs.join(" · ")),
-                ));
                 cx.notify();
             });
         })

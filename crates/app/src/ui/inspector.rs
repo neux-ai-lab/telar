@@ -6,46 +6,6 @@ fn sub_dot(running: bool) -> Div {
 }
 
 impl Telar {
-    /// Shown in Agents while no agent has hooks installed: hooks feed live status.
-    fn render_hooks_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if self.hooks_status.any() {
-            return None;
-        }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p(px(10.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(c(ui::ORANGE).opacity(0.22))
-                .bg(c(ui::ORANGE).opacity(0.06))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Install agent hooks"),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(c(ui::TEXT2))
-                        .child("See live status and sub-agents of your coding agents."),
-                )
-                .child(
-                    button("install-hooks", "Install hooks")
-                        .w_full()
-                        .h(px(28.))
-                        .text_size(px(12.))
-                        .text_color(c(ui::TEXT))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.install_hooks(window, cx)
-                        })),
-                ),
-        )
-    }
-
     pub(super) fn render_agents(
         &self,
         ws: &WorkspaceState,
@@ -57,9 +17,17 @@ impl Telar {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(section("Agents"))
-            .children(self.render_hooks_banner(cx))
-            .when(agents.is_empty() && self.hooks_status.any(), |d| {
+            .child(
+                section("Agents").child(
+                    button("install-hooks", "Install Hooks")
+                        .h(px(24.))
+                        .text_xs()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.install_hooks(window, cx)),
+                        ),
+                ),
+            )
+            .when(agents.is_empty(), |d| {
                 d.child(
                     div()
                         .px_2()
@@ -74,6 +42,40 @@ impl Telar {
                 let tracker = &entry.tracker;
                 let color = c(self.agent_color(entry));
                 let (_, branch) = self.terminal_context(id);
+                let cwd = tracker
+                    .reported_cwd
+                    .as_ref()
+                    .or(entry.agent_cwd.as_ref())
+                    .unwrap_or(&entry.cwd);
+                let full_path = cwd.display().to_string();
+                let short_path = tree::tail_path(&full_path, 31);
+                let activity = tracker.activity.unwrap_or_else(|| match tracker.state {
+                    AgentState::Waiting => "Waiting for input or approval",
+                    state => state.label(),
+                });
+                let context = tracker.usage.context.map_or_else(
+                    || "Context: Not Reported".to_owned(),
+                    |remaining| format!("Context: {remaining:.0}% left"),
+                );
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs();
+                let usage = [
+                    ("5h", tracker.usage.five_hour),
+                    ("7d", tracker.usage.seven_day),
+                ]
+                .into_iter()
+                .filter_map(|(window, quota)| {
+                    let quota = quota.filter(|q| q.resets_at.is_none_or(|reset| now < reset))?;
+                    Some(format!("{window} {:.0}% left", quota.remaining))
+                })
+                .collect::<Vec<_>>();
+                let usage = if usage.is_empty() {
+                    "Usage: Not Reported".to_owned()
+                } else {
+                    format!("Usage: {}", usage.join(" · "))
+                };
                 let subs = tracker.visible_subagents().count();
                 let purple = c(ui::PURPLE);
                 let row = div()
@@ -128,15 +130,30 @@ impl Telar {
                     )
                     .child(
                         div()
+                            .id(("agent-cwd", id as u64))
+                            .truncate()
+                            .font_family(theme::mono())
+                            .text_size(px(11.))
+                            .text_color(c(ui::MUTED))
+                            .child(short_path)
+                            .tooltip(move |_, cx| path_tooltip(full_path.clone(), cx)),
+                    )
+                    .child(
+                        div()
                             .truncate()
                             .text_size(px(12.))
                             .text_color(c(ui::TEXT2))
-                            .child(
-                                tracker
-                                    .detail
-                                    .clone()
-                                    .unwrap_or_else(|| tracker.state.label().into()),
-                            ),
+                            .child(activity),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .text_size(px(11.))
+                            .text_color(c(ui::MUTED))
+                            .child(context)
+                            .child(usage),
                     )
                     .child(
                         div()
@@ -474,4 +491,23 @@ impl Telar {
                     ),
             )
     }
+}
+
+struct AgentPathTooltip(String);
+
+impl Render for AgentPathTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(480.))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(c(ui::POPOVER))
+            .font_family(theme::mono())
+            .child(self.0.clone())
+    }
+}
+
+fn path_tooltip(path: String, cx: &mut gpui::App) -> gpui::AnyView {
+    cx.new(|_| AgentPathTooltip(path)).into()
 }

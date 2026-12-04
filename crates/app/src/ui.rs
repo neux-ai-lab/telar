@@ -1,4 +1,5 @@
 //! Rendering: the Telar glass shell (top bar, workspace detail, sessions, agent panel).
+mod agent_hooks;
 mod overlays;
 mod palette;
 mod panes;
@@ -330,7 +331,10 @@ impl Render for Telar {
             .text_color(c(ui::TEXT))
             .text_size(px(13.))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+                if event.keystroke.key == "escape" && this.show_hook_picker {
+                    this.close_agent_hook_picker(window, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
                     this.reorder.cancel();
                     cx.stop_propagation();
                 }
@@ -397,6 +401,7 @@ impl Render for Telar {
             .children(self.render_workspace_menu(cx))
             .children(self.render_workspace_context_menu(window, cx))
             .children(self.render_commands(cx))
+            .children(self.render_agent_hook_picker(cx))
             .children(self.render_modal(cx))
     }
 }
