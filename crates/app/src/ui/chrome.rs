@@ -244,6 +244,7 @@ impl Telar {
         };
         div()
             .h(px(46.))
+            .bg(theme::surface(ui::glass()))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -528,6 +529,7 @@ impl Telar {
             .map(|e| e.view.read(cx).backend.size());
         div()
             .h(px(28.))
+            .bg(theme::surface(ui::glass()))
             .flex_shrink_0()
             .flex()
             .items_center()

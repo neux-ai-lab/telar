@@ -143,9 +143,12 @@ pub fn surface(hex: u32) -> Hsla {
     c(hex).opacity(p().opacity)
 }
 
-/// Panels are a thin tint over the one window-wide backdrop, not a second background.
+/// Side panels use a pre-mixed tint at the full window opacity. They are
+/// siblings of the terminal surface; no background underneath adds alpha.
 pub fn panel_surface() -> Hsla {
-    c(ui::panel()).opacity(0.20 * p().opacity)
+    let from_hex = |hex: u32| Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    let tint = from_hex(ui::glass()).mix(from_hex(ui::panel()), 0.20);
+    surface(tint.hex())
 }
 
 /// Menus and dialogs share the same tint budget. Text is never made translucent.
@@ -288,7 +291,11 @@ mod opacity_tests {
         for alpha in [1.0, 0.82, 0.4, 0.01] {
             set_opacity(alpha);
             assert_eq!(surface(ui::glass()).a, alpha);
-            assert_eq!(panel_surface().a, 0.20 * alpha);
+            assert_eq!(
+                panel_surface().a,
+                alpha,
+                "sidebars and terminal must have the same backdrop exposure"
+            );
             assert_eq!(raised_surface(color).a, alpha * alpha);
             assert_eq!(modal_scrim().a, 0.28 * alpha);
             assert_eq!(c(ui::text()).a, 1.0);

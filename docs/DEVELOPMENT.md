@@ -82,7 +82,9 @@ focused, use ↑/↓ (or Page Up/Page Down) to highlight a result and Enter to
 apply it. Enter/Space activate focused buttons; Esc returns to the workspace.
 **Window blur → Custom** lets you set **Window Opacity** (1–100%) and
 **Window Blur Radius** (1–64) independently of the theme. The toolbar, sidebars,
-terminal and app menus share the backdrop; foreground text stays opaque. At
+terminal and app menus share the backdrop; the workspace and agent sidebars
+use the same opacity as the terminal without an extra tint layer. Foreground
+text stays opaque. At
 100% window opacity, the background is solid and the saved blur radius has no
 visible effect. Drag either slider, or use arrow keys and Home/End.
 **Off** makes the window opaque; **Follow theme** uses the existing theme

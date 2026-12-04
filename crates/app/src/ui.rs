@@ -336,7 +336,6 @@ impl Render for Telar {
             .size_full()
             .flex()
             .flex_col()
-            .bg(theme::surface(ui::glass()))
             .overflow_hidden()
             .text_color(c(ui::text()))
             .text_size(px(13.))
@@ -452,7 +451,10 @@ impl Render for Telar {
                     .flex()
                     .overflow_hidden()
                     .when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
-                    .child(main)
+                    // Each column paints its own tint exactly once. Leaving the
+                    // root clear keeps the sidebar tints from stacking over the
+                    // terminal tint and masking the native window blur.
+                    .child(main.bg(theme::surface(ui::glass())))
                     .when(self.show_inspector, |d| d.child(self.render_inspector(cx))),
             )
             .child(self.render_statusbar(cx))
