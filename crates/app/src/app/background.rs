@@ -136,6 +136,7 @@ impl Telar {
             self.notify_transition(id, to, window, cx);
         }
         self.track_tree_moves(cx);
+        self.check_agent_clash(window, cx);
         cx.notify();
     }
 

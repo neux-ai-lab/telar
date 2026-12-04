@@ -108,7 +108,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            active: DEFAULT.into(),
+            active: GHOSTTY.into(),
             blur: WindowBlur::default(),
             blur_radius: 20,
             window_opacity: 82,
@@ -141,6 +141,9 @@ impl Preferences {
             .then(|| json.get("blur_amount").and_then(serde_json::Value::as_u64))
             .flatten();
         let mut prefs: Self = serde_json::from_value(json)?;
+        if prefs.active == DEFAULT {
+            prefs.active = GHOSTTY.into();
+        }
         if let Some(tenths) = legacy {
             // Preserve the tint of the former blur-as-opacity slider.
             prefs.window_opacity = 100 - 6 * tenths.clamp(1, 10) as u8;
@@ -188,7 +191,7 @@ impl Preferences {
             is_default: true,
             error: None,
         };
-        if self.active == GHOSTTY {
+        if self.active == GHOSTTY || self.active == DEFAULT {
             let ghostty = Config::load();
             if ghostty.sources.is_empty() {
                 result.error = Some("No Ghostty configuration found. Using Telar Default.".into());
@@ -502,11 +505,12 @@ mod tests {
     fn window_blur_is_independent_and_old_preferences_follow_theme() {
         let catalog = builtins();
         let baseline = Config::default();
-        let mut prefs: Preferences = serde_json::from_str(r#"{"active":"telar:default"}"#).unwrap();
+        let mut prefs = Preferences::decode(r#"{"active":"telar:default"}"#).unwrap();
         assert_eq!(prefs.blur, WindowBlur::FollowTheme);
+        assert_eq!(prefs.active, GHOSTTY);
         assert_eq!(
             prefs.resolve(&baseline, &catalog).config.background_opacity,
-            0.55
+            Config::load().background_opacity
         );
 
         prefs.blur = WindowBlur::On;
@@ -545,6 +549,7 @@ mod tests {
     fn preferences_round_trip_and_fallback() {
         let store = Store::in_memory().unwrap();
         let mut p = Preferences::default();
+        p.active = "missing".into();
         let orig = p.resolve(&Config::default(), &[]);
         assert_eq!(orig.config.background.hex(), 0x161820);
         let catalog = builtins();

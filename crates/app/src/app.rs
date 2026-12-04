@@ -101,6 +101,14 @@ pub enum ModalKind {
     RenameTerminal(i64),
     RenameWorkspace(i64),
     CloseTerminal(i64),
+    /// Quit Telar while terminals still run programs.
+    QuitApp,
+    /// Two or more agents share one working copy; `mover` is the later one.
+    AgentClash {
+        repo: PathBuf,
+        mover: i64,
+        names: Vec<String>,
+    },
 }
 
 pub struct Modal {
@@ -185,6 +193,10 @@ pub struct Telar {
     saved_layouts: HashMap<i64, (Vec<i64>, usize)>,
     /// Set while the app quits, so shells dying don't delete their saved sessions.
     quitting: bool,
+    /// Agent terminals already asked about sharing a working copy.
+    /// The user accepted quitting with running processes.
+    quit_confirmed: bool,
+    pub(crate) clash_prompted: std::collections::HashSet<i64>,
     repo_refresh: Option<Task<()>>,
     last_repo_refresh: std::time::Instant,
     _quit: Option<Subscription>,
@@ -471,6 +483,8 @@ impl Telar {
             _command_sub: command_sub,
             saved_layouts: HashMap::new(),
             quitting: false,
+            quit_confirmed: false,
+            clash_prompted: Default::default(),
             repo_of: HashMap::new(),
             repos: HashMap::new(),
             repo_refresh: None,
@@ -499,8 +513,9 @@ impl Telar {
             palette_selected: 0,
             palette_scroll: gpui::ScrollHandle::new(),
         };
-        this._quit = Some(cx.on_app_quit(|this, _cx| {
+        this._quit = Some(cx.on_app_quit(|this, cx| {
             this.quitting = true;
+            this.terminate_processes(cx);
             this.git.cancel();
             for term in this.terms.values_mut() {
                 term.project_runtimes.cancel();
@@ -510,6 +525,11 @@ impl Telar {
             this._hook_server.take();
             async {}
         }));
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| this.request_quit(window, cx))
+                .unwrap_or(true)
+        });
         this.start_agent_usage(usage_path, cx);
         this.prune_pasted_images(cx);
         this.start_hook_server(server, events, window, cx);

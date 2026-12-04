@@ -4,7 +4,7 @@ mod blur;
 use super::*;
 use crate::{
     input::{InputEvent, TextInput},
-    settings::{self, DEFAULT, GHOSTTY, WindowBlur},
+    settings::{self, GHOSTTY, WindowBlur},
 };
 use gpui::{
     Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Subscription, UniformListScrollHandle,
@@ -152,7 +152,7 @@ impl Telar {
                 || name.to_lowercase().contains(&panel.query)
         };
         let mut rows = Vec::new();
-        for (id, name) in [(DEFAULT, "Telar Default"), (GHOSTTY, "Current Ghostty")] {
+        for (id, name) in [(GHOSTTY, "Current Ghostty")] {
             if matches("Telar", name) {
                 rows.push(ThemeChoice {
                     id: id.into(),

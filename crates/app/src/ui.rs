@@ -385,6 +385,9 @@ impl Render for Telar {
             .on_action(
                 cx.listener(|this, _: &OpenSettings, window, cx| this.toggle_settings(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                this.request_quit(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
                 if this.settings_panel.is_none() {
                     this.new_terminal(None, window, cx);

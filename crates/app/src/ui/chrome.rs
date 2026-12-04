@@ -600,6 +600,7 @@ impl Telar {
                 d.child(format!("{}×{}", grid.cols, grid.rows))
             })
             .child("GPUI · Metal")
+            .child(env!("CARGO_PKG_VERSION"))
     }
 }
 

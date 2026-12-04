@@ -774,13 +774,8 @@ impl Telar {
         .into_any_element()
     }
 
-    /// Orange notice when two or more agents share one working copy.
-    fn clash_notice(
-        &self,
-        group: &Group,
-        has_children: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// Agents sharing one working copy: (names, the later agent, repo).
+    fn group_clash(&self, group: &Group) -> Option<(Vec<String>, i64, PathBuf)> {
         let agents: Vec<(i64, String)> = group
             .sessions
             .iter()
@@ -794,66 +789,47 @@ impl Telar {
         if agents.len() < 2 {
             return None;
         }
-        let names: Vec<String> = agents.iter().map(|(_, n)| n.clone()).collect();
         // The most recently opened agent moves; the first keeps the checkout.
         let mover = agents.iter().map(|(id, _)| *id).max()?;
-        let repo = group.repo.clone();
-        let orange = c(ui::orange());
-        Some(
-            div()
-                .relative()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(6.))
-                .ml(px(26.))
-                .mr_1()
-                .my(px(3.))
-                .px(px(9.))
-                .py(px(7.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(orange.opacity(0.35))
-                .bg(orange.opacity(0.10))
-                .when(has_children, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .left(px(-11.))
-                            .top(px(-3.))
-                            .bottom(px(-3.))
-                            .w(px(1.))
-                            .bg(theme::glass(0.14)),
-                    )
-                })
-                .child(div().text_size(px(11.5)).text_color(orange).child(format!(
-                    "⚠ {} agents in the same working copy: {}",
-                    agents.len(),
-                    worktrees::join_names(&names)
-                )))
-                .when_some(repo, |d, repo| {
-                    d.child(
-                        div()
-                            .id(("clash-move", mover as u64))
-                            .w(gpui::Length::Auto)
-                            .flex_none()
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(orange.opacity(0.45))
-                            .text_size(px(11.))
-                            .text_color(c(ui::text()))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(orange.opacity(0.18)))
-                            .child("Move to a new worktree")
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.move_agent_to_worktree(repo.clone(), mover, window, cx)
-                            })),
-                    )
-                })
-                .into_any_element(),
-        )
+        let names = agents.into_iter().map(|(_, n)| n).collect();
+        Some((names, mover, group.repo.clone()?))
+    }
+
+    /// Asks once per later agent whether to keep sharing the working copy or
+    /// move it to a new worktree.
+    pub(crate) fn check_agent_clash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = self.active_ws() else {
+            return;
+        };
+        let clashes: Vec<_> = self
+            .terminal_tree(ws)
+            .groups
+            .iter()
+            .filter_map(|g| self.group_clash(g))
+            .collect();
+        // An agent that exits and starts again is asked again.
+        let terms = &self.terms;
+        self.clash_prompted
+            .retain(|id| terms.get(id).is_some_and(|e| e.tracker.agent_id.is_some()));
+        if self.modal.is_some() || self.settings_panel.is_some() {
+            return;
+        }
+        let Some((names, mover, repo)) = clashes
+            .into_iter()
+            .find(|(_, mover, _)| !self.clash_prompted.contains(mover))
+        else {
+            return;
+        };
+        self.clash_prompted.insert(mover);
+        let title = format!("{} agents in the same working copy", names.len());
+        self.open_modal(
+            ModalKind::AgentClash { repo, mover, names },
+            &title,
+            "",
+            "",
+            window,
+            cx,
+        );
     }
 
     pub(super) fn terminal_tree(&self, ws: &WorkspaceState) -> TerminalTree {
@@ -975,7 +951,6 @@ impl Telar {
             };
             let n = sessions.len() + worktrees.len();
             let mut column = div().flex().flex_col().child(row);
-            column = column.children(self.clash_notice(group, n > 0, cx));
             for (k, id) in sessions.iter().enumerate() {
                 column = column.child(self.session_row(*id, (k, n), active, cx));
             }

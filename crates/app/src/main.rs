@@ -51,6 +51,7 @@ fn main() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-shift-e", OpenInZed, None),
                 KeyBinding::new("cmd-shift-i", ToggleRawInput, None),
             ]);
+            // Fallback when no Telar window handles Quit (see `Telar::request_quit`).
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.set_menus(vec![
                 Menu {

@@ -91,6 +91,73 @@ impl Telar {
         cx.notify();
     }
 
+    /// Button choice of a confirmation modal: `primary` is the highlighted action.
+    pub(crate) fn modal_choice(
+        &mut self,
+        primary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !primary {
+            self.dismiss_modal(window, cx);
+            return;
+        }
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
+        match modal.kind {
+            ModalKind::CloseTerminal(id) => self.confirm_close_terminal(id, window, cx),
+            ModalKind::QuitApp => {
+                self.quit_confirmed = true;
+                cx.quit();
+            }
+            ModalKind::AgentClash { repo, mover, .. } => {
+                self.move_agent_to_worktree(repo, mover, window, cx);
+                if self.modal.is_none() {
+                    self.focus_active_pane(window, cx);
+                }
+            }
+            kind => self.modal = Some(Modal { kind, ..modal }),
+        }
+        cx.notify();
+    }
+
+    /// Quit Telar, first asking when terminals still run programs. Returns
+    /// whether the window may close right away.
+    pub(crate) fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.quitting || self.quit_confirmed {
+            return true;
+        }
+        let running = self
+            .terms
+            .values()
+            .filter(|e| e.view.read(cx).program_running())
+            .count();
+        if running == 0 {
+            cx.quit();
+            return true;
+        }
+        if !matches!(
+            self.modal.as_ref().map(|m| &m.kind),
+            Some(ModalKind::QuitApp)
+        ) {
+            let title = if running == 1 {
+                "1 terminal is still running a process".to_string()
+            } else {
+                format!("{running} terminals are still running processes")
+            };
+            self.open_modal(ModalKind::QuitApp, &title, "", "", window, cx);
+        }
+        false
+    }
+
+    /// Signals every terminal's processes; called once Telar is quitting.
+    pub(crate) fn terminate_processes(&self, cx: &mut Context<Self>) {
+        for entry in self.terms.values() {
+            entry.view.read(cx).backend.terminate();
+        }
+    }
+
     pub(super) fn submit_modal(
         &mut self,
         text: String,
@@ -149,8 +216,11 @@ impl Telar {
                     }
                 }
             }
-            ModalKind::CloseTerminal(id) => {
-                self.confirm_close_terminal(id, window, cx);
+            kind @ (ModalKind::CloseTerminal(_)
+            | ModalKind::QuitApp
+            | ModalKind::AgentClash { .. }) => {
+                self.modal = Some(Modal { kind, ..modal });
+                self.modal_choice(true, window, cx);
                 return;
             }
         }

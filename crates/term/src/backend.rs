@@ -143,6 +143,22 @@ impl Backend {
         (pgrp > 0).then_some(pgrp as u32)
     }
 
+    /// Stops what runs in this terminal: SIGTERM to the foreground job, then
+    /// SIGHUP to the shell, which forwards it to its remaining jobs.
+    pub fn terminate(&self) {
+        let shell = self.shell_pid as libc::pid_t;
+        // SAFETY: plain signal syscalls on pids/process groups this PTY owns.
+        unsafe {
+            if let Some(pgrp) = self.foreground_pid().map(|p| p as libc::pid_t)
+                && pgrp != shell
+            {
+                libc::killpg(pgrp, libc::SIGTERM);
+                libc::killpg(pgrp, libc::SIGHUP);
+            }
+            libc::kill(shell, libc::SIGHUP);
+        }
+    }
+
     /// Last `n` non-empty lines of visible screen + scrollback, for heuristics and summaries.
     pub fn tail_lines(&self, n: usize) -> Vec<String> {
         let term = self.term.lock();

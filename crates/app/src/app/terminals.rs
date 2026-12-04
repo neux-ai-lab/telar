@@ -322,6 +322,7 @@ impl Telar {
     /// Drops a terminal's runtime state, including its shell-integration state file.
     pub(crate) fn forget_terminal(&mut self, id: i64) {
         self.terms.remove(&id);
+        self.clash_prompted.remove(&id);
         if let Some(integration) = &self.integration {
             integration.remove(id);
         }
