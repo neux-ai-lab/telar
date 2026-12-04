@@ -4,10 +4,29 @@
 shell, Claude Code, Codex, OpenCode, and Git worktrees together without losing
 track of which session is running or waiting for you.
 
-Telar is still in development. There is no packaged Mac download yet, but you
-can try it by following the steps below.
+Telar is still in development. Features and the interface may change.
 
-## Get started
+## Install on macOS
+
+### Download the Mac app (.dmg)
+
+Open [Telar Releases](https://github.com/neux-ai-lab/telar/releases) and download
+the `.dmg` listed under **Assets** once it's published. Open the download, drag
+**Telar** into **Applications**, then open it from there.
+
+### Homebrew
+
+Once the cask is published, open Terminal and run:
+
+```sh
+brew install --cask null-ai-lab/tap/telar
+```
+
+If you don’t have Homebrew, follow the instructions at [brew.sh](https://brew.sh/)
+or use the Mac download above. If the release hasn’t been published yet, you can
+still build Telar using the steps below.
+
+### Build it yourself (optional)
 
 You’ll need a Mac, access to this repository, and two free tools:
 
