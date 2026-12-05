@@ -103,6 +103,7 @@ pub enum ModalKind {
     CloseTerminal(i64),
     CloseWorkspace(i64),
     DeleteClosedWorkspace(i64),
+    OpenPort(u16),
     DuplicateWorkspaceName {
         id: i64,
         name: String,

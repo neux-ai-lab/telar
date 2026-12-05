@@ -110,12 +110,9 @@ impl Telar {
             )
             .child(icon(icons::SQUARE_TERMINAL, 14., c(ui::muted())))
             .tooltip(move |_, cx| cx.new(|_| PortHoverCard(tooltip_details.clone())).into())
-            .on_click(
-                cx.listener(move |this, _: &ClickEvent, window, cx| match owner {
-                    Some(id) => this.show_terminal(id, window, cx),
-                    None => this.open_in_browser(port, cx),
-                }),
-            );
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_port_modal(port, window, cx)
+            }));
         self.reorder_row(
             row,
             reorder::Row::Port(scope.0, scope.1, p.into()),

@@ -149,6 +149,7 @@ impl Telar {
                     let _ = index;
                 }
             }
+            ModalKind::OpenPort(port) => self.open_in_browser(port, cx),
             ModalKind::QuitApp => {
                 self.quit_confirmed = true;
                 cx.quit();
@@ -348,6 +349,7 @@ impl Telar {
             kind @ (ModalKind::CloseTerminal(_)
             | ModalKind::CloseWorkspace(_)
             | ModalKind::DeleteClosedWorkspace(_)
+            | ModalKind::OpenPort(_)
             | ModalKind::QuitApp
             | ModalKind::AgentClash { .. }) => {
                 self.modal = Some(Modal { kind, ..modal });
@@ -360,6 +362,22 @@ impl Telar {
     }
 
     // ---------- ports ----------
+
+    pub(crate) fn open_port_modal(
+        &mut self,
+        port: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_modal(
+            ModalKind::OpenPort(port),
+            "Open port in browser?",
+            "",
+            "",
+            window,
+            cx,
+        );
+    }
 
     pub fn kill_port(&mut self, port: PortInfo, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(

@@ -92,6 +92,14 @@ impl Telar {
                 destructive: false,
                 hint: "Choose an action · Esc to cancel",
             },
+            ModalKind::OpenPort(port) => Confirm {
+                body: format!("Open http://localhost:{port} in your default browser?"),
+                secondary: "Cancel",
+                primary: "Open browser",
+                tertiary: None,
+                destructive: false,
+                hint: "Enter to open · Esc to cancel",
+            },
             _ => return None,
         })
     }
