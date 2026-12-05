@@ -246,17 +246,15 @@ mod tests {
             cursor: Default::default(),
         })
         .unwrap();
-        // Wait for the interactive shell to take the terminal.
-        wait_until("shell prompt", || {
-            backend.foreground_pid().is_some_and(|pid| {
-                pid == backend.shell_pid || telarterm_sys::ppid(pid) == Some(backend.shell_pid)
-            })
+        // Startup files may briefly run their own foreground jobs, so wait for the
+        // forked login shell to own the terminal. Before the fix it never counted
+        // as idle and this timed out.
+        wait_until("idle login shell not counted as a program", || {
+            backend
+                .foreground_pid()
+                .is_some_and(|pid| telarterm_sys::ppid(pid) == Some(backend.shell_pid))
+                && !backend.foreground_is_program()
         });
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(
-            !backend.foreground_is_program(),
-            "idle shell counted as a program"
-        );
 
         // A real foreground job still counts.
         backend.write(b"sleep 30\r".as_slice());
