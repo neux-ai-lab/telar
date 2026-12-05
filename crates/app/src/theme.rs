@@ -373,6 +373,9 @@ pub mod svg {
     pub const FILE: &str = "icons/file.svg";
     pub const IMAGE: &str = "icons/image.svg";
     pub const CIRCLE: &str = "icons/circle.svg";
+    pub const GLOBE: &str = "icons/globe.svg";
+    pub const SERVER: &str = "icons/server.svg";
+    pub const CODE: &str = "icons/code.svg";
 }
 
 #[cfg(test)]

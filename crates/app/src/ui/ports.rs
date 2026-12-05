@@ -1,26 +1,109 @@
 //! Ports section; no process or persistence I/O.
 use super::*;
+use gpui::{InteractiveElement, anchored, deferred, relative};
 
-struct PortHoverCard(Vec<String>);
+struct PortHoverCard {
+    port: u16,
+    location: String,
+    process: String,
+    pid: u32,
+    executable: String,
+    session: String,
+    running: Option<String>,
+    cwd: Option<String>,
+}
+
+fn port_detail(icon_path: &'static str, label: &'static str, value: String) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .child(icon(icon_path, 13., c(ui::muted())))
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .gap(px(5.))
+                .text_size(px(11.5))
+                .child(div().text_color(c(ui::muted())).child(format!("{label}:")))
+                .child(div().min_w_0().text_color(c(ui::text())).child(value)),
+        )
+}
 
 impl gpui::Render for PortHoverCard {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .max_w(px(360.))
+            .gap(px(8.))
+            .min_w(px(250.))
+            .max_w(px(390.))
             .px_3()
-            .py(px(8.))
-            .rounded(px(8.))
+            .py(px(11.))
+            .rounded(px(10.))
             .bg(theme::raised_surface(ui::popover()))
             .border_1()
             .border_color(theme::glass(0.12))
             .shadow_lg()
-            .text_size(px(11.))
-            .text_color(c(ui::text()))
-            .children(self.0.iter().cloned())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(theme::glass(0.1))
+                    .child(icon(icons::FOLDER, 15., c(ui::blue())))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.))
+                            .text_color(c(ui::text()))
+                            .child(self.location.clone()),
+                    ),
+            )
+            .child(port_detail(icons::GLOBE, "Port", format!(":{}", self.port)))
+            .child(port_detail(
+                icons::SERVER,
+                "Process",
+                format!("{} · PID {}", self.process, self.pid),
+            ))
+            .child(port_detail(
+                icons::CODE,
+                "Executable",
+                self.executable.clone(),
+            ))
+            .child(port_detail(icons::BOT, "Session", self.session.clone()))
+            .when_some(self.running.clone(), |card, command| {
+                card.child(port_detail(icons::TERMINAL, "Running", command))
+            })
+            .when_some(self.cwd.clone(), |card, cwd| {
+                card.child(port_detail(icons::FOLDER, "Directory", cwd))
+            })
     }
+}
+
+fn port_location(cwd: Option<&std::path::Path>) -> String {
+    cwd.map_or_else(
+        || "external".into(),
+        |cwd| {
+            let components: Vec<String> = cwd
+                .components()
+                .filter_map(|component| match component {
+                    std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+                    _ => None,
+                })
+                .collect();
+            let start = components.len().saturating_sub(2);
+            if components.is_empty() {
+                "external".into()
+            } else {
+                components[start..].join("/")
+            }
+        },
+    )
 }
 
 impl Telar {
@@ -36,24 +119,45 @@ impl Telar {
         let owner = p.owner;
         let command = owner.and_then(|id| self.terms.get(&id)?.running_command.clone());
         let pinfo = p.clone();
-        let mut details = vec![
-            format!("Port: :{port}"),
-            format!("Process: {} (PID {})", p.name, p.pid),
-            format!("Executable: {}", p.cmd),
-        ];
-        if owner.is_some() {
-            details.push(format!("Session: {name}"));
-            if let Some(command) = &command {
-                details.push(format!("Running: {command}"));
-            }
+        let location = port_location(p.cwd.as_deref());
+        let session = if owner.is_some() {
+            name
         } else {
-            details.push("Session: external".into());
-        }
-        if let Some(cwd) = &p.cwd {
-            details.push(format!("Working directory: {}", cwd.display()));
-        }
-        let tooltip_details = details;
+            "External".into()
+        };
         let key = ((p.port as u64) << 32) | p.pid as u64;
+        let hover_key = format!("port:{key}");
+        let popup_hover_key = hover_key.clone();
+        let location_for_row = location.clone();
+        let popover = (self.hovered_row.as_deref() == Some(hover_key.as_str())).then(|| {
+            let card = cx.new(|_| PortHoverCard {
+                port,
+                location: location.clone(),
+                process: p.name.clone(),
+                pid: p.pid,
+                executable: p.cmd.clone(),
+                session: session.clone(),
+                running: command.clone(),
+                cwd: p.cwd.as_ref().map(|cwd| cwd.display().to_string()),
+            });
+            div()
+                .id(("port-popover", key))
+                .absolute()
+                .top_0()
+                .left(relative(1.))
+                .child(deferred(
+                    anchored().snap_to_window_with_margin(px(8.)).child(
+                        div()
+                            .id(("port-popover-hit", key))
+                            .ml(px(10.))
+                            .child(card)
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                set_port_hover(this, &popup_hover_key, *hovered, cx)
+                            })),
+                    ),
+                ))
+                .into_any_element()
+        });
         let green = c(ui::green());
         let row = div()
             .id(("port", key))
@@ -97,7 +201,7 @@ impl Telar {
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.))
-                    .child(name),
+                    .child(location_for_row),
             )
             .child(
                 icon_button(("port-kill", key), icons::X, 20.)
@@ -109,7 +213,10 @@ impl Telar {
                     })),
             )
             .child(icon(icons::SQUARE_TERMINAL, 14., c(ui::muted())))
-            .tooltip(move |_, cx| cx.new(|_| PortHoverCard(tooltip_details.clone())).into())
+            .children(popover)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                set_port_hover(this, &hover_key, *hovered, cx)
+            }))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.open_port_modal(port, window, cx)
             }));
@@ -201,5 +308,31 @@ impl Telar {
                 )
             })
             .children(other_rows)
+    }
+}
+
+fn set_port_hover(this: &mut Telar, key: &str, hovered: bool, cx: &mut Context<Telar>) {
+    if hovered && this.hovered_row.as_deref() != Some(key) {
+        this.hovered_row = Some(key.to_string());
+        cx.notify();
+    } else if !hovered && this.hovered_row.as_deref() == Some(key) {
+        this.hovered_row = None;
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::port_location;
+    use std::path::Path;
+
+    #[test]
+    fn port_location_shows_the_two_deepest_directory_names() {
+        assert_eq!(
+            port_location(Some(Path::new("/repo/apps/petlovehub"))),
+            "apps/petlovehub"
+        );
+        assert_eq!(port_location(Some(Path::new("/repo"))), "repo");
+        assert_eq!(port_location(None), "external");
     }
 }
