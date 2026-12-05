@@ -215,9 +215,6 @@ impl Render for TextInput {
         div()
             .id("text-input")
             .track_focus(&self.focus)
-            .when(self.tab_stop, |input| {
-                input.focus(|s| s.bg(theme::glass(0.08)))
-            })
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(
                 MouseButton::Left,

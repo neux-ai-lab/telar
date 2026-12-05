@@ -6,6 +6,7 @@ struct Confirm {
     body: String,
     secondary: &'static str,
     primary: &'static str,
+    tertiary: Option<&'static str>,
     /// The primary action stops processes.
     destructive: bool,
     hint: &'static str,
@@ -18,6 +19,7 @@ impl Telar {
                 body: "Closing this terminal will stop its running process.".into(),
                 secondary: "Cancel",
                 primary: "Terminate & close",
+                tertiary: None,
                 destructive: true,
                 hint: "Enter to terminate · Esc to cancel",
             },
@@ -25,6 +27,7 @@ impl Telar {
                 body: "Quitting Telar will terminate these processes.".into(),
                 secondary: "Cancel",
                 primary: "Terminate & quit",
+                tertiary: None,
                 destructive: true,
                 hint: "Enter to quit · Esc to cancel",
             },
@@ -42,10 +45,53 @@ impl Telar {
                     ),
                     secondary: "Keep working",
                     primary: "Move to worktree",
+                    tertiary: None,
                     destructive: false,
                     hint: "Enter to move · Esc to keep working",
                 }
             }
+            ModalKind::CloseWorkspace(id) => {
+                let Some(workspace) = self.workspaces.iter().find(|ws| ws.rec.id == *id) else {
+                    return None;
+                };
+                let busy = workspace
+                    .terminals
+                    .iter()
+                    .filter(|id| self.terms.get(id).is_some_and(|entry| entry.fg.is_some()))
+                    .count();
+                let processes = match busy {
+                    0 => String::new(),
+                    1 => " One running process will stop.".into(),
+                    count => format!(" {count} running processes will stop."),
+                };
+                Confirm {
+                    body: format!(
+                        "Closing saves its {} terminals (folders, names, and layout) so you can reopen it later.{processes}",
+                        workspace.terminals.len()
+                    ),
+                    secondary: "Cancel",
+                    primary: "Close",
+                    tertiary: Some("Delete permanently"),
+                    destructive: false,
+                    hint: "Enter to close · Esc to cancel",
+                }
+            }
+            ModalKind::DeleteClosedWorkspace(_) => Confirm {
+                body: "This permanently removes the saved workspace, its terminals, folders, and layout.".into(),
+                secondary: "Cancel",
+                primary: "Delete permanently",
+                tertiary: None,
+                destructive: true,
+                hint: "Enter to delete · Esc to cancel",
+            },
+            ModalKind::DuplicateWorkspaceName { .. } => Confirm {
+                body: "A saved workspace has exactly this name. Do you want to reopen it or create another workspace with the same name?".into(),
+                secondary: "Create new",
+                primary: "Open saved",
+                tertiary: None,
+                destructive: false,
+                hint: "Choose an action · Esc to cancel",
+            },
             _ => return None,
         })
     }
@@ -53,6 +99,15 @@ impl Telar {
     pub(super) fn render_modal(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let m = self.modal.as_ref()?;
         let confirm = self.confirm_of(&m.kind);
+        let is_new_workspace = matches!(&m.kind, ModalKind::NewWorkspace);
+        let query = if is_new_workspace {
+            m.input.read(cx).text().to_owned()
+        } else {
+            String::new()
+        };
+        let has_saved_matches =
+            is_new_workspace && !self.saved_workspace_matches(&query).is_empty();
+        let selected_workspace = self.saved_workspace_selection;
         Some(
             div()
                 .id("modal-backdrop")
@@ -83,6 +138,13 @@ impl Telar {
                         .border_color(theme::glass(0.14))
                         .shadow_lg()
                         .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                            if ev.keystroke.key.as_str() == "tab" {
+                                this.move_saved_workspace_selection(!ev.keystroke.modifiers.shift, cx);
+                                window.focus_next();
+                                cx.stop_propagation();
+                            }
+                        }))
                         .child(
                             div()
                                 .text_size(px(15.))
@@ -133,7 +195,22 @@ impl Telar {
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.modal_choice(true, window, cx)
                                             })),
-                                    ),
+                                    )
+                                    .when_some(confirm.tertiary, |d, tertiary| {
+                                        d.child(
+                                            div()
+                                                .id("modal-tertiary")
+                                                .px_3()
+                                                .py_2()
+                                                .rounded(px(8.))
+                                                .cursor_pointer()
+                                                .bg(c(ui::red()).opacity(0.8))
+                                                .child(tertiary)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.modal_delete_choice(window, cx)
+                                                })),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -143,7 +220,15 @@ impl Telar {
                             )
                         })
                         .when(self.confirm_of(&m.kind).is_none(), |d| {
-                            d.child(
+                            d.when(is_new_workspace, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(c(ui::muted()))
+                                        .child("Workspace name or search saved workspaces"),
+                                )
+                            })
+                            .child(
                                 div()
                                     .px_3()
                                     .py(px(10.))
@@ -155,11 +240,61 @@ impl Telar {
                                     .text_size(px(13.))
                                     .child(m.input.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(c(ui::muted()))
-                                    .child("Enter to confirm · Esc to cancel"),
+                            .child(div().text_size(px(11.)).text_color(c(ui::muted())).child(
+                                if is_new_workspace && has_saved_matches {
+                                    "Tab to select a saved workspace · Enter opens selection; otherwise creates · Esc cancels"
+                                } else if is_new_workspace {
+                                    "Enter creates workspace · Esc cancels"
+                                } else {
+                                    "Enter to confirm · Esc to cancel"
+                                },
+                            ))
+                            .when(is_new_workspace, |d| {
+                                d.child(self.render_saved_workspaces(
+                                    &query,
+                                    selected_workspace,
+                                    cx,
+                                ))
+                            })
+                            .when(
+                                is_new_workspace && has_saved_matches && !query.trim().is_empty(),
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .id("create-workspace-anyway")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .min_h(px(32.))
+                                            .px_3()
+                                            .rounded(px(8.))
+                                            .cursor_pointer()
+                                            .focusable()
+                                            .tab_index(0)
+                                            .bg(c(ui::blue()).opacity(0.2))
+                                            .text_size(px(11.))
+                                            .child(format!(
+                                                "Create new workspace “{}”",
+                                                query.trim()
+                                            ))
+                                            .on_key_down(cx.listener(
+                                                |this, ev: &gpui::KeyDownEvent, window, cx| {
+                                                    if matches!(
+                                                        ev.keystroke.key.as_str(),
+                                                        "enter" | "space"
+                                                    ) {
+                                                        cx.stop_propagation();
+                                                        this.create_workspace_from_modal(
+                                                            window, cx,
+                                                        );
+                                                    }
+                                                },
+                                            ))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.create_workspace_from_modal(window, cx)
+                                            })),
+                                    )
+                                },
                             )
                         }),
                 ),

@@ -2,6 +2,159 @@
 use super::*;
 
 impl Telar {
+    pub(super) fn render_saved_workspaces(
+        &self,
+        query: &str,
+        selected_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let normalized_query = query.trim().to_lowercase();
+        let matches: Vec<_> = self
+            .closed
+            .iter()
+            .filter(|workspace| {
+                normalized_query.is_empty()
+                    || workspace.name.to_lowercase().contains(&normalized_query)
+            })
+            .collect();
+        let rows = matches.iter().enumerate().map(|(index, workspace)| {
+            let id = workspace.id;
+            div()
+                .id(("saved-workspace-row", id as u64))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .min_h(px(32.))
+                .px_2()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .focusable()
+                .tab_index(0)
+                .when(Some(index) == selected_index, |d| {
+                    d.bg(c(ui::blue()).opacity(0.14))
+                })
+                .hover(|s| s.bg(theme::glass(0.06)))
+                .on_key_down(
+                    cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                            cx.stop_propagation();
+                            this.dismiss_modal(window, cx);
+                            this.reopen_workspace(id, window, cx);
+                        }
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.dismiss_modal(window, cx);
+                    this.reopen_workspace(id, window, cx);
+                }))
+                .child(self.workspace_marker(workspace, 10.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(workspace.name.clone()),
+                )
+                .child(
+                    div()
+                        .id(("saved-workspace-reopen", id as u64))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .focusable()
+                        .tab_index(0)
+                        .text_size(px(11.))
+                        .text_color(c(ui::text2()))
+                        .hover(|s| s.bg(theme::glass(0.08)).text_color(c(ui::text())))
+                        .child("Reopen")
+                        .on_key_down(cx.listener(
+                            move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.dismiss_modal(window, cx);
+                                    this.reopen_workspace(id, window, cx);
+                                }
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.dismiss_modal(window, cx);
+                            this.reopen_workspace(id, window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id(("saved-workspace-delete", id as u64))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .focusable()
+                        .tab_index(0)
+                        .text_size(px(11.))
+                        .text_color(c(ui::red()))
+                        .hover(|s| s.bg(c(ui::red()).opacity(0.14)))
+                        .child(icon(icons::TRASH, 12., c(ui::red())))
+                        .child("Delete")
+                        .on_key_down(cx.listener(
+                            move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                                if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    this.delete_closed_workspace(id, window, cx);
+                                }
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.delete_closed_workspace(id, window, cx)
+                        })),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .pt_1()
+            .child(section("Saved workspaces"))
+            .when(self.closed.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_size(px(11.))
+                        .text_color(c(ui::muted()))
+                        .child("No saved workspaces"),
+                )
+            })
+            .when(!self.closed.is_empty(), |d| {
+                if matches.is_empty() {
+                    d.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_size(px(11.))
+                            .text_color(c(ui::muted()))
+                            .child(format!("No saved workspaces match “{}”", query.trim())),
+                    )
+                } else {
+                    d.child(
+                        div()
+                            .id("saved-workspace-list")
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .max_h(px(176.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+                }
+            })
+    }
+
     /// "All" mode: one colored tab per open workspace.
     pub(super) fn render_ws_tab(
         &self,
@@ -23,6 +176,9 @@ impl Telar {
             .rounded(px(8.))
             .border_1()
             .cursor_pointer()
+            .group("workspace-tab")
+            .focusable()
+            .tab_index(0)
             .when(on, |d| {
                 d.border_color(c(color).opacity(0.45))
                     .bg(c(color).opacity(0.18))
@@ -36,6 +192,32 @@ impl Telar {
             .child(self.workspace_marker(&ws.rec, 10.))
             .child(div().whitespace_nowrap().child(ws.rec.name.clone()))
             .children(self.agent_dots(ws))
+            .child(
+                icon_button(("ws-tab-close", id as u64), icons::X, 18.)
+                    .opacity(0.)
+                    .group_hover("workspace-tab", |style| style.opacity(1.))
+                    .focusable()
+                    .tab_index(0)
+                    .on_key_down(
+                        cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                this.close_workspace(i, window, cx);
+                            }
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_workspace(i, window, cx);
+                    })),
+            )
+            .on_key_down(
+                cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                        this.activate_workspace(i, window, cx);
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -106,7 +288,7 @@ impl Telar {
             .on_click(cx.listener(|this, _, window, cx| this.toggle_workspace_menu(window, cx)))
     }
 
-    /// Workspace menu contents: open workspaces, a new one, and closed ones to reopen.
+    /// Workspace menu contents: open workspaces, a new one, and saved workspaces.
     pub(super) fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.workspaces.iter().enumerate().map(|(i, ws)| {
             let active = i == self.active;
@@ -191,7 +373,7 @@ impl Telar {
                         .text_color(c(ui::muted()))
                         .hover(|s| s.text_color(c(ui::text())))
                         .child(format!(
-                            "{} Closed ({})",
+                            "{} Saved ({})",
                             if show_closed { "▾" } else { "▸" },
                             self.closed.len()
                         ))
@@ -217,6 +399,27 @@ impl Telar {
                             .child(self.workspace_marker(w, 10.))
                             .child(div().flex_1().truncate().child(w.name.clone()))
                             .child(kbd("reopen"))
+                            .child(
+                                div()
+                                    .id(("delete-saved-workspace", id as u64))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(4.))
+                                    .h(px(26.))
+                                    .px_2()
+                                    .rounded(px(7.))
+                                    .cursor_pointer()
+                                    .text_size(px(11.))
+                                    .text_color(c(ui::red()))
+                                    .hover(|s| s.bg(c(ui::red()).opacity(0.14)))
+                                    .child(icon(icons::TRASH, 13., c(ui::red())))
+                                    .child("Delete")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.delete_closed_workspace(id, window, cx)
+                                    })),
+                            )
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.show_workspace_menu = false;
                                 this.reopen_workspace(id, window, cx)

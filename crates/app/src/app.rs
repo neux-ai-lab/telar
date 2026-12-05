@@ -101,6 +101,12 @@ pub enum ModalKind {
     RenameTerminal(i64),
     RenameWorkspace(i64),
     CloseTerminal(i64),
+    CloseWorkspace(i64),
+    DeleteClosedWorkspace(i64),
+    DuplicateWorkspaceName {
+        id: i64,
+        name: String,
+    },
     /// Quit Telar while terminals still run programs.
     QuitApp,
     /// Two or more agents share one working copy; `mover` is the later one.
@@ -165,6 +171,8 @@ pub struct Telar {
     /// Closed workspaces that can be reopened with their saved state.
     pub closed: Vec<WorkspaceRecord>,
     pub show_closed: bool,
+    /// Highlighted saved workspace while searching from the new-workspace modal.
+    pub saved_workspace_selection: Option<usize>,
     pub show_sidebar: bool,
     pub show_inspector: bool,
     pub show_commands: bool,
@@ -430,6 +438,7 @@ impl Telar {
         if let Some(integration) = &integration {
             integration.prune(&[]);
         }
+        let show_closed = !closed.is_empty();
         let mut this = Self {
             store,
             git: git::Client::default(),
@@ -463,7 +472,8 @@ impl Telar {
             installing_hook: false,
             focus: cx.focus_handle(),
             closed,
-            show_closed: false,
+            show_closed,
+            saved_workspace_selection: None,
             show_sidebar,
             show_inspector,
             show_commands: false,

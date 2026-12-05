@@ -365,6 +365,7 @@ pub mod svg {
     pub const TERMINAL: &str = "icons/terminal.svg";
     pub const FOLDER: &str = "icons/folder.svg";
     pub const X: &str = "icons/x.svg";
+    pub const TRASH: &str = "icons/trash.svg";
     pub const GIT_BRANCH: &str = "icons/git-branch.svg";
     pub const SQUARE_TERMINAL: &str = "icons/square-terminal.svg";
     pub const GIT_FORK: &str = "icons/git-fork.svg";

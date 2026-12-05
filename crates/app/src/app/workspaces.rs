@@ -8,6 +8,14 @@ impl Telar {
         self.workspaces.get(self.active)
     }
 
+    pub(crate) fn saved_workspace_name_matches_exact(&self, name: &str) -> Option<i64> {
+        let name = name.trim();
+        self.closed
+            .iter()
+            .find(|workspace| workspace.name.eq_ignore_ascii_case(name))
+            .map(|workspace| workspace.id)
+    }
+
     pub fn activate_workspace(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         if idx >= self.workspaces.len() {
             return;
@@ -54,19 +62,37 @@ impl Telar {
     }
 
     pub fn new_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.workspaces.len() + 1;
         self.open_modal(
             ModalKind::NewWorkspace,
             "New workspace",
-            "terminal group name",
-            &format!("Workspace {n}"),
+            "Search or name workspace",
+            "",
             window,
             cx,
         );
     }
 
+    pub(crate) fn next_workspace_name(&self) -> String {
+        default_workspace_name(
+            self.workspaces
+                .iter()
+                .map(|workspace| workspace.rec.name.clone())
+                .chain(self.closed.iter().map(|workspace| workspace.name.clone())),
+        )
+    }
+
+    pub(crate) fn saved_workspace_matches(&self, query: &str) -> Vec<i64> {
+        let query = query.trim().to_lowercase();
+        self.closed
+            .iter()
+            .filter(|workspace| query.is_empty() || workspace.name.to_lowercase().contains(&query))
+            .map(|workspace| workspace.id)
+            .collect()
+    }
+
     pub fn add_workspace(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.store.add_workspace(name) {
+        let name = self.unique_workspace_name(name);
+        match self.store.add_workspace(&name) {
             Ok(rec) => {
                 self.workspaces.push(WorkspaceState {
                     rec,
@@ -83,6 +109,36 @@ impl Telar {
                 self.activate_workspace(idx, window, cx);
             }
             Err(e) => self.banner = Some((true, format!("Could not create workspace: {e}"))),
+        }
+    }
+
+    fn unique_workspace_name(&self, requested: &str) -> String {
+        let requested = requested.trim();
+        let requested = if requested.is_empty() {
+            "Workspace"
+        } else {
+            requested
+        };
+        let taken: std::collections::HashSet<String> = self
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.rec.name.trim().to_lowercase())
+            .chain(
+                self.closed
+                    .iter()
+                    .map(|workspace| workspace.name.trim().to_lowercase()),
+            )
+            .collect();
+        if !taken.contains(&requested.to_lowercase()) {
+            return requested.to_string();
+        }
+        let mut suffix = 2;
+        loop {
+            let candidate = format!("{requested} {suffix}");
+            if !taken.contains(&candidate.to_lowercase()) {
+                return candidate;
+            }
+            suffix += 1;
         }
     }
 
@@ -126,43 +182,15 @@ impl Telar {
             return;
         };
         let name = ws.rec.name.clone();
-        let workspace_id = ws.rec.id;
-        let busy = ws
-            .terminals
-            .iter()
-            .filter(|id| self.terms.get(id).is_some_and(|e| e.fg.is_some()))
-            .count();
-        let detail = if busy > 0 {
-            format!(
-                "Closing saves its {} terminals (folders, names, and layout) so you can reopen it later; {busy} running processes will stop.\nDeleting removes it permanently.",
-                ws.terminals.len()
-            )
-        } else {
-            format!(
-                "Closing saves its {} terminals (folders, names, and layout) so you can reopen it later.\nDeleting removes it permanently.",
-                ws.terminals.len()
-            )
-        };
-        let answer = window.prompt(
-            PromptLevel::Info,
+        let id = ws.rec.id;
+        self.open_modal(
+            ModalKind::CloseWorkspace(id),
             &format!("Workspace «{name}»"),
-            Some(&detail),
-            &["Close", "Delete", "Cancel"],
+            "",
+            "",
+            window,
             cx,
         );
-        cx.spawn_in(window, async move |this, cx| {
-            let choice = answer.await.unwrap_or(2);
-            if choice == 2 {
-                return;
-            }
-            let _ = this.update_in(cx, |t, window, cx| {
-                // Workspace indexes can change while a native prompt is open.
-                if let Some(idx) = t.workspaces.iter().position(|w| w.rec.id == workspace_id) {
-                    t.do_close_workspace(idx, choice == 1, window, cx);
-                }
-            });
-        })
-        .detach();
     }
 
     pub fn do_close_workspace(
@@ -208,11 +236,12 @@ impl Telar {
             self.banner = Some((
                 false,
                 format!(
-                    "Workspace «{}» closed. Reopen it from «Closed».",
+                    "Workspace «{}» closed. Reopen it from «Saved».",
                     ws.rec.name
                 ),
             ));
             self.closed.push(ws.rec);
+            self.show_closed = true;
         }
         if self.workspaces.is_empty() {
             self.active = 0;
@@ -249,11 +278,87 @@ impl Telar {
         self.activate_workspace(idx, window, cx);
     }
 
+    pub fn delete_closed_workspace(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.closed.iter().find(|workspace| workspace.id == id) else {
+            return;
+        };
+        let name = workspace.name.clone();
+        self.open_modal(
+            ModalKind::DeleteClosedWorkspace(id),
+            &format!("Delete saved workspace «{name}»?"),
+            "",
+            "",
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn do_delete_closed_workspace(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(pos) = self.closed.iter().position(|workspace| workspace.id == id) else {
+            return;
+        };
+        if let Err(err) = self.store.remove_workspace(id) {
+            self.banner = Some((true, format!("Could not delete workspace: {err}")));
+            cx.notify();
+            return;
+        }
+        let workspace = self.closed.remove(pos);
+        self.reorder.forget_workspace(id);
+        self.ws_colors.remove(&id);
+        self.ws_icons.remove(&id);
+        self.banner = Some((
+            false,
+            format!("Saved workspace «{}» deleted permanently", workspace.name),
+        ));
+        cx.notify();
+    }
+
     pub fn cycle_workspace(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.workspaces.len() as isize;
         if n > 0 {
             let idx = (self.active as isize + delta).rem_euclid(n) as usize;
             self.activate_workspace(idx, window, cx);
         }
+    }
+}
+
+fn default_workspace_name(names: impl IntoIterator<Item = String>) -> String {
+    let taken: std::collections::HashSet<String> = names
+        .into_iter()
+        .map(|name| name.trim().to_lowercase())
+        .collect();
+    if !taken.contains("workspace") {
+        return "Workspace".into();
+    }
+    let mut suffix = 2;
+    loop {
+        let candidate = format!("Workspace {suffix}");
+        if !taken.contains(&candidate.to_lowercase()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_workspace_name;
+
+    #[test]
+    fn default_workspace_name_skips_taken_names() {
+        assert_eq!(default_workspace_name(Vec::<String>::new()), "Workspace");
+        assert_eq!(
+            default_workspace_name(vec!["Workspace".into(), "Workspace 3".into()]),
+            "Workspace 2"
+        );
+        assert_eq!(
+            default_workspace_name(vec![" workspace ".into(), "WORKSPACE 2".into()]),
+            "Workspace 3"
+        );
     }
 }
