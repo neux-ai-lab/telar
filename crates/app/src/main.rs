@@ -64,6 +64,7 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-o", OpenFolder, None),
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-,", OpenSettings, None),
+                KeyBinding::new("cmd-p", OpenCommands, None),
                 KeyBinding::new("cmd-shift-p", OpenCommands, None),
                 KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
                 KeyBinding::new("cmd-alt-i", ToggleInspector, None),
@@ -105,7 +106,7 @@ pub fn run() -> anyhow::Result<()> {
                 Menu {
                     name: "View".into(),
                     items: vec![
-                        MenuItem::action("Commands…", OpenCommands),
+                        MenuItem::action("Go to…", OpenCommands),
                         MenuItem::separator(),
                         MenuItem::action("Toggle sidebar", ToggleSidebar),
                         MenuItem::action("Toggle agent panel", ToggleInspector),

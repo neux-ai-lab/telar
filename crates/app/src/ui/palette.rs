@@ -21,6 +21,7 @@ enum Cmd {
     OpenWorktree(std::path::PathBuf),
     OpenInZed,
     GoToTerminal(i64),
+    GoToPort(PortInfo),
     InstallHooks,
     ToggleRawInput,
     ToggleShellIntegration,
@@ -63,7 +64,46 @@ impl Telar {
         };
         let ws = self.active_ws();
         let name = ws.map(|w| w.rec.name.clone()).unwrap_or_default();
-        let mut all = vec![
+        let mut all = Vec::new();
+        // Keep the active workspace's live resources at the top when opened empty:
+        // terminals first, followed by its ports and agents.
+        if let Some(ws) = ws {
+            all.extend(ws.terminals.iter().map(|id| {
+                e(
+                    &self.display_name(*id, cx),
+                    "Terminal",
+                    "",
+                    Cmd::GoToTerminal(*id),
+                )
+            }));
+            all.extend(self.ws_ports(ws).0.into_iter().map(|port| {
+                e(
+                    &format!(":{} · {}", port.port, port.name),
+                    "Port",
+                    "",
+                    Cmd::GoToPort(port.clone()),
+                )
+            }));
+            all.extend(self.ws_agents(ws).into_iter().map(|(id, entry)| {
+                let name = entry
+                    .agent_name(&self.registry)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| self.display_name(id, cx));
+                e(
+                    &format!("{name} · {}", self.display_name(id, cx)),
+                    "Agent",
+                    "",
+                    Cmd::GoToTerminal(id),
+                )
+            }));
+        }
+        all.extend(
+            self.workspaces
+                .iter()
+                .enumerate()
+                .map(|(i, w)| e(&w.rec.name, "Workspace", "", Cmd::GoToWorkspace(i))),
+        );
+        all.extend([
             e("Settings…", "Telar", "⌘,", Cmd::Settings),
             e("Tabs: show all workspaces", "View", "", Cmd::TabsAll),
             e("Tabs: group into a selector", "View", "", Cmd::TabsGrouped),
@@ -80,7 +120,7 @@ impl Telar {
                 Cmd::ToggleAgentPanel,
             ),
             e("New workspace", "Workspace", "⌘N", Cmd::NewWorkspace),
-        ];
+        ]);
         if ws.is_some() {
             all.extend([
                 e(
@@ -160,38 +200,6 @@ impl Telar {
                     Cmd::NewWorktree(repo),
                 ));
             }
-        }
-        all.extend(
-            self.workspaces
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != self.active)
-                .map(|(i, w)| {
-                    e(
-                        &format!("Go to {}", w.rec.name),
-                        "Workspace",
-                        "",
-                        Cmd::GoToWorkspace(i),
-                    )
-                }),
-        );
-        if let Some(ws) = ws {
-            all.extend(self.ws_ports(ws).0.into_iter().filter_map(|p| {
-                let id = p.owner?;
-                Some(e(
-                    &format!(":{} {}", p.port, self.display_name(id, cx)),
-                    "Port",
-                    "",
-                    Cmd::GoToTerminal(id),
-                ))
-            }));
-            all.extend(self.ws_agents(ws).into_iter().map(|(id, entry)| {
-                let name = entry
-                    .agent_name(&self.registry)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| self.display_name(id, cx));
-                e(&format!("Go to {name}"), "Agent", "", Cmd::GoToTerminal(id))
-            }));
         }
         all.push(e("Install agent hooks…", "Agents", "", Cmd::InstallHooks));
         all
@@ -290,6 +298,34 @@ impl Telar {
             Cmd::OpenWorktree(path) => self.reopen_worktree(path, window, cx),
             Cmd::OpenInZed => self.open_active_in_zed(cx),
             Cmd::GoToTerminal(id) => self.show_terminal(id, window, cx),
+            Cmd::GoToPort(port) => {
+                let terminal = port
+                    .owner
+                    .or_else(|| {
+                        self.port_agent_owners
+                            .get(&(port.port, port.pid))
+                            .map(|(id, _)| *id)
+                    })
+                    .or_else(|| {
+                        let cwd = port.cwd.as_ref()?;
+                        self.workspaces
+                            .get(self.active)?
+                            .terminals
+                            .iter()
+                            .filter_map(|id| {
+                                let terminal_cwd = &self.terms.get(id)?.cwd;
+                                cwd.starts_with(terminal_cwd)
+                                    .then_some((*id, terminal_cwd.components().count()))
+                            })
+                            .max_by_key(|(_, depth)| *depth)
+                            .map(|(id, _)| id)
+                    });
+                if let Some(id) = terminal {
+                    self.show_terminal(id, window, cx);
+                } else {
+                    self.open_port_modal(port.port, window, cx);
+                }
+            }
             Cmd::InstallHooks => self.install_hooks(window, cx),
             Cmd::ToggleRawInput => self.toggle_raw_input(window, cx),
             Cmd::ToggleShellIntegration => {
@@ -331,8 +367,10 @@ impl Telar {
                 .rounded(px(8.))
                 .cursor_pointer()
                 // Enter runs the highlighted match (↑/↓ move it).
-                .when(i == self.palette_selected, |d| d.bg(theme::glass(0.08)))
-                .hover(|s| s.bg(theme::glass(0.08)))
+                .when(i == self.palette_selected, |d| {
+                    d.bg(c(ui::blue()).opacity(0.16))
+                })
+                .hover(|s| s.bg(c(ui::blue()).opacity(0.16)))
                 .child(div().flex_1().min_w_0().truncate().child(entry.label))
                 .child(
                     div()
@@ -365,7 +403,7 @@ impl Telar {
                         .flex()
                         .flex_col()
                         .rounded(px(14.))
-                        .bg(theme::raised_surface(ui::popover()))
+                        .bg(theme::overlay_surface())
                         .border_1()
                         .border_color(theme::glass(0.14))
                         .shadow_lg()
