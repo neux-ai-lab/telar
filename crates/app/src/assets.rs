@@ -20,6 +20,7 @@ icons!(
     "columns-2",
     "bot",
     "search",
+    "settings",
     "palette",
     "terminal",
     "folder",
