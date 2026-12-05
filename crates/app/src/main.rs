@@ -125,7 +125,9 @@ pub fn run() -> anyhow::Result<()> {
                     focus: !hidden,
                     titlebar: Some(TitlebarOptions {
                         title: Some("Telar".into()),
-                        appears_transparent: false,
+                        // Let the app content continue beneath the native titlebar;
+                        // the window backdrop itself remains opaque unless blur is opted into.
+                        appears_transparent: true,
                         traffic_light_position: Some(point(px(14.), px(14.))),
                     }),
                     window_min_size: Some(size(px(960.), px(560.))),
