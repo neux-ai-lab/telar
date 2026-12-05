@@ -73,7 +73,7 @@ impl Telar {
                 .border_color(green.opacity(0.22))
                 .text_size(px(12.))
                 .child(dot(green, 7.))
-                .child(format!("Server activo en localhost:{port}"))
+                .child(format!("Server running on localhost:{port}"))
                 .child(div().flex_1())
                 .child(
                     div()
@@ -83,8 +83,9 @@ impl Telar {
                         .rounded(px(6.))
                         .cursor_pointer()
                         .text_color(c(ui::blue()))
+                        .underline()
                         .hover(|style| style.bg(green.opacity(0.12)))
-                        .child("Abrir en la web ↗")
+                        .child("Open in browser ↗")
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.open_in_browser(port, cx)),
                         ),
