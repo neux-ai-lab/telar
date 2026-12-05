@@ -180,7 +180,7 @@ to stderr. When the nightly commit is newer, a card offers **Download** (not
 offered again until the next launch) and **Later** (skips that build). Builds
 without git metadata skip the check. `TELAR_UPDATE_MANIFEST_URL` points the check
 at another manifest (for example a `file://` path while testing), and
-`TELAR_NO_UPDATE_CHECK=1` (or `true`, `yes`) disables it.
+`TELAR_NO_UPDATE_CHECK=1` (or `true`, `yes`, `on`) disables it.
 
 ## Validation and safety
 

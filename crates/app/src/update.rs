@@ -71,13 +71,18 @@ pub fn offer(current: Build, latest: &Manifest, skipped: &[&str]) -> bool {
         && !skipped.contains(&latest.sha.as_str())
 }
 
-/// `TELAR_NO_UPDATE_CHECK=1` (or `true`, `yes`) turns the check off.
+/// `TELAR_NO_UPDATE_CHECK=1` (or `true`, `yes`, `on`) turns the check off.
 pub fn enabled() -> bool {
     !disabled_by(std::env::var("TELAR_NO_UPDATE_CHECK").ok().as_deref())
 }
 
 fn disabled_by(value: Option<&str>) -> bool {
-    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+    value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 /// Delay before the next check, sooner when this one failed.
@@ -196,13 +201,46 @@ mod tests {
         );
         assert!(Build::parse(Some(NOT_HEX), Some("1")).is_none(), "not hex");
         assert!(Build::parse(Some(SHA), Some("soon")).is_none());
-        // Whatever this build embedded is either absent or valid.
-        assert!(Build::current().is_none_or(|b| b.sha.len() == 40));
+    }
+
+    /// Built from a git checkout (as here and in CI), build.rs must embed this
+    /// commit. Source tarballs without git have nothing to compare against.
+    #[test]
+    fn checkouts_embed_their_commit() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let Ok(out) = Command::new("git")
+            .args(["-C", dir, "rev-parse", "HEAD"])
+            .output()
+        else {
+            return;
+        };
+        if !out.status.success() || std::env::var_os("TELAR_BUILD_SHA").is_some() {
+            return;
+        }
+        let head = String::from_utf8(out.stdout).unwrap();
+        let build = Build::current().expect("build.rs embedded no commit");
+        // HEAD may have moved since compiling; it must still be a real commit.
+        let embedded = Command::new("git")
+            .args([
+                "-C",
+                dir,
+                "cat-file",
+                "-e",
+                &format!("{}^{{commit}}", build.sha),
+            ])
+            .status()
+            .unwrap();
+        assert!(
+            embedded.success(),
+            "{} is not a commit (HEAD {head})",
+            build.sha
+        );
+        assert!(build.commit_time > 1_600_000_000);
     }
 
     #[test]
     fn only_affirmative_values_disable_the_check() {
-        for value in ["1", "true", "YES", " yes "] {
+        for value in ["1", "true", "YES", " yes ", "on"] {
             assert!(disabled_by(Some(value)), "{value:?}");
         }
         for value in [None, Some(""), Some("0"), Some("false"), Some("no")] {
