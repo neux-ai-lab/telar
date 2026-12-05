@@ -179,6 +179,47 @@ def check_custom_blur():
     print("PASS: independent native blur radius and opacity, preserved across theme switch and restart")
 
 
+def check_cmd_close():
+    """A plain click on × asks first; ⌘-click closes and stops the job."""
+    marker = "4242"
+
+    def sleeping():
+        out = subprocess.run(["ps", "-axo", "command="], text=True, capture_output=True).stdout
+        return any(line.split() == ["sleep", marker] for line in out.splitlines())
+
+    def launch(ops):
+        with tempfile.TemporaryDirectory(prefix="telar-close-", dir="/tmp") as directory:
+            env = dict(os.environ, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
+                       TELAR_NO_UPDATE_CHECK="1", TELAR_DUMP_AFTER="6000",
+                       TELAR_DEBUG_OPS=",".join(["split", f"input:sleep {marker}", *ops]))
+            env.pop("TELAR_AUTORUN", None)
+            process = subprocess.Popen([str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
+                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            lines, alive_after_close = [], None
+            try:
+                for line in process.stdout:
+                    lines.append(line)
+                    if line.startswith("close_term") and alive_after_close is None and ops[-1].endswith(":cmd"):
+                        time.sleep(1)  # Let SIGTERM land while the app keeps running.
+                        alive_after_close = sleeping()
+                process.wait(timeout=30)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            assert process.returncode == 0, process.stderr.read()
+            return "".join(lines), alive_after_close
+
+    asked, _ = launch(["close_term"])
+    assert "close_term modal=true" in asked, asked
+    assert "terms=[1, 2]" in asked, asked
+    forced, alive = launch(["close_term", "close_term:cmd"])
+    assert forced.count("close_term modal=") == 2, forced
+    assert "close_term modal=false" in forced.split("close_term modal=true", 1)[1], forced
+    assert "terms=[1] " in forced, forced
+    assert alive is False, "⌘-close left the foreground job running"
+    print("PASS: × asks before terminating; ⌘-click dismisses the dialog, closes the terminal and stops its job")
+
+
 def main():
     # Keep Unix socket paths short even on macOS with a long default TMPDIR.
     with tempfile.TemporaryDirectory(prefix="telar-smoke-", dir="/tmp") as directory:
@@ -224,3 +265,4 @@ if __name__ == "__main__":
     check_appearance()
     check_settings_keyboard()
     check_custom_blur()
+    check_cmd_close()
