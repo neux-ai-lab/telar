@@ -276,6 +276,32 @@ impl Telar {
         self.remove_terminal(id, window, cx);
     }
 
+    /// A close button click. With ⌘ held it closes without asking and stops what
+    /// runs in the terminal, like confirming the dialog.
+    pub(crate) fn close_terminal_clicked(
+        &mut self,
+        id: i64,
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !modifiers.platform {
+            return self.close_terminal(id, window, cx);
+        }
+        if self.quitting {
+            return;
+        }
+        if self
+            .modal
+            .as_ref()
+            .is_some_and(|m| matches!(m.kind, ModalKind::CloseTerminal(m) if m == id))
+        {
+            self.modal = None;
+        }
+        self.stop_terminal_processes(id, cx);
+        self.remove_terminal(id, window, cx);
+    }
+
     pub(crate) fn confirm_close_terminal(
         &mut self,
         id: i64,

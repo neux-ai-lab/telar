@@ -23,6 +23,99 @@ impl Telar {
         )
     }
 
+    /// Suggests the newer nightly build; the hook nudge goes first in the same spot.
+    pub(super) fn render_update_nudge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.pending_hook_nudge.is_some() {
+            return None;
+        }
+        let latest = self.update_available.as_ref()?;
+        let (sha, url) = (latest.sha.clone(), latest.url.clone());
+        let opened = sha.clone();
+        let body = format!(
+            "A newer build ({} · {}) is available on the nightly channel.",
+            latest.version,
+            latest.short_sha()
+        );
+        Some(
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .left(px(12.))
+                    .bottom(px(40.))
+                    .w(px(300.))
+                    .occlude()
+                    .p(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme::glass(0.18))
+                    .bg(c(ui::glass()))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Telar update available"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(ui::text2()))
+                            .child(body),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("download-update")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .bg(c(ui::blue()))
+                                    .text_color(c(ui::glass()))
+                                    .child("Download")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.open_url(&url);
+                                        // Not offered again this session; after a relaunch it
+                                        // returns unless that build is now installed.
+                                        this.update_opened = Some(opened.clone());
+                                        this.update_available = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("skip-update")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .bg(theme::glass(0.10))
+                                    .child("Later")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Err(err) =
+                                            this.store.set(crate::update::DISMISSED_KEY, &sha)
+                                        {
+                                            this.banner = Some((
+                                                true,
+                                                format!("Could not save update preference: {err}"),
+                                            ));
+                                        }
+                                        this.update_available = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .with_priority(1),
+        )
+    }
+
     pub(super) fn render_toasts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         if self.toasts.is_empty() {
             return None;

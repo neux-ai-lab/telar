@@ -67,7 +67,7 @@ The original remaining-work list above is historical. This follow-up resolves th
 
 - `scripts/check.sh`: format, all-target/all-feature check, strict Clippy, **75 tests**, and doctests pass. The native GPUI test runs four internal seeds (one Rust test, not four separately counted tests).
 - A separate `cargo build --workspace --bins --locked` produces the real runtime without GPUI `test-support`; Cargo artifact feature metadata is checked separately from the dev/test graph.
-- `python3 scripts/smoke.py` verifies real PTY output flood/composer delivery, cleared draft, split, workspace close/reopen, restart record parity, exclusive-instance rejection, stale-socket recovery, cleanup and SQLite integrity/FKs using disposable data. No user DB or agent configuration is changed.
+- `python3 scripts/smoke.py` verifies real PTY output flood/composer delivery, cleared draft, split, workspace close/reopen, restart record parity, exclusive-instance rejection, stale-socket recovery, ⌘-click close, cleanup and SQLite integrity/FKs using disposable data. No user DB or agent configuration is changed.
 - No speculative crate split or new async runtime was introduced. New direct production dependencies (`socket2`, `unicode-segmentation`) were already in the dependency graph; native GPUI test support adds dev-only transitive dependencies.
 
 ### Remaining verification boundaries
