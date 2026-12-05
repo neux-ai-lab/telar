@@ -237,6 +237,16 @@ pub struct HooksStatus {
 }
 
 impl HooksStatus {
+    pub fn action_label(&self) -> Option<&'static str> {
+        if self.agents.contains(&install::Status::UpdateAvailable) {
+            Some("Update Hooks")
+        } else if self.agents.contains(&install::Status::NotInstalled) {
+            Some("Install Hooks")
+        } else {
+            None
+        }
+    }
+
     pub fn read(hook_bin: &Path) -> Self {
         // Our own plugin is upgraded in place so new events (subagents…) arrive
         // without asking the user to reinstall hooks.
@@ -270,6 +280,43 @@ impl HooksStatus {
             agents,
             claude_usage,
         }
+    }
+}
+
+#[cfg(test)]
+mod hook_status_tests {
+    use super::HooksStatus;
+    use telarterm_hooks::install::Status;
+
+    #[test]
+    fn hooks_action_is_hidden_when_all_agents_are_installed() {
+        let status = HooksStatus {
+            agents: [Status::Installed; 3],
+            claude_usage: None,
+        };
+        assert_eq!(status.action_label(), None);
+    }
+
+    #[test]
+    fn updates_take_precedence_over_install_actions() {
+        let status = HooksStatus {
+            agents: [
+                Status::Installed,
+                Status::UpdateAvailable,
+                Status::NotInstalled,
+            ],
+            claude_usage: None,
+        };
+        assert_eq!(status.action_label(), Some("Update Hooks"));
+    }
+
+    #[test]
+    fn missing_hooks_show_install_action() {
+        let status = HooksStatus {
+            agents: [Status::Installed, Status::NotInstalled, Status::Installed],
+            claude_usage: None,
+        };
+        assert_eq!(status.action_label(), Some("Install Hooks"));
     }
 }
 

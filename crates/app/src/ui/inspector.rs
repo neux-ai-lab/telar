@@ -77,16 +77,19 @@ impl Telar {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(
-                section("Agents").pb_1().child(
-                    button("install-hooks", "Install Hooks")
-                        .h(px(22.))
-                        .text_xs()
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.install_hooks(window, cx)),
-                        ),
-                ),
-            )
+            .child(section("Agents").pb_1().when_some(
+                self.hooks_status.action_label(),
+                |section, action| {
+                    section.child(
+                        button("install-hooks", action)
+                            .h(px(22.))
+                            .text_xs()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.install_hooks(window, cx)),
+                            ),
+                    )
+                },
+            ))
             .when(agents.is_empty(), |d| {
                 d.child(
                     div()
