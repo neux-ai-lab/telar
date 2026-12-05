@@ -183,8 +183,9 @@ impl Preferences {
 
     pub fn resolve(&self, baseline: &Config, builtins: &[Theme]) -> Effective {
         let mut config = baseline.clone();
+        // Telar Default is solid; transparency is opt-in through Window blur.
         config.background = Rgb(0x16, 0x18, 0x20);
-        config.background_opacity = 0.55;
+        config.background_opacity = 1.0;
         let mut result = Effective {
             config,
             accent: None,
@@ -499,6 +500,18 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn telar_default_fallback_is_solid() {
+        let prefs = Preferences {
+            active: "classic:missing".into(),
+            ..Preferences::default()
+        };
+        let effective = prefs.resolve(&Config::default(), &builtins());
+        assert!(effective.is_default);
+        assert_eq!(effective.config.background.hex(), 0x161820);
+        assert_eq!(effective.config.background_opacity, 1.0);
     }
 
     #[test]
