@@ -1,6 +1,26 @@
 //! Overlays presentation; no process or persistence I/O.
 use super::*;
 
+/// Pick a foreground with WCAG AA contrast against the (possibly user-themed) accent.
+fn accent_foreground(color: u32) -> u32 {
+    let linear = |channel: u32| {
+        let value = channel as f32 / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear((color >> 16) & 0xff)
+        + 0.7152 * linear((color >> 8) & 0xff)
+        + 0.0722 * linear(color & 0xff);
+    if luminance > 0.179 {
+        0x111318
+    } else {
+        0xffffff
+    }
+}
+
 /// Text and buttons of a modal that asks a question instead of taking input.
 struct Confirm {
     body: String,
@@ -151,6 +171,7 @@ impl Telar {
             is_new_workspace && !self.saved_workspace_matches(&query).is_empty();
         let selected_workspace = self.saved_workspace_selection;
         Some(
+            gpui::deferred(
             div()
                 .id("modal-backdrop")
                 .absolute()
@@ -194,10 +215,10 @@ impl Telar {
                                 .child(m.title.clone()),
                         )
                         .when_some(confirm, |d, confirm| {
-                            let primary_bg = if confirm.destructive {
-                                c(ui::red()).opacity(0.8)
+                            let primary_color = if confirm.destructive {
+                                ui::red()
                             } else {
-                                c(ui::blue()).opacity(0.8)
+                                ui::blue()
                             };
                             d.child(
                                 div()
@@ -218,9 +239,15 @@ impl Telar {
                                             .px_3()
                                             .py_2()
                                             .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(theme::glass(0.22))
+                                            .tab_index(0)
                                             .cursor_pointer()
-                                            .bg(c(0).opacity(0.22))
+                                            .bg(c(ui::panel()))
+                                            .text_color(c(ui::text()))
                                             .child(confirm.secondary)
+                                            .hover(|s| s.bg(theme::glass(0.12)))
+                                            .focus(|s| s.border_color(c(ui::blue())))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.modal_choice(false, window, cx)
                                             })),
@@ -231,9 +258,15 @@ impl Telar {
                                             .px_3()
                                             .py_2()
                                             .rounded(px(8.))
+                                            .border_1()
+                                            .border_color(c(primary_color))
+                                            .tab_index(0)
                                             .cursor_pointer()
-                                            .bg(primary_bg)
+                                            .bg(c(primary_color))
+                                            .text_color(c(accent_foreground(primary_color)))
                                             .child(confirm.primary)
+                                            .hover(|s| s.opacity(0.88))
+                                            .focus(|s| s.border_color(c(ui::text())))
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.modal_choice(true, window, cx)
                                             })),
@@ -245,9 +278,15 @@ impl Telar {
                                                 .px_3()
                                                 .py_2()
                                                 .rounded(px(8.))
+                                                .border_1()
+                                                .border_color(c(ui::red()))
+                                                .tab_index(0)
                                                 .cursor_pointer()
-                                                .bg(c(ui::red()).opacity(0.8))
+                                                .bg(c(ui::red()))
+                                                .text_color(c(accent_foreground(ui::red())))
                                                 .child(tertiary)
+                                                .hover(|s| s.opacity(0.88))
+                                                .focus(|s| s.border_color(c(ui::text())))
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.modal_delete_choice(window, cx)
                                                 })),
@@ -340,6 +379,7 @@ impl Telar {
                             )
                         }),
                 ),
+            ).with_priority(100),
         )
     }
 }
