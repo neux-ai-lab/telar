@@ -16,7 +16,7 @@ impl Telar {
             .p_4()
             .gap_3()
             .rounded(px(12.))
-            .bg(theme::raised_surface(ui::popover()))
+            .bg(theme::overlay_surface())
             .border_1()
             .border_color(theme::glass(0.16))
             .shadow_lg()

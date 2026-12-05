@@ -68,9 +68,9 @@ pub struct Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowBlur {
-    #[default]
     FollowTheme,
     On,
+    #[default]
     Off,
 }
 
@@ -109,7 +109,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             active: GHOSTTY.into(),
-            blur: WindowBlur::default(),
+            blur: WindowBlur::Off,
             blur_radius: 20,
             window_opacity: 82,
             imported: vec![],
@@ -135,12 +135,16 @@ impl Preferences {
 
     fn decode(value: &str) -> serde_json::Result<Self> {
         let json: serde_json::Value = serde_json::from_str(value)?;
+        let legacy_blur_missing = json.get("blur").is_none();
         let legacy = json
             .get("window_opacity")
             .is_none()
             .then(|| json.get("blur_amount").and_then(serde_json::Value::as_u64))
             .flatten();
         let mut prefs: Self = serde_json::from_value(json)?;
+        if legacy_blur_missing {
+            prefs.blur = WindowBlur::FollowTheme;
+        }
         if prefs.active == DEFAULT {
             prefs.active = GHOSTTY.into();
         }
@@ -198,7 +202,9 @@ impl Preferences {
                 result.error = Some("No Ghostty configuration found. Using Telar Default.".into());
             } else {
                 Palette::from_config(&ghostty).apply(&mut result.config);
-                result.config.background_opacity = ghostty.background_opacity;
+                // The primary theme keeps its Ghostty colors but never inherits
+                // Ghostty's transparent background or native blur.
+                result.config.background_opacity = 1.0;
                 result.is_default = false;
             }
         } else if let Some(theme) = builtins
@@ -515,15 +521,16 @@ mod tests {
     }
 
     #[test]
-    fn window_blur_is_independent_and_old_preferences_follow_theme() {
+    fn primary_theme_is_opaque_and_legacy_blur_preference_is_preserved() {
         let catalog = builtins();
         let baseline = Config::default();
+        assert_eq!(Preferences::default().blur, WindowBlur::Off);
         let mut prefs = Preferences::decode(r#"{"active":"telar:default"}"#).unwrap();
         assert_eq!(prefs.blur, WindowBlur::FollowTheme);
         assert_eq!(prefs.active, GHOSTTY);
         assert_eq!(
             prefs.resolve(&baseline, &catalog).config.background_opacity,
-            Config::load().background_opacity
+            1.0
         );
 
         prefs.blur = WindowBlur::On;

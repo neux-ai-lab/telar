@@ -196,7 +196,7 @@ impl Telar {
                         .gap_3()
                         .p_4()
                         .rounded(px(14.))
-                        .bg(theme::raised_surface(ui::popover()))
+                        .bg(theme::overlay_surface())
                         .border_1()
                         .border_color(theme::glass(0.14))
                         .shadow_lg()
@@ -316,7 +316,7 @@ impl Telar {
                                     .rounded(px(10.))
                                     .border_1()
                                     .border_color(c(ui::blue()).opacity(0.45))
-                                    .bg(c(0).opacity(0.22))
+                                    .bg(c(ui::glass()))
                                     .font_family(theme::mono())
                                     .text_size(px(13.))
                                     .child(m.input.clone()),

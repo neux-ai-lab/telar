@@ -85,9 +85,10 @@ For isolated runtime smoke checks, use a temporary `TELAR_DATA_DIR`, `TELAR_TEST
 
 Open **Telar → Settings…** (⌘,) or search for Settings in the command palette.
 Themes apply immediately to the terminal and app UI without restarting shells.
-**Telar Default** uses Ghostty-derived terminal colors and, without a Ghostty
-configuration, a solid `#161820` background; choose **Window blur → Custom** for
-a translucent window. **Current Ghostty** reads the effective Ghostty palette and opacity on
+**Telar Default** uses Ghostty-derived terminal colors on a solid background
+(`#161820` without a Ghostty configuration); it never inherits Ghostty's
+transparency, so choose **Window blur → Custom** for a translucent window.
+**Current Ghostty** reads the effective Ghostty palette on
 selection and startup, including configured colors and includes. Telar does
 not write Ghostty configuration or import its keybindings. Choosing a theme
 does not change the baseline font, padding, shell, or clipboard behavior.

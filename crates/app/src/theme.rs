@@ -14,7 +14,7 @@ thread_local! {
 struct Appearance {
     palette: UiPalette,
     mono: String,
-    tokens: [u32; 13],
+    tokens: [u32; 12],
     composer: ComposerColors,
     overlay: u32,
 }
@@ -43,7 +43,6 @@ pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
         [
             ui::GLASS_DEFAULT,
             ui::PANEL_DEFAULT,
-            ui::POPOVER_DEFAULT,
             ui::TEXT_DEFAULT,
             ui::TEXT2_DEFAULT,
             ui::MUTED_DEFAULT,
@@ -59,7 +58,6 @@ pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
         [
             p.base,
             p.mantle,
-            p.surface0,
             p.text,
             p.subtext0,
             p.overlay0,
@@ -248,10 +246,9 @@ pub fn panel_surface() -> Hsla {
     surface(tint.hex())
 }
 
-/// Menus and dialogs share the same tint budget. Text is never made translucent.
-pub fn raised_surface(hex: u32) -> Hsla {
-    let opacity = p().opacity;
-    c(hex).opacity(opacity * opacity)
+/// Floating palettes, popovers and dialogs use the same opaque surface as completions.
+pub fn overlay_surface() -> Hsla {
+    c(ui::glass())
 }
 
 pub fn modal_scrim() -> Hsla {
@@ -277,51 +274,46 @@ pub mod ui {
     pub fn panel() -> u32 {
         super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(PANEL_DEFAULT, |a| a.tokens[1]))
     }
-    /// Menus and the command palette.
-    pub(super) const POPOVER_DEFAULT: u32 = 0x1c1e28;
-    pub fn popover() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(POPOVER_DEFAULT, |a| a.tokens[2]))
-    }
     pub(super) const TEXT_DEFAULT: u32 = 0xeceef2;
     pub fn text() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(TEXT_DEFAULT, |a| a.tokens[3]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(TEXT_DEFAULT, |a| a.tokens[2]))
     }
     pub(super) const TEXT2_DEFAULT: u32 = 0xc6cad2;
     pub fn text2() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(TEXT2_DEFAULT, |a| a.tokens[4]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(TEXT2_DEFAULT, |a| a.tokens[3]))
     }
     pub(super) const MUTED_DEFAULT: u32 = 0x9aa1ad;
     pub fn muted() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(MUTED_DEFAULT, |a| a.tokens[5]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(MUTED_DEFAULT, |a| a.tokens[4]))
     }
     pub(super) const FAINT_DEFAULT: u32 = 0x6b7280;
     pub fn faint() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(FAINT_DEFAULT, |a| a.tokens[6]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(FAINT_DEFAULT, |a| a.tokens[5]))
     }
     pub(super) const BLUE_DEFAULT: u32 = 0x9cc0ff;
     pub fn blue() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(BLUE_DEFAULT, |a| a.tokens[7]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(BLUE_DEFAULT, |a| a.tokens[6]))
     }
     pub(super) const GREEN_DEFAULT: u32 = 0xa6e3a1;
     pub fn green() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(GREEN_DEFAULT, |a| a.tokens[8]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(GREEN_DEFAULT, |a| a.tokens[7]))
     }
     pub(super) const ORANGE_DEFAULT: u32 = 0xf9b27a;
     pub fn orange() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(ORANGE_DEFAULT, |a| a.tokens[9]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(ORANGE_DEFAULT, |a| a.tokens[8]))
     }
     pub(super) const PURPLE_DEFAULT: u32 = 0xd9c2ff;
     pub fn purple() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(PURPLE_DEFAULT, |a| a.tokens[10]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(PURPLE_DEFAULT, |a| a.tokens[9]))
     }
     pub(super) const RED_DEFAULT: u32 = 0xf38ba8;
     pub fn red() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(RED_DEFAULT, |a| a.tokens[11]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(RED_DEFAULT, |a| a.tokens[10]))
     }
     /// Branch glyphs in menus.
     pub(super) const VIOLET_DEFAULT: u32 = 0xa78bfa;
     pub fn violet() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(VIOLET_DEFAULT, |a| a.tokens[12]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(VIOLET_DEFAULT, |a| a.tokens[11]))
     }
 
     /// Workspace colors offered by the color picker.
@@ -398,7 +390,6 @@ mod opacity_tests {
 
     #[test]
     fn every_chrome_background_tracks_window_opacity() {
-        let color = ui::popover();
         set(&Config::default(), true, None);
         for alpha in [1.0, 0.82, 0.4, 0.01] {
             set_opacity(alpha);
@@ -408,7 +399,7 @@ mod opacity_tests {
                 alpha,
                 "sidebars and terminal must have the same backdrop exposure"
             );
-            assert_eq!(raised_surface(color).a, alpha * alpha);
+            assert_eq!(overlay_surface().a, 1.0);
             assert_eq!(modal_scrim().a, 0.28 * alpha);
             assert_eq!(c(ui::text()).a, 1.0);
         }
