@@ -43,7 +43,7 @@ impl gpui::Render for PortHoverCard {
             .px_3()
             .py(px(11.))
             .rounded(px(10.))
-            .bg(theme::raised_surface(ui::popover()))
+            .bg(theme::overlay_surface())
             .border_1()
             .border_color(theme::glass(0.12))
             .shadow_lg()
