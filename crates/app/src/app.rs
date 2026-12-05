@@ -143,6 +143,8 @@ pub struct Telar {
     codex_poll: std::time::Instant,
     codex_polling: bool,
     pub ports: Vec<PortInfo>,
+    /// Stable agent attribution for listeners whose PID is not a terminal descendant.
+    pub(crate) port_agent_owners: HashMap<(u16, u32), (i64, String)>,
     pub show_other_ports: bool,
     pub modal: Option<Modal>,
     pub banner: Option<(bool, String)>,
@@ -465,6 +467,7 @@ impl Telar {
             next_toast: 0,
             last_notified: HashMap::new(),
             ports: vec![],
+            port_agent_owners: HashMap::new(),
             show_other_ports: false,
             modal: None,
             banner: None,

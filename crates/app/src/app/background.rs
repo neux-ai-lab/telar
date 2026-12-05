@@ -1,6 +1,14 @@
 //! Background scans and authenticated hook application.
 use super::*;
 
+fn keep_port_agent_owner(
+    owners: &mut HashMap<(u16, u32), (i64, String)>,
+    key: (u16, u32),
+    owner: (i64, String),
+) {
+    owners.entry(key).or_insert(owner);
+}
+
 impl Telar {
     // ---------- background loops ----------
 
@@ -117,6 +125,7 @@ impl Telar {
                 }
             }
         }
+        self.update_port_agent_owners(&result.ports, cx);
         self.refresh_agent_usage();
         self.refresh_codex_usage(cx);
         self.publish_processes(cx);
@@ -138,6 +147,45 @@ impl Telar {
         self.track_tree_moves(cx);
         self.check_agent_clash(window, cx);
         cx.notify();
+    }
+
+    fn update_port_agent_owners(&mut self, ports: &[PortInfo], cx: &Context<Self>) {
+        let live: std::collections::HashSet<(u16, u32)> =
+            ports.iter().map(|port| (port.port, port.pid)).collect();
+        self.port_agent_owners.retain(|key, _| live.contains(key));
+
+        for port in ports {
+            let key = (port.port, port.pid);
+            if self.port_agent_owners.contains_key(&key) {
+                continue;
+            }
+            let direct_owner = port.owner.and_then(|id| {
+                let entry = self.terms.get(&id)?;
+                Some((id, entry.tracker.agent_id.as_ref()?.clone()))
+            });
+            let inferred_owner = direct_owner.or_else(|| {
+                let cwd = port.cwd.as_ref()?;
+                self.terms
+                    .iter()
+                    .filter_map(|(id, entry)| {
+                        let agent_id = entry.tracker.agent_id.as_ref()?;
+                        let agent_cwd = entry.agent_cwd.as_ref().unwrap_or(&entry.cwd);
+                        cwd.starts_with(agent_cwd).then(|| {
+                            (
+                                agent_cwd.components().count(),
+                                entry.view.read(cx).last_output,
+                                *id,
+                                agent_id.clone(),
+                            )
+                        })
+                    })
+                    .max_by_key(|(depth, last_output, _, _)| (*depth, *last_output))
+                    .map(|(_, _, id, agent_id)| (id, agent_id))
+            });
+            if let Some(owner) = inferred_owner {
+                keep_port_agent_owner(&mut self.port_agent_owners, key, owner);
+            }
+        }
     }
 
     pub(super) fn on_hook(
@@ -280,6 +328,19 @@ impl Telar {
         })
         .detach();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    #[test]
+    fn port_agent_association_does_not_change_while_listener_stays_alive() {
+        let key = (5173, 42);
+        let mut owners = HashMap::from([(key, (1, "opencode".to_string()))]);
+        super::keep_port_agent_owner(&mut owners, key, (2, "codex".to_string()));
+        assert_eq!(owners.get(&key), Some(&(1, "opencode".to_string())));
     }
 }
 

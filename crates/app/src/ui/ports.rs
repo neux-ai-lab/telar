@@ -133,25 +133,14 @@ fn port_location(cwd: Option<&std::path::Path>) -> String {
 }
 
 impl Telar {
-    fn agent_for_port(&self, p: &PortInfo) -> Option<(i64, &TermEntry)> {
-        if let Some(id) = p.owner
-            && let Some(entry) = self.terms.get(&id)
-            && entry.tracker.agent_id.is_some()
-        {
-            return Some((id, entry));
-        }
-
-        let cwd = p.cwd.as_ref()?;
-        self.terms
-            .iter()
-            .filter(|(_, entry)| entry.tracker.agent_id.is_some())
-            .filter_map(|(id, entry)| {
-                let agent_cwd = entry.agent_cwd.as_ref()?;
-                cwd.starts_with(agent_cwd)
-                    .then_some((agent_cwd.components().count(), *id, entry))
+    fn agent_for_port(&self, p: &PortInfo) -> Option<(i64, String)> {
+        self.port_agent_owners
+            .get(&(p.port, p.pid))
+            .cloned()
+            .or_else(|| {
+                let id = p.owner?;
+                Some((id, self.terms.get(&id)?.tracker.agent_id.as_ref()?.clone()))
             })
-            .max_by_key(|(depth, _, _)| *depth)
-            .map(|(_, id, entry)| (id, entry))
     }
 
     fn port_row(
@@ -166,15 +155,19 @@ impl Telar {
         let owner = p.owner;
         let owner_entry = owner.and_then(|id| self.terms.get(&id));
         let agent_entry = self.agent_for_port(p);
-        let source_entry = owner_entry.or_else(|| agent_entry.map(|(_, entry)| entry));
+        let source_entry =
+            owner_entry.or_else(|| agent_entry.as_ref().and_then(|(id, _)| self.terms.get(id)));
         let command = source_entry.and_then(|entry| entry.running_command.clone());
         let pinfo = p.clone();
         let location = port_location(p.cwd.as_deref());
-        let agent = agent_entry.and_then(|(_, entry)| {
-            Some((
-                entry.agent_name(&self.registry)?.to_string(),
-                self.agent_color(entry),
-            ))
+        let agent = agent_entry.as_ref().map(|(_, id)| {
+            (
+                self.registry
+                    .get(id)
+                    .map(|definition| definition.name.clone())
+                    .unwrap_or_else(|| id.clone()),
+                self.color_for_agent(id),
+            )
         });
         let shell = source_entry.and_then(|entry| {
             entry
@@ -183,8 +176,8 @@ impl Telar {
                 .map(|context| context.shell.name().to_string())
         });
         let is_bash = shell.as_deref() == Some("bash");
-        let session = if let Some((id, _)) = agent_entry {
-            self.display_name(id, cx)
+        let session = if let Some((id, _)) = &agent_entry {
+            self.display_name(*id, cx)
         } else if owner.is_some() {
             name
         } else {
