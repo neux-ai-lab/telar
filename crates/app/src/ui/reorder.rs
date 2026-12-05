@@ -51,7 +51,7 @@ impl Render for Drag {
             .px_3()
             .py_1()
             .rounded_md()
-            .bg(theme::raised_surface(ui::popover()))
+            .bg(theme::overlay_surface())
             .border_1()
             .border_color(c(ui::blue()))
             .text_color(c(ui::text()))

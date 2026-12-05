@@ -65,6 +65,7 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-o", OpenFolder, None),
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("cmd-,", OpenSettings, None),
+                KeyBinding::new("cmd-p", OpenCommands, None),
                 KeyBinding::new("cmd-shift-p", OpenCommands, None),
                 KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
                 KeyBinding::new("cmd-alt-i", ToggleInspector, None),
@@ -106,7 +107,7 @@ pub fn run() -> anyhow::Result<()> {
                 Menu {
                     name: "View".into(),
                     items: vec![
-                        MenuItem::action("Commands…", OpenCommands),
+                        MenuItem::action("Go to…", OpenCommands),
                         MenuItem::separator(),
                         MenuItem::action("Toggle sidebar", ToggleSidebar),
                         MenuItem::action("Toggle agent panel", ToggleInspector),
@@ -125,15 +126,13 @@ pub fn run() -> anyhow::Result<()> {
                     focus: !hidden,
                     titlebar: Some(TitlebarOptions {
                         title: Some("Telar".into()),
+                        // Let the app content continue beneath the native titlebar;
+                        // the window backdrop itself remains opaque unless blur is opted into.
                         appears_transparent: true,
                         traffic_light_position: Some(point(px(14.), px(14.))),
                     }),
                     window_min_size: Some(size(px(960.), px(560.))),
-                    window_background: if config.background_opacity < 1.0 {
-                        WindowBackgroundAppearance::Blurred
-                    } else {
-                        WindowBackgroundAppearance::Opaque
-                    },
+                    window_background: WindowBackgroundAppearance::Opaque,
                     ..Default::default()
                 },
                 |window, cx| {

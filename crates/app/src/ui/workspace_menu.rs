@@ -286,7 +286,7 @@ impl Telar {
             .gap(px(2.))
             .p_1p5()
             .rounded(px(10.))
-            .bg(theme::raised_surface(ui::popover()))
+            .bg(theme::overlay_surface())
             .border_1()
             .border_color(theme::glass(0.14))
             .shadow_lg();
@@ -413,7 +413,7 @@ impl Render for MenuTooltip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(theme::raised_surface(ui::popover()))
+            .bg(theme::overlay_surface())
             .text_color(c(ui::text()))
             .child(self.0)
     }

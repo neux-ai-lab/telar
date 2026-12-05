@@ -97,7 +97,7 @@ fn row_popover(
                         .px_3()
                         .py(px(10.))
                         .rounded(px(10.))
-                        .bg(theme::raised_surface(ui::popover()))
+                        .bg(theme::overlay_surface())
                         .border_1()
                         .border_color(theme::glass(0.12))
                         .shadow_lg()
@@ -474,7 +474,7 @@ impl Telar {
                     .when_some(repo, |d, repo| {
                         d.child(
                             icon_button(("wt-add", first as u64), icons::GIT_BRANCH_PLUS, 22.)
-                                .bg(theme::raised_surface(ui::popover()))
+                                .bg(theme::overlay_surface())
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.open_modal(
@@ -494,7 +494,7 @@ impl Telar {
                     .when(single, |d| {
                         d.child(
                             icon_button(("term-close", first as u64), icons::X, 22.)
-                                .bg(theme::raised_surface(ui::popover()))
+                                .bg(theme::overlay_surface())
                                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.close_terminal_clicked(first, ev.modifiers(), window, cx);
@@ -595,7 +595,7 @@ impl Telar {
             .child(
                 hover_actions("session-row").child(
                     icon_button(("session-close", id as u64), icons::X, 20.)
-                        .bg(theme::raised_surface(ui::popover()))
+                        .bg(theme::overlay_surface())
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.close_terminal_clicked(id, ev.modifiers(), window, cx);
@@ -733,7 +733,7 @@ impl Telar {
                 // Close only: ends the sessions and hides the row. Never deletes.
                 hover_actions("wt-row").child(
                     icon_button(SharedString::from(format!("close:{key}")), icons::X, 22.)
-                        .bg(theme::raised_surface(ui::popover()))
+                        .bg(theme::overlay_surface())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.close_worktree(close_path.clone(), window, cx)

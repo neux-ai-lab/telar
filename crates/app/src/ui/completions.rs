@@ -323,7 +323,7 @@ impl Telar {
             .flex_col()
             .gap(px(10.))
             .p(px(14.))
-            .bg(c(0x000000).opacity(0.12))
+            .bg(c(ui::glass()))
             .border_l_1()
             .border_color(theme::glass(0.07))
             .text_size(px(12.))
