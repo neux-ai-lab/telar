@@ -409,7 +409,7 @@ impl Telar {
             input
         });
         let palette_input =
-            cx.new(|cx| TextInput::new("Search terminals, ports, agents, workspaces…", "", cx));
+            cx.new(|cx| TextInput::new("Search resources · workspace:query · > commands", "", cx));
         let palette_subs = vec![
             cx.observe(&palette_input, |_, _, cx| cx.notify()),
             cx.subscribe_in(

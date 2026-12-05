@@ -353,6 +353,7 @@ pub mod svg {
     pub const COLUMNS_2: &str = "icons/columns-2.svg";
     pub const BOT: &str = "icons/bot.svg";
     pub const SEARCH: &str = "icons/search.svg";
+    pub const SETTINGS: &str = "icons/settings.svg";
     pub const PALETTE: &str = "icons/palette.svg";
     pub const TERMINAL: &str = "icons/terminal.svg";
     pub const FOLDER: &str = "icons/folder.svg";

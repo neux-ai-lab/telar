@@ -12,7 +12,6 @@ enum Cmd {
     NewWorkspace,
     RenameWorkspace,
     CloseWorkspace,
-    GoToWorkspace(usize),
     Split,
     SinglePane,
     NewTerminal,
@@ -44,70 +43,29 @@ struct PaletteSection {
 struct PaletteQuery {
     text: String,
     workspace: Option<String>,
-    resource: Option<&'static str>,
-    work_scope: bool,
-}
-
-fn resource_kind(value: &str) -> Option<&'static str> {
-    match value.to_ascii_lowercase().as_str() {
-        "terminal" | "terminals" => Some("Terminals"),
-        "port" | "ports" => Some("Ports"),
-        "agent" | "agents" => Some("Agents"),
-        _ => None,
-    }
+    commands: bool,
 }
 
 fn parse_palette_query(query: &str) -> PaletteQuery {
     let query = query.trim();
-    let Some(tail) = query.strip_prefix("work:").or_else(|| {
-        query
-            .get(..5)
-            .filter(|prefix| prefix.eq_ignore_ascii_case("work:"))
-            .map(|_| &query[5..])
-    }) else {
+    if let Some(commands) = query.strip_prefix('>') {
         return PaletteQuery {
-            text: query.to_string(),
+            text: commands.trim().to_string(),
             workspace: None,
-            resource: None,
-            work_scope: false,
-        };
-    };
-
-    let words: Vec<_> = tail.split_whitespace().collect();
-    if words.is_empty() {
-        return PaletteQuery {
-            text: String::new(),
-            workspace: None,
-            resource: None,
-            work_scope: true,
+            commands: true,
         };
     }
-    if let Some(resource) = resource_kind(words[0]) {
+    if let Some((workspace, text)) = query.split_once(':') {
         return PaletteQuery {
-            text: words[1..].join(" "),
-            workspace: None,
-            resource: Some(resource),
-            work_scope: true,
-        };
-    }
-    if let Some((index, resource)) = words
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find_map(|(index, word)| resource_kind(word).map(|resource| (index, resource)))
-    {
-        return PaletteQuery {
-            text: words[index + 1..].join(" "),
-            workspace: Some(words[..index].join(" ")),
-            resource: Some(resource),
-            work_scope: true,
+            text: text.trim().to_string(),
+            workspace: Some(workspace.trim().to_string()),
+            commands: false,
         };
     }
     PaletteQuery {
-        text: String::new(),
-        workspace: Some(tail.trim().to_string()),
-        resource: None,
-        work_scope: true,
+        text: query.to_string(),
+        workspace: None,
+        commands: false,
     }
 }
 
@@ -168,142 +126,160 @@ impl Telar {
             cmd,
         };
         let mut sections = Vec::new();
-        let searching = query.work_scope || !query.text.is_empty();
+        let mut other_sections: Vec<PaletteSection> = Vec::new();
+        let commands_mode = query.commands;
         let mut workspace_order = Vec::with_capacity(self.workspaces.len());
         if self.active < self.workspaces.len() {
             workspace_order.push(self.active);
         }
         workspace_order.extend((0..self.workspaces.len()).filter(|index| *index != self.active));
 
-        for workspace_index in workspace_order {
-            let ws = &self.workspaces[workspace_index];
-            if workspace_index != self.active && !searching {
-                continue;
-            }
-            if query.workspace.as_deref().is_some_and(|filter| {
-                telarterm_complete::rank::query_score(filter, &ws.rec.name).is_none()
-            }) {
-                continue;
-            }
-            let parent = if workspace_index == self.active {
-                format!("Current Workspace · {}", ws.rec.name)
-            } else {
-                format!("Workspace · {}", ws.rec.name)
-            };
+        if !commands_mode {
+            for workspace_index in workspace_order {
+                let ws = &self.workspaces[workspace_index];
+                if query.workspace.as_deref().is_some_and(|filter| {
+                    telarterm_complete::rank::query_score(filter, &ws.rec.name).is_none()
+                }) {
+                    continue;
+                }
+                let section_start = sections.len();
+                let parent = if workspace_index == self.active {
+                    format!("Current Workspace · {}", ws.rec.name)
+                } else {
+                    format!("Workspace · {}", ws.rec.name)
+                };
 
-            if query.resource.is_none_or(|kind| kind == "Terminals") {
-                let terminals: Vec<_> = ws
-                    .terminals
-                    .iter()
-                    .map(|id| {
-                        let terminal = self.terms.get(id);
-                        let label = terminal
-                            .map(|term| path_label(&term.cwd))
-                            .unwrap_or_else(|| self.display_name(*id, cx));
-                        let mut entry = e(&label, "Terminal", "", Cmd::GoToTerminal(*id));
-                        entry.detail = terminal
-                            .and_then(|term| {
-                                term.rec
-                                    .name
-                                    .clone()
-                                    .or_else(|| term.running_command.clone())
-                                    .or_else(|| Some(self.display_name(*id, cx)))
-                            })
-                            .filter(|detail| detail != &label);
-                        entry
-                    })
-                    .collect();
-                if !terminals.is_empty() {
-                    sections.push(PaletteSection {
-                        title: "Terminals".into(),
-                        parent: Some(parent.clone()),
-                        entries: terminals,
-                    });
+                {
+                    let terminals: Vec<_> = ws
+                        .terminals
+                        .iter()
+                        .map(|id| {
+                            let terminal = self.terms.get(id);
+                            let label = terminal
+                                .map(|term| path_label(&term.cwd))
+                                .unwrap_or_else(|| self.display_name(*id, cx));
+                            let mut entry = e(&label, "Terminal", "", Cmd::GoToTerminal(*id));
+                            entry.detail = terminal
+                                .and_then(|term| {
+                                    term.rec
+                                        .name
+                                        .clone()
+                                        .or_else(|| term.running_command.clone())
+                                        .or_else(|| Some(self.display_name(*id, cx)))
+                                })
+                                .filter(|detail| detail != &label);
+                            entry
+                        })
+                        .collect();
+                    if !terminals.is_empty() {
+                        sections.push(PaletteSection {
+                            title: "Terminals".into(),
+                            parent: Some(parent.clone()),
+                            entries: terminals,
+                        });
+                    }
+                }
+
+                {
+                    let ports: Vec<_> = self
+                        .ws_ports(ws)
+                        .0
+                        .into_iter()
+                        .map(|port| {
+                            let mut entry = e(
+                                &format!(":{} · {}", port.port, port.name),
+                                "Port",
+                                "",
+                                Cmd::GoToPort(port.clone()),
+                            );
+                            entry.detail = Some(port.cmd.clone());
+                            entry
+                        })
+                        .collect();
+                    if !ports.is_empty() {
+                        sections.push(PaletteSection {
+                            title: "Ports".into(),
+                            parent: Some(parent.clone()),
+                            entries: ports,
+                        });
+                    }
+                }
+
+                {
+                    let agents: Vec<_> = self
+                        .ws_agents(ws)
+                        .into_iter()
+                        .map(|(id, entry)| {
+                            let name = entry
+                                .agent_name(&self.registry)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| self.display_name(id, cx));
+                            let location = self
+                                .terms
+                                .get(&id)
+                                .map(|term| short_location(&term.cwd))
+                                .filter(|location| !location.is_empty())
+                                .unwrap_or_else(|| self.display_name(id, cx));
+                            let mut item = e(
+                                &format!("{name}: {location}"),
+                                "Agent",
+                                "",
+                                Cmd::GoToTerminal(id),
+                            );
+                            item.detail = Some(entry.tracker.state.label().into());
+                            item
+                        })
+                        .collect();
+                    if !agents.is_empty() {
+                        sections.push(PaletteSection {
+                            title: "Agents".into(),
+                            parent: Some(parent),
+                            entries: agents,
+                        });
+                    }
+                }
+                if workspace_index != self.active {
+                    for section in sections.drain(section_start..) {
+                        let grouped = other_sections
+                            .iter_mut()
+                            .find(|item| item.title == section.title);
+                        if let Some(grouped) = grouped {
+                            grouped
+                                .entries
+                                .extend(section.entries.into_iter().map(|mut entry| {
+                                    entry.label = format!("{} · {}", ws.rec.name, entry.label);
+                                    entry
+                                }));
+                        } else {
+                            other_sections.push(PaletteSection {
+                                title: section.title,
+                                parent: Some("Other Workspaces".into()),
+                                entries: section
+                                    .entries
+                                    .into_iter()
+                                    .map(|mut entry| {
+                                        entry.label = format!("{} · {}", ws.rec.name, entry.label);
+                                        entry
+                                    })
+                                    .collect(),
+                            });
+                        }
+                    }
                 }
             }
-
-            if query.resource.is_none_or(|kind| kind == "Ports") {
-                let ports: Vec<_> = self
-                    .ws_ports(ws)
-                    .0
-                    .into_iter()
-                    .map(|port| {
-                        let mut entry = e(
-                            &format!(":{} · {}", port.port, port.name),
-                            "Port",
-                            "",
-                            Cmd::GoToPort(port.clone()),
-                        );
-                        entry.detail = Some(port.cmd.clone());
-                        entry
-                    })
-                    .collect();
-                if !ports.is_empty() {
-                    sections.push(PaletteSection {
-                        title: "Ports".into(),
-                        parent: Some(parent.clone()),
-                        entries: ports,
-                    });
-                }
-            }
-
-            if query.resource.is_none_or(|kind| kind == "Agents") {
-                let agents: Vec<_> = self
-                    .ws_agents(ws)
-                    .into_iter()
-                    .map(|(id, entry)| {
-                        let name = entry
-                            .agent_name(&self.registry)
-                            .map(str::to_string)
-                            .unwrap_or_else(|| self.display_name(id, cx));
-                        let location = self
-                            .terms
-                            .get(&id)
-                            .map(|term| short_location(&term.cwd))
-                            .filter(|location| !location.is_empty())
-                            .unwrap_or_else(|| self.display_name(id, cx));
-                        let mut item = e(
-                            &format!("{name}: {location}"),
-                            "Agent",
-                            "",
-                            Cmd::GoToTerminal(id),
-                        );
-                        item.detail = Some(entry.tracker.state.label().into());
-                        item
-                    })
-                    .collect();
-                if !agents.is_empty() {
-                    sections.push(PaletteSection {
-                        title: "Agents".into(),
-                        parent: Some(parent),
-                        entries: agents,
-                    });
-                }
-            }
-        }
-
-        if !query.work_scope {
-            let other_workspaces: Vec<_> = self
-                .workspaces
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| *index != self.active)
-                .map(|(index, workspace)| {
-                    e(
-                        &workspace.rec.name,
-                        "Workspace",
-                        "",
-                        Cmd::GoToWorkspace(index),
-                    )
-                })
-                .collect();
-            if !other_workspaces.is_empty() {
-                sections.push(PaletteSection {
-                    title: "Other Workspaces".into(),
-                    parent: None,
-                    entries: other_workspaces,
-                });
-            }
+            sections.sort_by_key(|section| match section.title.as_str() {
+                "Terminals" => 0,
+                "Agents" => 1,
+                "Ports" => 2,
+                _ => 3,
+            });
+            other_sections.sort_by_key(|section| match section.title.as_str() {
+                "Terminals" => 0,
+                "Agents" => 1,
+                "Ports" => 2,
+                _ => 3,
+            });
+            sections.extend(other_sections);
         }
 
         let ws = self.active_ws();
@@ -325,9 +301,7 @@ impl Telar {
             ),
             e("New workspace", "Workspace", "⌘N", Cmd::NewWorkspace),
         ];
-        if !query.work_scope
-            && let Some(ws) = ws
-        {
+        if commands_mode && let Some(ws) = ws {
             let name = ws.rec.name.clone();
             commands.extend([
                 e(
@@ -396,7 +370,7 @@ impl Telar {
                 ));
             }
         }
-        if !query.work_scope {
+        if commands_mode {
             commands.push(e(
                 if self.store.get("shell_integration").as_deref() == Some("false") {
                     "Enable shell integration (new terminals)"
@@ -531,7 +505,6 @@ impl Telar {
                 }
             }
             Cmd::CloseWorkspace => self.close_workspace(self.active, window, cx),
-            Cmd::GoToWorkspace(i) => self.activate_workspace(i, window, cx),
             Cmd::Split => self.split_right(window, cx),
             Cmd::SinglePane => self.single_pane(window, cx),
             Cmd::NewTerminal => self.new_terminal(None, window, cx),
@@ -751,7 +724,7 @@ impl Telar {
                                 .pb_2()
                                 .text_size(px(10.))
                                 .text_color(c(ui::muted()))
-                                .child("Search all workspaces, or use work:<workspace> [terminals | ports | agents]."),
+                                .child("Search all workspaces · workspace:query to focus · > for commands"),
                         )
                         .child(
                             div()
@@ -782,7 +755,7 @@ impl Telar {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_palette_query, resource_kind};
+    use super::parse_palette_query;
     use telarterm_complete::rank::query_score;
 
     /// The palette matches "<label> <group>": every word must fuzzy-match.
@@ -800,26 +773,19 @@ mod tests {
     }
 
     #[test]
-    fn work_keyword_filters_workspace_and_resource_categories() {
-        let query = parse_palette_query("work:Kevin agents codex");
-        assert!(query.work_scope);
-        assert_eq!(query.workspace.as_deref(), Some("Kevin"));
-        assert_eq!(query.resource, Some("Agents"));
+    fn workspace_prefix_and_command_prefix_are_distinct() {
+        let query = parse_palette_query("porfolio:codex");
+        assert_eq!(query.workspace.as_deref(), Some("porfolio"));
         assert_eq!(query.text, "codex");
+        assert!(!query.commands);
 
-        let query = parse_palette_query("work:ports 3000");
-        assert_eq!(query.resource, Some("Ports"));
-        assert_eq!(query.text, "3000");
+        let query = parse_palette_query("> split");
+        assert!(query.commands);
+        assert_eq!(query.text, "split");
 
         let query = parse_palette_query("terminal");
-        assert!(!query.work_scope);
+        assert!(!query.commands);
+        assert_eq!(query.workspace, None);
         assert_eq!(query.text, "terminal");
-    }
-
-    #[test]
-    fn work_keyword_accepts_case_and_resource_aliases() {
-        assert_eq!(parse_palette_query("WORK:agents").resource, Some("Agents"));
-        assert_eq!(resource_kind("port"), Some("Ports"));
-        assert_eq!(resource_kind("terminals"), Some("Terminals"));
     }
 }

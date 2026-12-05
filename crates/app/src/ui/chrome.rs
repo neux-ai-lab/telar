@@ -311,6 +311,12 @@ impl Telar {
                     .child(kbd("⌘⇧P"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
             )
+            .child(
+                button("commands-settings", "")
+                    .flex_shrink_0()
+                    .child(icon(icons::SETTINGS, 14., c(ui::text2())))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
+            )
     }
 
     pub(super) fn render_workspace_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
