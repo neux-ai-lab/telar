@@ -45,6 +45,8 @@ pub struct Backend {
     sender: EventLoopSender,
     /// pid of the shell started in the PTY.
     pub shell_pid: u32,
+    /// `shell_pid` is `/usr/bin/login`, which may run the shell as its child.
+    via_login: bool,
     /// Duplicate of the PTY master, used to query the foreground process group.
     pty_fd: OwnedFd,
     size: std::sync::Mutex<GridSize>,
@@ -61,6 +63,11 @@ impl Backend {
             .or_insert_with(|| "truecolor".into());
         env.insert("TERM_PROGRAM".into(), "Telar".into());
 
+        // alacritty's default macOS spawn (no program) also goes through login.
+        let via_login = opts
+            .program
+            .as_ref()
+            .map_or(cfg!(target_os = "macos"), |(p, _)| p == "/usr/bin/login");
         let pty_opts = tty::Options {
             shell: opts.program.map(|(p, a)| tty::Shell::new(p, a)),
             working_directory: Some(opts.cwd),
@@ -98,6 +105,7 @@ impl Backend {
                 term,
                 sender,
                 shell_pid,
+                via_login,
                 pty_fd,
                 size: std::sync::Mutex::new(size),
             },
@@ -141,6 +149,21 @@ impl Backend {
         // SAFETY: pty_fd is an owned, live duplicate of this PTY master.
         let pgrp = unsafe { libc::tcgetpgrp(self.pty_fd.as_raw_fd()) };
         (pgrp > 0).then_some(pgrp as u32)
+    }
+
+    /// A program other than the shell owns the PTY foreground.
+    ///
+    /// The default spawn runs the shell through `/usr/bin/login`, which on some macOS
+    /// versions forks the shell instead of exec'ing it: the idle shell is then login's
+    /// child and leads its own group (same rule as the process monitor).
+    pub fn foreground_is_program(&self) -> bool {
+        self.foreground_pid()
+            .is_some_and(|pid| pid != self.shell_pid && !self.is_login_shell(pid))
+    }
+
+    fn is_login_shell(&self, pid: u32) -> bool {
+        // login runs as root: its name is unreadable, so trust how it was spawned.
+        self.via_login && telarterm_sys::ppid(pid) == Some(self.shell_pid)
     }
 
     /// Stops what runs in this terminal: SIGTERM to the foreground job, then
@@ -192,5 +215,58 @@ impl Backend {
 impl Drop for Backend {
     fn drop(&mut self) {
         let _ = self.sender.send(Msg::Shutdown);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !ready() {
+            assert!(
+                start.elapsed() < Duration::from_secs(15),
+                "timed out: {what}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The default spawn goes through `/usr/bin/login`, which may fork the shell
+    /// instead of exec'ing it: the idle shell then leads the foreground group.
+    #[test]
+    fn idle_login_shell_is_not_a_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let (backend, _rx) = Backend::spawn(SpawnOptions {
+            cwd: dir.path().to_path_buf(),
+            env: HashMap::new(),
+            program: None,
+            cursor: Default::default(),
+        })
+        .unwrap();
+        // Wait for the interactive shell to take the terminal.
+        wait_until("shell prompt", || {
+            backend.foreground_pid().is_some_and(|pid| {
+                pid == backend.shell_pid || telarterm_sys::ppid(pid) == Some(backend.shell_pid)
+            })
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            !backend.foreground_is_program(),
+            "idle shell counted as a program"
+        );
+
+        // A real foreground job still counts.
+        backend.write(b"sleep 30\r".as_slice());
+        wait_until("sleep in foreground", || {
+            backend
+                .foreground_pid()
+                .and_then(telarterm_sys::name)
+                .is_some_and(|n| n == "sleep")
+        });
+        assert!(backend.foreground_is_program());
+        backend.terminate();
     }
 }
