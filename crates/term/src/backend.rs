@@ -246,14 +246,20 @@ mod tests {
             cursor: Default::default(),
         })
         .unwrap();
-        // Startup files may briefly run their own foreground jobs, so wait for the
-        // forked login shell to own the terminal. Before the fix it never counted
-        // as idle and this timed out.
+        // Wait for the interactive shell to own the terminal: login's pid when it
+        // execs the shell, or login's child when it forks it. login itself (its
+        // name is unreadable) and startup jobs are not shells, so they never match.
+        // Before the fix the forked shell never counted as idle and this timed out.
+        let is_shell = |pid: u32| {
+            telarterm_sys::name(pid).is_some_and(|n| {
+                matches!(n.trim_start_matches('-'), "zsh" | "bash" | "fish" | "sh")
+            })
+        };
         wait_until("idle login shell not counted as a program", || {
-            backend
-                .foreground_pid()
-                .is_some_and(|pid| telarterm_sys::ppid(pid) == Some(backend.shell_pid))
-                && !backend.foreground_is_program()
+            backend.foreground_pid().is_some_and(|pid| {
+                (pid == backend.shell_pid || telarterm_sys::ppid(pid) == Some(backend.shell_pid))
+                    && is_shell(pid)
+            }) && !backend.foreground_is_program()
         });
 
         // A real foreground job still counts.
