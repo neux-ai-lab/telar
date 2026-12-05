@@ -188,7 +188,7 @@ pub fn scan(targets: &[ScanTarget], registry: &Registry) -> ScanResult {
             .or_else(|| sys::owning_root(lp.pid, &roots));
         // Hide background agent bridges, but keep listeners started by an agent
         // running in a Telar terminal attached to that session.
-        if !should_include_listener(registry, &info, owner) {
+        if !should_include_listener(registry, &info) {
             continue;
         }
         let Some(identity) = sys::identity(lp.pid) else {
@@ -216,8 +216,10 @@ fn is_harness(registry: &Registry, process: &ProcInfo) -> bool {
     registry.match_process(process).is_some()
 }
 
-fn should_include_listener(registry: &Registry, process: &ProcInfo, owner: Option<i64>) -> bool {
-    owner.is_some() || !is_harness(registry, process)
+fn should_include_listener(registry: &Registry, process: &ProcInfo) -> bool {
+    // A server spawned by an agent is a separate child process and remains visible;
+    // the agent CLI's own bridge/control listener is not a user-facing server.
+    !is_harness(registry, process)
 }
 
 #[cfg(test)]
@@ -271,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn agent_session_ports_are_visible_but_background_bridges_are_hidden() {
+    fn agent_process_ports_are_hidden_but_session_servers_are_visible() {
         let registry = Registry::builtin();
         let process = |name: &str, args: &[&str]| ProcInfo {
             pid: 7,
@@ -282,11 +284,9 @@ mod tests {
         let claude = process("claude", &["claude"]);
         let codex = process("node", &["node", "/x/bin/codex.js"]);
         let server = process("node", &["node", "server.js"]);
-        assert!(should_include_listener(&registry, &claude, Some(5)));
-        assert!(should_include_listener(&registry, &codex, Some(5)));
-        assert!(!should_include_listener(&registry, &claude, None));
-        assert!(!should_include_listener(&registry, &codex, None));
-        assert!(should_include_listener(&registry, &server, None));
+        assert!(!should_include_listener(&registry, &claude));
+        assert!(!should_include_listener(&registry, &codex));
+        assert!(should_include_listener(&registry, &server));
     }
     #[test]
     fn process_labels_never_include_secret_arguments() {

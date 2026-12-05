@@ -1,6 +1,28 @@
 //! Ports section; no process or persistence I/O.
 use super::*;
 
+struct PortHoverCard(Vec<String>);
+
+impl gpui::Render for PortHoverCard {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .max_w(px(360.))
+            .px_3()
+            .py(px(8.))
+            .rounded(px(8.))
+            .bg(theme::raised_surface(ui::popover()))
+            .border_1()
+            .border_color(theme::glass(0.12))
+            .shadow_lg()
+            .text_size(px(11.))
+            .text_color(c(ui::text()))
+            .children(self.0.iter().cloned())
+    }
+}
+
 impl Telar {
     fn port_row(
         &self,
@@ -14,6 +36,23 @@ impl Telar {
         let owner = p.owner;
         let command = owner.and_then(|id| self.terms.get(&id)?.running_command.clone());
         let pinfo = p.clone();
+        let mut details = vec![
+            format!("Port: :{port}"),
+            format!("Process: {} (PID {})", p.name, p.pid),
+            format!("Executable: {}", p.cmd),
+        ];
+        if owner.is_some() {
+            details.push(format!("Session: {name}"));
+            if let Some(command) = &command {
+                details.push(format!("Running: {command}"));
+            }
+        } else {
+            details.push("Session: external".into());
+        }
+        if let Some(cwd) = &p.cwd {
+            details.push(format!("Working directory: {}", cwd.display()));
+        }
+        let tooltip_details = details;
         let key = ((p.port as u64) << 32) | p.pid as u64;
         let green = c(ui::green());
         let row = div()
@@ -23,9 +62,9 @@ impl Telar {
             .items_center()
             .gap_2()
             .w_full()
-            .min_h(px(42.))
+            .min_h(px(30.))
             .px_2()
-            .py_1()
+            .py(px(3.))
             .rounded(px(8.))
             .border_1()
             .border_color(if selected {
@@ -56,20 +95,9 @@ impl Telar {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().truncate().child(name))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_family(theme::mono())
-                            .text_size(px(11.))
-                            .text_color(c(ui::muted()))
-                            .child(p.cmd.clone()),
-                    )
-                    .when_some(command, |row, command| {
-                        row.child(tree::running_label(command))
-                    }),
+                    .truncate()
+                    .text_size(px(12.))
+                    .child(name),
             )
             .child(
                 icon_button(("port-kill", key), icons::X, 20.)
@@ -81,6 +109,7 @@ impl Telar {
                     })),
             )
             .child(icon(icons::SQUARE_TERMINAL, 14., c(ui::muted())))
+            .tooltip(move |_, cx| cx.new(|_| PortHoverCard(tooltip_details.clone())).into())
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| match owner {
                     Some(id) => this.show_terminal(id, window, cx),
