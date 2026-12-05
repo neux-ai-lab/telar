@@ -486,6 +486,7 @@ impl Render for Telar {
             .children(self.render_agent_hook_picker(cx))
             .children(self.render_toasts(cx))
             .children(self.render_hook_nudge(cx))
+            .children(self.render_update_nudge(cx))
             .children(self.render_tree_menu(cx))
             .children(self.render_attachments(cx))
             .children(self.render_settings(cx))

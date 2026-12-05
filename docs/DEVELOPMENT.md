@@ -164,6 +164,16 @@ Telar does not replace an existing custom status line.
 See the [macOS release guide](RELEASING.md) for DMG packaging, Homebrew casks,
 and the Developer ID and notarization setup.
 
+Every push to `main` runs `.github/workflows/build-macos.yml`: it builds ad-hoc
+signed arm64 and x86_64 DMGs and replaces the `nightly` prerelease with them and
+a `nightly.json` manifest (`version`, `sha`, `commit_time`, `url`). The app
+embeds its own commit through `crates/app/build.rs` (`TELAR_BUILD_SHA` and
+`TELAR_BUILD_TIME` override git), fetches the manifest with the system `curl`
+five seconds after launch and every six hours, and suggests the download when
+the nightly commit is newer. Builds without git metadata skip the check.
+`TELAR_UPDATE_MANIFEST_URL` points the check at another manifest (for example a
+`file://` path while testing) and `TELAR_NO_UPDATE_CHECK=1` disables it.
+
 ## Validation and safety
 
 Run `scripts/check.sh` for formatting, all-target checks, strict Clippy, unit/integration tests and doctests with the locked dependency graph. For an isolated macOS runtime check:

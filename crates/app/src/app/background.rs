@@ -56,6 +56,53 @@ impl Telar {
         self._tasks.push(task);
     }
 
+    /// Checks the nightly manifest shortly after launch, then every few hours.
+    pub(super) fn start_update_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = crate::update::Build::current() else {
+            return;
+        };
+        if !crate::update::enabled() {
+            return;
+        }
+        let url = crate::update::manifest_url();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let mut wait = crate::update::FIRST_CHECK_AFTER;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = crate::update::CHECK_EVERY;
+                let url = url.clone();
+                let latest = cx
+                    .background_executor()
+                    .spawn(async move { crate::update::fetch(&url) })
+                    .await;
+                let offered = this.update(cx, |t, cx| {
+                    if let Some(latest) = latest {
+                        t.offer_update(current, latest, cx);
+                    }
+                });
+                if offered.is_err() {
+                    break;
+                }
+            }
+        });
+        self._tasks.push(task);
+    }
+
+    fn offer_update(
+        &mut self,
+        current: crate::update::Build,
+        latest: crate::update::Manifest,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = self.store.get(crate::update::DISMISSED_KEY);
+        if crate::update::offer(current, &latest, dismissed.as_deref())
+            && self.update_available.as_ref() != Some(&latest)
+        {
+            self.update_available = Some(latest);
+            cx.notify();
+        }
+    }
+
     pub(super) fn scan_targets(&mut self, cx: &mut Context<Self>) -> Vec<ScanTarget> {
         self.terms
             .iter()

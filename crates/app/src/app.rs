@@ -173,6 +173,8 @@ pub struct Telar {
     pub installing_hook: bool,
     pub pending_hook_nudge: Option<(i64, install::Agent)>,
     pub dismissed_hook_nudges: std::collections::HashSet<(i64, install::Agent)>,
+    /// A newer nightly build the user has not skipped yet.
+    pub update_available: Option<crate::update::Manifest>,
     pub focus: FocusHandle,
     /// cwd -> main repo (None = not in a repo).
     pub repo_of: HashMap<PathBuf, Option<PathBuf>>,
@@ -528,6 +530,7 @@ impl Telar {
             hooks_status: HooksStatus::read(&hook_bin),
             show_hook_picker: false,
             pending_hook_nudge: None,
+            update_available: None,
             dismissed_hook_nudges: std::collections::HashSet::new(),
             installing_hook: false,
             focus: cx.focus_handle(),
@@ -604,6 +607,7 @@ impl Telar {
         this.prune_pasted_images(cx);
         this.start_hook_server(server, events, window, cx);
         this.start_monitor(window, cx);
+        this.start_update_check(window, cx);
         this.activate_workspace(active, window, cx);
         this
     }

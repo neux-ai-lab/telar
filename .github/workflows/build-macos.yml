@@ -1,6 +1,7 @@
 name: macOS main build
 
-# Unsigned (ad-hoc) development DMGs for every commit merged into main.
+# Unsigned (ad-hoc) development DMGs for every commit merged into main, published as
+# the rolling `nightly` prerelease that the in-app update check reads.
 # Public, notarized releases stay in release-macos.yml.
 on:
   push:
@@ -17,6 +18,7 @@ defaults:
 
 concurrency:
   group: macos-main-build-${{ github.ref }}
+  # A newer push supersedes an older build; publishing is short and rarely interrupted.
   cancel-in-progress: true
 
 jobs:
@@ -66,3 +68,45 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  publish:
+    name: Publish nightly prerelease
+    # Only main feeds the in-app update check; manual runs elsewhere stay artifacts.
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: telar-*-macos-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write the update manifest
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          commit_time=$(git show -s --format=%ct HEAD)
+          url="https://github.com/$GITHUB_REPOSITORY/releases/tag/nightly"
+          jq -n --arg version "$version" --arg sha "$SHA" --argjson commit_time "$commit_time" --arg url "$url" \
+            '{version: $version, sha: $sha, commit_time: $commit_time, url: $url}' > dist/nightly.json
+          (cd dist && sha256sum ./*.dmg > SHA256SUMS.txt)
+          cat dist/nightly.json
+
+      - name: Replace the nightly prerelease
+        run: |
+          # The tag moves to every main commit; the release is recreated with it.
+          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
+          gh release create nightly dist/*.dmg dist/SHA256SUMS.txt dist/nightly.json \
+            --prerelease --latest=false --target "$SHA" \
+            --title "Nightly (${SHA::7})" \
+            --notes "Unsigned development build of ${SHA::7} from main. macOS asks for confirmation the first time: right-click Telar and choose Open."

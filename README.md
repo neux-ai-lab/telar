@@ -70,6 +70,7 @@ the agent you want and sign in using its own instructions first.
 | **Command suggestions** | Get suggestions from your history and current project. Press **Tab** to see choices and **→** to fill in the selected suggestion without running it. |
 | **Project ports** | See which local ports are open and which terminals belong to them. |
 | **Appearance** | Use Settings to switch themes, adjust window blur and opacity, and choose a color for each agent type. |
+| **Update notices** | Telar checks the `nightly` release built from `main` and suggests downloading a newer build. Choose **Later** to skip that build. Set `TELAR_NO_UPDATE_CHECK=1` to turn the check off. |
 
 ## Good to know
 
