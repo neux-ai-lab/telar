@@ -746,7 +746,7 @@ impl Telar {
                                 } else {
                                     "Install"
                                 };
-                                d.child(settings_button("hook-install", label).activate(
+                                d.child(settings_button(("hook-install", index), label).activate(
                                     cx,
                                     move |this, w, cx| {
                                         this.confirm_agent_hook(hook_agent, false, w, cx)
@@ -757,12 +757,10 @@ impl Telar {
                                 status != telarterm_hooks::install::Status::NotInstalled,
                                 |d| {
                                     d.child(
-                                        settings_button("hook-uninstall", "Uninstall").activate(
-                                            cx,
-                                            move |this, w, cx| {
+                                        settings_button(("hook-uninstall", index), "Uninstall")
+                                            .activate(cx, move |this, w, cx| {
                                                 this.uninstall_agent_hook(hook_agent, w, cx)
-                                            },
-                                        ),
+                                            }),
                                     )
                                 },
                             )

@@ -150,6 +150,12 @@ impl Telar {
                 }
             }
             ModalKind::OpenPort(port) => self.open_in_browser(port, cx),
+            ModalKind::InstallAgentHook { agent, usage } => {
+                self.execute_agent_hook_install(agent, usage, window, cx)
+            }
+            ModalKind::UninstallAgentHook(agent) => {
+                self.execute_agent_hook_uninstall(agent, window, cx)
+            }
             ModalKind::QuitApp => {
                 self.quit_confirmed = true;
                 cx.quit();
@@ -350,6 +356,8 @@ impl Telar {
             | ModalKind::CloseWorkspace(_)
             | ModalKind::DeleteClosedWorkspace(_)
             | ModalKind::OpenPort(_)
+            | ModalKind::InstallAgentHook { .. }
+            | ModalKind::UninstallAgentHook(_)
             | ModalKind::QuitApp
             | ModalKind::AgentClash { .. }) => {
                 self.modal = Some(Modal { kind, ..modal });
@@ -452,26 +460,18 @@ impl Telar {
             return;
         }
         if self.show_hook_picker {
-            self.close_agent_hook_picker(window, cx);
+            self.show_hook_picker = false;
         }
-        self.installing_hook = true;
-        let hook = self.hook_bin.clone();
-        let path = if usage {
-            install::claude_settings_path()
-        } else {
-            agent.path()
-        };
         let title = if usage {
             "Enable Claude usage metrics?".to_owned()
         } else {
+            let index = install::Agent::ALL
+                .iter()
+                .position(|a| *a == agent)
+                .unwrap_or(0);
             format!(
                 "{} {} hooks?",
-                if self.hooks_status.agents[install::Agent::ALL
-                    .iter()
-                    .position(|a| *a == agent)
-                    .unwrap_or(0)]
-                    == install::Status::UpdateAvailable
-                {
+                if self.hooks_status.agents[index] == install::Status::UpdateAvailable {
                     "Update"
                 } else {
                     "Install"
@@ -479,73 +479,72 @@ impl Telar {
                 agent.label()
             )
         };
-        let mut detail = format!(
-            "Only {} will be configured:\n{}\n\nExisting settings are preserved. An existing file is backed up before writing.",
-            agent.label(),
-            path.display()
-        );
-        if usage {
-            detail.push_str("\nThe status line sends context and quota to Telar only. Existing custom status lines are not changed.");
-        }
-        if agent == install::Agent::Codex {
-            detail.push_str("\nOpen /hooks in Codex to review and trust the new hooks.");
-        }
-        let answer = window.prompt(
-            PromptLevel::Info,
+        self.open_modal(
+            ModalKind::InstallAgentHook { agent, usage },
             &title,
-            Some(&detail),
-            &["Install", "Cancel"],
+            "",
+            "",
+            window,
             cx,
         );
+    }
+
+    fn execute_agent_hook_install(
+        &mut self,
+        agent: install::Agent,
+        usage: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.installing_hook = true;
+        self.focus_active_pane(window, cx);
+        let hook = self.hook_bin.clone();
+        let path = if usage {
+            install::claude_settings_path()
+        } else {
+            agent.path()
+        };
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = if answer.await == Ok(0) {
-                Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            let result = if !hook.is_file() {
-                                Err(anyhow::anyhow!(
-                                    "telar-hook is missing; build or reinstall Telar"
-                                ))
-                            } else if usage {
-                                install::install_claude_usage(&path, &hook)
-                            } else {
-                                agent.install_at(&path, &hook)
-                            };
-                            (result, HooksStatus::read(&hook))
-                        })
-                        .await,
-                )
-            } else {
-                None
-            };
+            let (result, status) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = if !hook.is_file() {
+                        Err(anyhow::anyhow!(
+                            "telar-hook is missing; build or reinstall Telar"
+                        ))
+                    } else if usage {
+                        install::install_claude_usage(&path, &hook)
+                    } else {
+                        agent.install_at(&path, &hook)
+                    };
+                    (result, HooksStatus::read(&hook))
+                })
+                .await;
             let _ = this.update_in(cx, |t, _, cx| {
                 t.installing_hook = false;
-                if let Some((result, status)) = outcome {
-                    t.hooks_status = status;
-                    t.pending_hook_nudge = None;
-                    t.banner = Some(match result {
-                        Ok(install::Outcome::Installed) if agent == install::Agent::Codex => (
-                            false,
-                            "Codex hooks installed. Restart Codex and review them with /hooks."
-                                .into(),
+                t.hooks_status = status;
+                t.pending_hook_nudge = None;
+                t.banner = Some(match result {
+                    Ok(install::Outcome::Installed) if agent == install::Agent::Codex => (
+                        false,
+                        "Codex hooks installed. Restart Codex and review them with /hooks.".into(),
+                    ),
+                    Ok(install::Outcome::Installed) => (
+                        false,
+                        format!(
+                            "{} {} installed. Restart the agent.",
+                            agent.label(),
+                            if usage { "usage metrics" } else { "hooks" }
                         ),
-                        Ok(install::Outcome::Installed) => (
-                            false,
-                            format!(
-                                "{} {} installed. Restart the agent.",
-                                agent.label(),
-                                if usage { "usage metrics" } else { "hooks" }
-                            ),
-                        ),
-                        Ok(install::Outcome::AlreadyInstalled) => {
-                            (false, format!("{} is already configured.", agent.label()))
-                        }
-                        Err(error) => (
-                            true,
-                            format!("Could not configure {}: {error}", agent.label()),
-                        ),
-                    });
-                }
+                    ),
+                    Ok(install::Outcome::AlreadyInstalled) => {
+                        (false, format!("{} is already configured.", agent.label()))
+                    }
+                    Err(error) => (
+                        true,
+                        format!("Could not configure {}: {error}", agent.label()),
+                    ),
+                });
                 cx.notify();
             });
         })
@@ -561,45 +560,48 @@ impl Telar {
         if self.installing_hook {
             return;
         }
-        self.installing_hook = true;
-        let path = agent.path();
-        let hook = self.hook_bin.clone();
-        let answer = window.prompt(
-            PromptLevel::Warning,
+        self.open_modal(
+            ModalKind::UninstallAgentHook(agent),
             &format!("Uninstall {} hooks?", agent.label()),
-            Some("Only Telar-owned hook entries will be removed; your other hooks are preserved."),
-            &["Uninstall", "Cancel"],
+            "",
+            "",
+            window,
             cx,
         );
+    }
+
+    fn execute_agent_hook_uninstall(
+        &mut self,
+        agent: install::Agent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.installing_hook = true;
+        self.focus_active_pane(window, cx);
+        let path = agent.path();
+        let hook = self.hook_bin.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = if answer.await == Ok(0) {
-                Some(
-                    cx.background_executor()
-                        .spawn(async move {
-                            let result = agent.uninstall_at(&path, &hook);
-                            (result, HooksStatus::read(&hook))
-                        })
-                        .await,
-                )
-            } else {
-                None
-            };
+            let (result, status) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = agent.uninstall_at(&path, &hook);
+                    (result, HooksStatus::read(&hook))
+                })
+                .await;
             let _ = this.update_in(cx, |t, _, cx| {
                 t.installing_hook = false;
-                if let Some((result, status)) = result {
-                    t.hooks_status = status;
-                    t.banner = Some(match result {
-                        Ok(true) => (false, format!("{} hooks removed.", agent.label())),
-                        Ok(false) => (
-                            false,
-                            format!("No Telar hooks found for {}.", agent.label()),
-                        ),
-                        Err(err) => (
-                            true,
-                            format!("Could not uninstall {} hooks: {err}", agent.label()),
-                        ),
-                    });
-                }
+                t.hooks_status = status;
+                t.banner = Some(match result {
+                    Ok(true) => (false, format!("{} hooks removed.", agent.label())),
+                    Ok(false) => (
+                        false,
+                        format!("No Telar hooks found for {}.", agent.label()),
+                    ),
+                    Err(err) => (
+                        true,
+                        format!("Could not uninstall {} hooks: {err}", agent.label()),
+                    ),
+                });
                 cx.notify();
             });
         })

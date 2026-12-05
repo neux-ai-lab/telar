@@ -104,6 +104,11 @@ pub enum ModalKind {
     CloseWorkspace(i64),
     DeleteClosedWorkspace(i64),
     OpenPort(u16),
+    InstallAgentHook {
+        agent: install::Agent,
+        usage: bool,
+    },
+    UninstallAgentHook(install::Agent),
     DuplicateWorkspaceName {
         id: i64,
         name: String,
