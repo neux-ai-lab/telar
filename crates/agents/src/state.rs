@@ -294,6 +294,7 @@ impl AgentTracker {
                 matches!(
                     hook,
                     "SessionStart"
+                        | "UserPromptSubmit"
                         | "PreToolUse"
                         | "PostToolUse"
                         | "PermissionRequest"
@@ -580,7 +581,9 @@ impl AgentTracker {
     fn on_codex(&mut self, ev: &Value) -> bool {
         match ev["hook_event_name"].as_str().unwrap_or_default() {
             "SessionStart" => return self.set_state(AgentState::Idle),
-            "PreToolUse" | "PostToolUse" => return self.set_state(AgentState::Running),
+            "UserPromptSubmit" | "PreToolUse" | "PostToolUse" => {
+                return self.set_state(AgentState::Running);
+            }
             "PermissionRequest" => return self.set_state(AgentState::Waiting),
             "Stop" => {
                 self.detail = last_message(ev);
@@ -822,6 +825,18 @@ mod tests {
         );
         assert_eq!(tracker.activity, None);
         assert_eq!(tracker.state, AgentState::Waiting);
+    }
+
+    #[test]
+    fn codex_user_prompt_marks_the_turn_running_before_first_tool_call() {
+        let mut tracker = AgentTracker::default();
+        tracker.on_detect(Some(("codex", 42)));
+        assert_eq!(tracker.state, AgentState::Idle);
+        tracker.on_hook(
+            "codex",
+            &serde_json::json!({"hook_event_name":"UserPromptSubmit", "session_id":"s1"}),
+        );
+        assert_eq!(tracker.state, AgentState::Running);
     }
 
     #[test]

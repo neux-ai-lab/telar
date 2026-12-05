@@ -258,6 +258,7 @@ pub fn install_opencode(plugin: &Path) -> Result<Outcome> {
 
 const CODEX_EVENTS: &[&str] = &[
     "SessionStart",
+    "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
     "PermissionRequest",
