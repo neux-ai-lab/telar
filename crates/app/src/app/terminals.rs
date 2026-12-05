@@ -250,10 +250,15 @@ impl Telar {
         if self.quitting {
             return;
         }
-        let running = self
-            .terms
-            .get(&id)
-            .is_some_and(|entry| entry.view.read(cx).program_running());
+        let running = self.terms.get(&id).is_some_and(|entry| {
+            entry.view.read(cx).program_running()
+                || telarterm_sys::tree(entry.view.read(cx).backend.shell_pid)
+                    .into_iter()
+                    .skip(1)
+                    .any(|pid| {
+                        telarterm_sys::name(pid).is_some_and(|name| !monitor::is_shell(&name))
+                    })
+        }) || self.terminal_port_count(id) > 0;
         if running {
             if self.modal.is_none() {
                 self.open_modal(
@@ -267,6 +272,7 @@ impl Telar {
             }
             return;
         }
+        self.stop_terminal_processes(id, cx);
         self.remove_terminal(id, window, cx);
     }
 
@@ -277,7 +283,46 @@ impl Telar {
         cx: &mut Context<Self>,
     ) {
         self.modal = None;
+        self.stop_terminal_processes(id, cx);
         self.remove_terminal(id, window, cx);
+    }
+
+    pub(crate) fn terminal_port_count(&self, id: i64) -> usize {
+        self.ports
+            .iter()
+            .filter(|port| {
+                port.owner == Some(id)
+                    || self
+                        .port_agent_owners
+                        .get(&(port.port, port.pid))
+                        .is_some_and(|(terminal, _)| *terminal == id)
+            })
+            .count()
+    }
+
+    pub(crate) fn stop_terminal_processes(&self, id: i64, cx: &Context<Self>) {
+        let descendants = self.terms.get(&id).map(|entry| {
+            telarterm_sys::tree(entry.view.read(cx).backend.shell_pid)
+                .into_iter()
+                .skip(1)
+                .filter_map(telarterm_sys::identity)
+                .collect::<Vec<_>>()
+        });
+        if let Some(entry) = self.terms.get(&id) {
+            entry.view.read(cx).backend.terminate();
+        }
+        for identity in descendants.into_iter().flatten() {
+            let _ = telarterm_sys::terminate_process(identity);
+        }
+        for port in self.ports.iter().filter(|port| {
+            port.owner == Some(id)
+                || self
+                    .port_agent_owners
+                    .get(&(port.port, port.pid))
+                    .is_some_and(|(terminal, _)| *terminal == id)
+        }) {
+            let _ = telarterm_sys::terminate_listener(port.identity, port.port);
+        }
     }
 
     fn remove_terminal(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {

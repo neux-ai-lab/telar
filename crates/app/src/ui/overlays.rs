@@ -15,14 +15,22 @@ struct Confirm {
 impl Telar {
     fn confirm_of(&self, kind: &ModalKind) -> Option<Confirm> {
         Some(match kind {
-            ModalKind::CloseTerminal(_) => Confirm {
-                body: "Closing this terminal will stop its running process.".into(),
-                secondary: "Cancel",
-                primary: "Terminate & close",
-                tertiary: None,
-                destructive: true,
-                hint: "Enter to terminate · Esc to cancel",
-            },
+            ModalKind::CloseTerminal(id) => {
+                let ports = self.terminal_port_count(*id);
+                let body = if ports > 0 {
+                    format!("Closing this terminal will stop its running process and {ports} server {}.", if ports == 1 { "port" } else { "ports" })
+                } else {
+                    "Closing this terminal will stop its running process.".into()
+                };
+                Confirm {
+                    body,
+                    secondary: "Cancel",
+                    primary: "Terminate & close",
+                    tertiary: None,
+                    destructive: true,
+                    hint: "Enter to terminate · Esc to cancel",
+                }
+            }
             ModalKind::QuitApp => Confirm {
                 body: "Quitting Telar will terminate these processes.".into(),
                 secondary: "Cancel",
@@ -64,9 +72,19 @@ impl Telar {
                     1 => " One running process will stop.".into(),
                     count => format!(" {count} running processes will stop."),
                 };
+                let ports: usize = workspace
+                    .terminals
+                    .iter()
+                    .map(|id| self.terminal_port_count(*id))
+                    .sum();
+                let ports = if ports == 0 {
+                    String::new()
+                } else {
+                    format!(" {ports} server ports will also be stopped.")
+                };
                 Confirm {
                     body: format!(
-                        "Closing saves its {} terminals (folders, names, and layout) so you can reopen it later.{processes}",
+                        "Closing saves its {} terminals (folders, names, and layout) so you can reopen it later.{processes}{ports}",
                         workspace.terminals.len()
                     ),
                     secondary: "Cancel",

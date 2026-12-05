@@ -255,8 +255,8 @@ impl Telar {
 
     /// Signals every terminal's processes; called once Telar is quitting.
     pub(crate) fn terminate_processes(&self, cx: &mut Context<Self>) {
-        for entry in self.terms.values() {
-            entry.view.read(cx).backend.terminate();
+        for id in self.terms.keys().copied().collect::<Vec<_>>() {
+            self.stop_terminal_processes(id, cx);
         }
     }
 

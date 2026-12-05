@@ -222,6 +222,7 @@ impl Telar {
         self.saved_layouts.remove(&ws.rec.id);
         // Drop the live terminals without deleting their saved records.
         for id in &ws.terminals {
+            self.stop_terminal_processes(*id, cx);
             self.forget_terminal(*id);
         }
         if delete {

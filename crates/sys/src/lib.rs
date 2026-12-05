@@ -299,6 +299,11 @@ pub fn terminate_listener(expected: ProcessIdentity, port: u16) -> std::io::Resu
     signal_if_same(expected, libc::SIGTERM)
 }
 
+/// Sends SIGTERM only if the PID still refers to the captured process identity.
+pub fn terminate_process(expected: ProcessIdentity) -> std::io::Result<()> {
+    signal_if_same(expected, libc::SIGTERM)
+}
+
 fn signal_if_same(expected: ProcessIdentity, signal: i32) -> std::io::Result<()> {
     if identity(expected.pid) != Some(expected) {
         return Err(std::io::Error::other("process identity changed"));
@@ -349,6 +354,17 @@ mod tests {
         assert!(signal_if_same(changed, libc::SIGTERM).is_err());
         assert!(child.try_wait().unwrap().is_none());
         signal_if_same(expected, libc::SIGTERM).unwrap();
+        assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn terminate_process_signals_only_the_captured_process() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let expected = identity(child.id()).unwrap();
+        terminate_process(expected).unwrap();
         assert!(!child.wait().unwrap().success());
     }
 
