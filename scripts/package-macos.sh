@@ -61,7 +61,7 @@ if [[ "$(cat "$bin/.carapace-version" 2>/dev/null || true)" != "$pinned" ]]; the
 fi
 for name in telar telar-hook carapace; do
   install -m 0755 "$bin/$name" "$bundle/Contents/MacOS/$name"
-  lipo -verify_arch "$arch" "$bundle/Contents/MacOS/$name"
+  lipo "$bundle/Contents/MacOS/$name" -verify_arch "$arch"
 done
 install -m 0644 assets/Telar.icns "$bundle/Contents/Resources/Telar.icns"
 install -m 0644 assets/licenses/THIRD_PARTY.md assets/icons/LICENSE-lucide \
