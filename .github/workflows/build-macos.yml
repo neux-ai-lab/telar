@@ -16,16 +16,15 @@ defaults:
   run:
     shell: bash
 
-concurrency:
-  group: macos-main-build-${{ github.ref }}
-  # A newer push supersedes an older build; publishing is short and rarely interrupted.
-  cancel-in-progress: true
-
 jobs:
   build:
     name: Build ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    # A newer push supersedes an older build of the same architecture.
+    concurrency:
+      group: macos-main-build-${{ github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -76,6 +75,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Publishing is never cancelled halfway; a newer run waits for this one.
+    concurrency:
+      group: macos-nightly-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -93,6 +96,7 @@ jobs:
           merge-multiple: true
 
       - name: Write the update manifest
+        id: manifest
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
           commit_time=$(git show -s --format=%ct HEAD)
@@ -101,12 +105,33 @@ jobs:
             '{version: $version, sha: $sha, commit_time: $commit_time, url: $url}' > dist/nightly.json
           (cd dist && sha256sum ./*.dmg > SHA256SUMS.txt)
           cat dist/nightly.json
+          # Never replace a newer nightly with an older run that finished late.
+          if gh release download nightly --pattern nightly.json --output published.json 2>/dev/null \
+            && [ "$(jq -r .commit_time published.json)" -gt "$commit_time" ]; then
+            echo "::notice::The published nightly is newer; skipping."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Replace the nightly prerelease
+      - name: Update the nightly prerelease
+        if: steps.manifest.outputs.skip != 'true'
         run: |
-          # The tag moves to every main commit; the release is recreated with it.
-          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
-          gh release create nightly dist/*.dmg dist/SHA256SUMS.txt dist/nightly.json \
-            --prerelease --latest=false --target "$SHA" \
-            --title "Nightly (${SHA::7})" \
-            --notes "Unsigned development build of ${SHA::7} from main. macOS asks for confirmation the first time: right-click Telar and choose Open."
+          title="Nightly (${SHA::7})"
+          notes="Unsigned development build of ${SHA::7} from main. macOS asks for confirmation the first time: right-click Telar and choose Open."
+          if ! gh release view nightly >/dev/null 2>&1; then
+            gh release create nightly dist/*.dmg dist/SHA256SUMS.txt dist/nightly.json \
+              --prerelease --latest=false --target "$SHA" --title "$title" --notes "$notes"
+            exit 0
+          fi
+          # Update in place so the release and its manifest never disappear: new
+          # DMGs first, then the tag, and the manifest last, once its build exists.
+          gh release upload nightly dist/*.dmg dist/SHA256SUMS.txt --clobber
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/nightly" -f sha="$SHA" -F force=true >/dev/null \
+            || gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/nightly -f sha="$SHA" >/dev/null
+          gh release edit nightly --prerelease --latest=false --title "$title" --notes "$notes"
+          gh release upload nightly dist/nightly.json --clobber
+          # Drop DMGs of older builds (their names carry the commit).
+          keep=$(cd dist && ls ./*.dmg | xargs -n1 basename)
+          gh release view nightly --json assets --jq '.assets[].name | select(endswith(".dmg"))' \
+            | { grep -vxF "$keep" || true; } | while read -r old; do
+                gh release delete-asset nightly "$old" --yes
+              done
