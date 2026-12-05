@@ -9,6 +9,8 @@ struct PortHoverCard {
     pid: u32,
     executable: String,
     session: String,
+    agent: Option<(String, u32)>,
+    shell: Option<String>,
     running: Option<String>,
     cwd: Option<String>,
 }
@@ -75,7 +77,31 @@ impl gpui::Render for PortHoverCard {
                 "Executable",
                 self.executable.clone(),
             ))
-            .child(port_detail(icons::BOT, "Session", self.session.clone()))
+            .child(port_detail(
+                icons::TERMINAL,
+                "Session",
+                self.session.clone(),
+            ))
+            .when_some(self.agent.clone(), |card, (agent, color)| {
+                card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon(icons::BOT, 13., c(color)))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(5.))
+                                .text_size(px(11.5))
+                                .child(div().text_color(c(ui::muted())).child("Agent:"))
+                                .child(div().text_color(c(color)).child(agent)),
+                        ),
+                )
+            })
+            .when_some(self.shell.clone(), |card, shell| {
+                card.child(port_detail(icons::TERMINAL, "Shell", shell))
+            })
             .when_some(self.running.clone(), |card, command| {
                 card.child(port_detail(icons::TERMINAL, "Running", command))
             })
@@ -120,6 +146,19 @@ impl Telar {
         let command = owner.and_then(|id| self.terms.get(&id)?.running_command.clone());
         let pinfo = p.clone();
         let location = port_location(p.cwd.as_deref());
+        let agent = owner.and_then(|id| self.terms.get(&id)).and_then(|entry| {
+            Some((
+                entry.agent_name(&self.registry)?.to_string(),
+                self.agent_color(entry),
+            ))
+        });
+        let shell = owner.and_then(|id| self.terms.get(&id)).and_then(|entry| {
+            entry
+                .shell
+                .as_ref()
+                .map(|context| context.shell.name().to_string())
+        });
+        let is_bash = shell.as_deref() == Some("bash");
         let session = if owner.is_some() {
             name
         } else {
@@ -137,6 +176,8 @@ impl Telar {
                 pid: p.pid,
                 executable: p.cmd.clone(),
                 session: session.clone(),
+                agent: agent.clone(),
+                shell: shell.clone(),
                 running: command.clone(),
                 cwd: p.cwd.as_ref().map(|cwd| cwd.display().to_string()),
             });
@@ -179,14 +220,29 @@ impl Telar {
             .when(selected, |d| d.bg(green.opacity(0.08)))
             .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
             .cursor_pointer()
-            .child(glow_dot(
-                if owner.is_some() {
-                    green
-                } else {
-                    c(ui::faint())
-                },
-                7.,
-            ))
+            .child(
+                div()
+                    .size(px(14.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(is_bash, |d| {
+                        d.child(icon(icons::TERMINAL, 13., c(ui::text2())))
+                    })
+                    .when_some(agent.clone().filter(|_| !is_bash), |d, (_, color)| {
+                        d.child(icon(icons::BOT, 13., c(color)))
+                    })
+                    .when(!is_bash && agent.is_none(), |d| {
+                        d.child(glow_dot(
+                            if owner.is_some() {
+                                green
+                            } else {
+                                c(ui::faint())
+                            },
+                            7.,
+                        ))
+                    }),
+            )
             .child(
                 div()
                     .w(px(46.))
@@ -203,6 +259,17 @@ impl Telar {
                     .text_size(px(12.))
                     .child(location_for_row),
             )
+            .when_some(agent.clone(), |row, (agent, color)| {
+                row.child(
+                    div()
+                        .max_w(px(84.))
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(10.))
+                        .text_color(c(color))
+                        .child(agent),
+                )
+            })
             .child(
                 icon_button(("port-kill", key), icons::X, 20.)
                     .invisible()
