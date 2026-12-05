@@ -29,6 +29,7 @@ Build both executables with `cargo build -p telarterm-app --bins`.
 |---|---|
 | ⌘T | New terminal in the active terminal's directory |
 | ⌘W | Close terminal |
+| ⌘-click × | Close a terminal without confirming; stops what runs in it |
 | ⌘D | Split right (up to 3 panes) |
 | ⌘⇧] / ⌘⇧[ · ⌃Tab | Next / previous tab |
 | ⌘⌥↓ / ⌘⌥↑ | Next / previous workspace |

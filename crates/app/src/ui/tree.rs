@@ -495,9 +495,9 @@ impl Telar {
                         d.child(
                             icon_button(("term-close", first as u64), icons::X, 22.)
                                 .bg(theme::raised_surface(ui::popover()))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
-                                    this.close_terminal(first, window, cx);
+                                    this.close_terminal_clicked(first, ev.modifiers(), window, cx);
                                 })),
                         )
                     }),
@@ -596,9 +596,9 @@ impl Telar {
                 hover_actions("session-row").child(
                     icon_button(("session-close", id as u64), icons::X, 20.)
                         .bg(theme::raised_surface(ui::popover()))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             cx.stop_propagation();
-                            this.close_terminal(id, window, cx);
+                            this.close_terminal_clicked(id, ev.modifiers(), window, cx);
                         })),
                 ),
             )

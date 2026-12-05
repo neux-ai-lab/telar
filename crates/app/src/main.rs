@@ -160,7 +160,8 @@ fn main() -> anyhow::Result<()> {
 
 /// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup;
 /// `type:<text>` types into the composer, `key:<keystroke>` dispatches a key and
-/// `drop:<path>` drops a file on the active pane.
+/// `drop:<path>` drops a file on the active pane, `close_term[:cmd]` clicks the
+/// active terminal's close button (with ⌘).
 fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx: &mut App) {
     let Ok(ops) = std::env::var("TELAR_DEBUG_OPS") else {
         return;
@@ -229,6 +230,17 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                             t.reopen_worktree(std::path::PathBuf::from(path), window, cx)
                         }
                         ("new_ws", name) => t.add_workspace(name, window, cx),
+                        // A close button click on the active terminal; `cmd` holds ⌘.
+                        ("close_term", keys) => {
+                            if let Some(id) = t.active_ws().and_then(|ws| ws.active_terminal()) {
+                                let modifiers = gpui::Modifiers {
+                                    platform: keys == "cmd",
+                                    ..Default::default()
+                                };
+                                t.close_terminal_clicked(id, modifiers, window, cx);
+                            }
+                            println!("close_term modal={}", t.modal.is_some());
+                        }
                         ("close", _) => t.do_close_workspace(t.active, false, window, cx),
                         ("delete", _) => t.do_close_workspace(t.active, true, window, cx),
                         ("reopen", name) => {
