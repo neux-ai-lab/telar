@@ -312,9 +312,7 @@ impl Telar {
                     .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
             )
             .child(
-                button("commands-settings", "")
-                    .flex_shrink_0()
-                    .child(icon(icons::SETTINGS, 14., c(ui::text2())))
+                icon_button("commands-settings", icons::SETTINGS, 30.)
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
             )
     }
