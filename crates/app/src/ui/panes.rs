@@ -73,24 +73,21 @@ impl Telar {
                 .border_color(green.opacity(0.22))
                 .text_size(px(12.))
                 .child(dot(green, 7.))
-                .child("Serving on")
-                .child(
-                    div()
-                        .id("port-link")
-                        .font_family(theme::mono())
-                        .text_color(c(ui::blue()))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(c(0xc4d9ff)))
-                        .child(format!("localhost:{port}"))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.open_in_browser(port, cx)),
-                        ),
-                )
+                .child(format!("Server activo en localhost:{port}"))
                 .child(div().flex_1())
                 .child(
                     div()
-                        .text_color(c(ui::muted()))
-                        .child("This session lives in Ports"),
+                        .id("open-port-in-browser")
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_color(c(ui::blue()))
+                        .hover(|style| style.bg(green.opacity(0.12)))
+                        .child("Abrir en la web ↗")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.open_in_browser(port, cx)),
+                        ),
                 ),
         )
     }

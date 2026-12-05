@@ -155,6 +155,7 @@ impl Telar {
         let owner = p.owner;
         let owner_entry = owner.and_then(|id| self.terms.get(&id));
         let agent_entry = self.agent_for_port(p);
+        let terminal_target = owner.or_else(|| agent_entry.as_ref().map(|(id, _)| *id));
         let source_entry =
             owner_entry.or_else(|| agent_entry.as_ref().and_then(|(id, _)| self.terms.get(id)));
         let command = source_entry.and_then(|entry| entry.running_command.clone());
@@ -296,7 +297,11 @@ impl Telar {
                 set_port_hover(this, &hover_key, *hovered, cx)
             }))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.open_port_modal(port, window, cx)
+                if let Some(terminal) = terminal_target {
+                    this.show_terminal(terminal, window, cx);
+                } else {
+                    this.open_port_modal(port, window, cx);
+                }
             }));
         self.reorder_row(
             row,

@@ -68,9 +68,9 @@ pub struct Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowBlur {
-    #[default]
     FollowTheme,
     On,
+    #[default]
     Off,
 }
 
@@ -109,7 +109,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             active: GHOSTTY.into(),
-            blur: WindowBlur::default(),
+            blur: WindowBlur::Off,
             blur_radius: 20,
             window_opacity: 82,
             imported: vec![],
@@ -135,12 +135,16 @@ impl Preferences {
 
     fn decode(value: &str) -> serde_json::Result<Self> {
         let json: serde_json::Value = serde_json::from_str(value)?;
+        let legacy_blur_missing = json.get("blur").is_none();
         let legacy = json
             .get("window_opacity")
             .is_none()
             .then(|| json.get("blur_amount").and_then(serde_json::Value::as_u64))
             .flatten();
         let mut prefs: Self = serde_json::from_value(json)?;
+        if legacy_blur_missing {
+            prefs.blur = WindowBlur::FollowTheme;
+        }
         if prefs.active == DEFAULT {
             prefs.active = GHOSTTY.into();
         }
@@ -184,7 +188,7 @@ impl Preferences {
     pub fn resolve(&self, baseline: &Config, builtins: &[Theme]) -> Effective {
         let mut config = baseline.clone();
         config.background = Rgb(0x16, 0x18, 0x20);
-        config.background_opacity = 0.55;
+        config.background_opacity = 1.0;
         let mut result = Effective {
             config,
             accent: None,
@@ -505,6 +509,7 @@ mod tests {
     fn window_blur_is_independent_and_old_preferences_follow_theme() {
         let catalog = builtins();
         let baseline = Config::default();
+        assert_eq!(Preferences::default().blur, WindowBlur::Off);
         let mut prefs = Preferences::decode(r#"{"active":"telar:default"}"#).unwrap();
         assert_eq!(prefs.blur, WindowBlur::FollowTheme);
         assert_eq!(prefs.active, GHOSTTY);

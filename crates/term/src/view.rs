@@ -417,13 +417,27 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _ev: &MouseUpEvent, _w: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, ev: &MouseUpEvent, _w: &mut Window, cx: &mut Context<Self>) {
         self.selecting = false;
-        {
+        let (point, _) = self.grid_point(ev.position);
+        let clicked = {
             let mut term = self.backend.term.lock();
-            if term.selection.as_ref().is_some_and(|s| s.is_empty()) {
+            let clicked = term.selection.as_ref().is_some_and(|s| s.is_empty());
+            if clicked {
                 term.selection = None;
             }
+            clicked
+                .then(|| {
+                    let row = &term.grid()[point.line];
+                    let line: String = row.into_iter().map(|cell| cell.c).collect();
+                    url_at_column(&line, point.column.0)
+                })
+                .flatten()
+        };
+        if let Some(url) = clicked {
+            std::thread::spawn(move || {
+                let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+            });
         }
         if self.style.copy_on_select {
             self.copy(cx);
@@ -478,6 +492,43 @@ impl TerminalView {
             as usize)
             .min(size.rows.saturating_sub(1));
         (col, row)
+    }
+}
+
+fn url_at_column(line: &str, column: usize) -> Option<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut start = column.min(chars.len());
+    let mut end = start;
+    let is_url_char = |ch: char| !ch.is_whitespace() && !ch.is_control();
+    while start > 0 && is_url_char(chars[start - 1]) {
+        start -= 1;
+    }
+    while end < chars.len() && is_url_char(chars[end]) {
+        end += 1;
+    }
+    let candidate: String = chars[start..end].iter().collect();
+    let candidate = candidate.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+    (candidate.starts_with("https://") || candidate.starts_with("http://"))
+        .then(|| candidate.to_string())
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::url_at_column;
+
+    #[test]
+    fn clicked_http_urls_open_without_trailing_punctuation() {
+        let line = "Visit https://example.com/path, then continue";
+        let col = line.find("example").unwrap();
+        assert_eq!(
+            url_at_column(line, col).as_deref(),
+            Some("https://example.com/path")
+        );
+    }
+
+    #[test]
+    fn arbitrary_terminal_text_is_not_opened() {
+        assert_eq!(url_at_column("run server.js", 5), None);
     }
 }
 
