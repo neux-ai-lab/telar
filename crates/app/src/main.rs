@@ -125,15 +125,11 @@ pub fn run() -> anyhow::Result<()> {
                     focus: !hidden,
                     titlebar: Some(TitlebarOptions {
                         title: Some("Telar".into()),
-                        appears_transparent: true,
+                        appears_transparent: false,
                         traffic_light_position: Some(point(px(14.), px(14.))),
                     }),
                     window_min_size: Some(size(px(960.), px(560.))),
-                    window_background: if config.background_opacity < 1.0 {
-                        WindowBackgroundAppearance::Blurred
-                    } else {
-                        WindowBackgroundAppearance::Opaque
-                    },
+                    window_background: WindowBackgroundAppearance::Opaque,
                     ..Default::default()
                 },
                 |window, cx| {

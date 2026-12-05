@@ -201,7 +201,9 @@ impl Preferences {
                 result.error = Some("No Ghostty configuration found. Using Telar Default.".into());
             } else {
                 Palette::from_config(&ghostty).apply(&mut result.config);
-                result.config.background_opacity = ghostty.background_opacity;
+                // The primary theme keeps its Ghostty colors but never inherits
+                // Ghostty's transparent background or native blur.
+                result.config.background_opacity = 1.0;
                 result.is_default = false;
             }
         } else if let Some(theme) = builtins
@@ -506,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn window_blur_is_independent_and_old_preferences_follow_theme() {
+    fn primary_theme_is_opaque_and_legacy_blur_preference_is_preserved() {
         let catalog = builtins();
         let baseline = Config::default();
         assert_eq!(Preferences::default().blur, WindowBlur::Off);
@@ -515,7 +517,7 @@ mod tests {
         assert_eq!(prefs.active, GHOSTTY);
         assert_eq!(
             prefs.resolve(&baseline, &catalog).config.background_opacity,
-            Config::load().background_opacity
+            1.0
         );
 
         prefs.blur = WindowBlur::On;
