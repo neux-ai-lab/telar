@@ -1,0 +1,68 @@
+name: macOS main build
+
+# Unsigned (ad-hoc) development DMGs for every commit merged into main.
+# Public, notarized releases stay in release-macos.yml.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: macos-main-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    env:
+      CARGO_BUILD_JOBS: "2"
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Name the build
+        id: tag
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          test -n "$version"
+          printf 'value=v%s-main.%s\n' "$version" "${SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build locked release binaries
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --workspace --bins --release --locked
+          bash scripts/fetch-carapace.sh target/release
+
+      - name: Make ad-hoc DMG
+        run: bash scripts/package-macos.sh "${{ steps.tag.outputs.value }}" dist target/release
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: telar-${{ steps.tag.outputs.value }}-macos-${{ matrix.arch }}
+          path: dist/*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
