@@ -497,6 +497,11 @@ impl TerminalView {
 
 fn url_at_column(line: &str, column: usize) -> Option<String> {
     let chars: Vec<char> = line.chars().collect();
+    let range = url_range_at_column(&chars, column)?;
+    Some(chars[range].iter().collect())
+}
+
+fn url_range_at_column(chars: &[char], column: usize) -> Option<std::ops::Range<usize>> {
     let mut start = column.min(chars.len());
     let mut end = start;
     let is_url_char = |ch: char| !ch.is_whitespace() && !ch.is_control();
@@ -508,13 +513,31 @@ fn url_at_column(line: &str, column: usize) -> Option<String> {
     }
     let candidate: String = chars[start..end].iter().collect();
     let candidate = candidate.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
-    (candidate.starts_with("https://") || candidate.starts_with("http://"))
-        .then(|| candidate.to_string())
+    if !(candidate.starts_with("https://") || candidate.starts_with("http://")) {
+        return None;
+    }
+    let end = start + candidate.chars().count();
+    (column >= start && column < end).then_some(start..end)
+}
+
+fn linked_url_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut ranges = Vec::new();
+    let mut column = 0;
+    while column < chars.len() {
+        if let Some(range) = url_range_at_column(&chars, column) {
+            column = range.end;
+            ranges.push(range);
+        } else {
+            column += 1;
+        }
+    }
+    ranges
 }
 
 #[cfg(test)]
 mod url_tests {
-    use super::url_at_column;
+    use super::{linked_url_ranges, url_at_column};
 
     #[test]
     fn clicked_http_urls_open_without_trailing_punctuation() {
@@ -529,6 +552,11 @@ mod url_tests {
     #[test]
     fn arbitrary_terminal_text_is_not_opened() {
         assert_eq!(url_at_column("run server.js", 5), None);
+    }
+
+    #[test]
+    fn visible_link_ranges_exclude_trailing_punctuation() {
+        assert_eq!(linked_url_ranges("See https://example.com/test!")[0], 4..28);
     }
 }
 
@@ -766,6 +794,9 @@ fn paint_grid(
 
     for (r, cells) in rows.iter_mut().enumerate() {
         let y = g.origin.y + lh * r as f32;
+        let line_text: String = cells.iter().map(|cell| cell.c).collect();
+        let linked = linked_url_ranges(&line_text);
+        let is_link = |column: usize| linked.iter().any(|range| range.contains(&column));
 
         // Block cursor: invert the cell under it before painting.
         if block_cursor
@@ -806,6 +837,7 @@ fn paint_grid(
                 continue;
             }
             let start = c;
+            let link_start = is_link(start);
             let mut text = String::new();
             let style_mask = Flags::BOLD | Flags::ITALIC | Flags::UNDERLINE | Flags::STRIKEOUT;
             while c < cells.len() {
@@ -819,7 +851,8 @@ fn paint_grid(
                 if c > start
                     && (!rgb_eq(cell.fg, first.fg)
                         || (cell.flags & style_mask) != (first.flags & style_mask)
-                        || cell.flags.contains(Flags::WIDE_CHAR))
+                        || cell.flags.contains(Flags::WIDE_CHAR)
+                        || is_link(c) != link_start)
                 {
                     break;
                 }
@@ -846,14 +879,13 @@ fn paint_grid(
                 font,
                 color,
                 background_color: None,
-                underline: first
-                    .flags
-                    .contains(Flags::UNDERLINE)
-                    .then(|| UnderlineStyle {
+                underline: (first.flags.contains(Flags::UNDERLINE) || link_start).then(|| {
+                    UnderlineStyle {
                         thickness: px(1.),
                         color: Some(color),
                         wavy: false,
-                    }),
+                    }
+                }),
                 strikethrough: first
                     .flags
                     .contains(Flags::STRIKEOUT)
