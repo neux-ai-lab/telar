@@ -448,10 +448,12 @@ impl Telar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.installing_hook || !self.show_hook_picker {
+        if self.installing_hook {
             return;
         }
-        self.close_agent_hook_picker(window, cx);
+        if self.show_hook_picker {
+            self.close_agent_hook_picker(window, cx);
+        }
         self.installing_hook = true;
         let hook = self.hook_bin.clone();
         let path = if usage {
@@ -462,7 +464,20 @@ impl Telar {
         let title = if usage {
             "Enable Claude usage metrics?".to_owned()
         } else {
-            format!("Install {} hooks?", agent.label())
+            format!(
+                "{} {} hooks?",
+                if self.hooks_status.agents[install::Agent::ALL
+                    .iter()
+                    .position(|a| *a == agent)
+                    .unwrap_or(0)]
+                    == install::Status::UpdateAvailable
+                {
+                    "Update"
+                } else {
+                    "Install"
+                },
+                agent.label()
+            )
         };
         let mut detail = format!(
             "Only {} will be configured:\n{}\n\nExisting settings are preserved. An existing file is backed up before writing.",
@@ -507,6 +522,7 @@ impl Telar {
                 t.installing_hook = false;
                 if let Some((result, status)) = outcome {
                     t.hooks_status = status;
+                    t.pending_hook_nudge = None;
                     t.banner = Some(match result {
                         Ok(install::Outcome::Installed) if agent == install::Agent::Codex => (
                             false,
@@ -527,6 +543,60 @@ impl Telar {
                         Err(error) => (
                             true,
                             format!("Could not configure {}: {error}", agent.label()),
+                        ),
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn uninstall_agent_hook(
+        &mut self,
+        agent: install::Agent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.installing_hook {
+            return;
+        }
+        self.installing_hook = true;
+        let path = agent.path();
+        let hook = self.hook_bin.clone();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Uninstall {} hooks?", agent.label()),
+            Some("Only Telar-owned hook entries will be removed; your other hooks are preserved."),
+            &["Uninstall", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let result = if answer.await == Ok(0) {
+                Some(
+                    cx.background_executor()
+                        .spawn(async move {
+                            let result = agent.uninstall_at(&path, &hook);
+                            (result, HooksStatus::read(&hook))
+                        })
+                        .await,
+                )
+            } else {
+                None
+            };
+            let _ = this.update_in(cx, |t, _, cx| {
+                t.installing_hook = false;
+                if let Some((result, status)) = result {
+                    t.hooks_status = status;
+                    t.banner = Some(match result {
+                        Ok(true) => (false, format!("{} hooks removed.", agent.label())),
+                        Ok(false) => (
+                            false,
+                            format!("No Telar hooks found for {}.", agent.label()),
+                        ),
+                        Err(err) => (
+                            true,
+                            format!("Could not uninstall {} hooks: {err}", agent.label()),
                         ),
                     });
                 }

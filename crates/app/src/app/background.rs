@@ -79,6 +79,7 @@ impl Telar {
         let focused_term = self.focused_terminal(window, cx);
         let window_active = window.is_window_active();
         let mut transitions = vec![];
+        let mut hook_candidates = Vec::new();
         for (id, scan) in result.terms {
             let Some(entry) = self.terms.get_mut(&id) else {
                 continue;
@@ -90,6 +91,22 @@ impl Telar {
             entry
                 .tracker
                 .on_detect(detected.as_ref().map(|(i, p)| (i.as_str(), *p)));
+            if let Some(agent) = entry.tracker.agent_id.as_deref().and_then(|id| match id {
+                "claude" => Some(install::Agent::Claude),
+                "codex" => Some(install::Agent::Codex),
+                "opencode" => Some(install::Agent::OpenCode),
+                _ => None,
+            }) {
+                if self.hooks_status.agents[install::Agent::ALL
+                    .iter()
+                    .position(|a| *a == agent)
+                    .unwrap_or(0)]
+                    != install::Status::Installed
+                    && !self.dismissed_hook_nudges.contains(&(id, agent))
+                {
+                    hook_candidates.push((id, agent));
+                }
+            }
             entry.fg = scan.fg.into_iter().next();
             entry.agent_cwd = scan.agent_cwd;
             entry.running_command = scan.running_command;
@@ -124,6 +141,9 @@ impl Telar {
                     }
                 }
             }
+        }
+        if self.pending_hook_nudge.is_none() {
+            self.pending_hook_nudge = hook_candidates.into_iter().next();
         }
         self.update_port_agent_owners(&result.ports, cx);
         self.refresh_agent_usage();

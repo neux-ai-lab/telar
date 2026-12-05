@@ -703,6 +703,74 @@ impl Telar {
             .gap_2()
             .child(
                 div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Agent hooks"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(c(ui::muted()))
+                    .child("Install, update, or remove Telar integrations for each coding agent."),
+            )
+            .children(
+                telarterm_hooks::install::Agent::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, hook_agent)| {
+                        let status = self.hooks_status.agents[index];
+                        let status_text = match status {
+                            telarterm_hooks::install::Status::NotInstalled => "Not installed",
+                            telarterm_hooks::install::Status::Installed => "Installed",
+                            telarterm_hooks::install::Status::UpdateAvailable => "Update available",
+                        };
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .p_2()
+                            .rounded(px(8.))
+                            .bg(theme::glass(0.05))
+                            .child(div().flex_1().child(hook_agent.label()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(c(ui::muted()))
+                                    .child(status_text),
+                            )
+                            .when(status != telarterm_hooks::install::Status::Installed, |d| {
+                                let label = if status
+                                    == telarterm_hooks::install::Status::UpdateAvailable
+                                {
+                                    "Update"
+                                } else {
+                                    "Install"
+                                };
+                                d.child(settings_button("hook-install", label).activate(
+                                    cx,
+                                    move |this, w, cx| {
+                                        this.confirm_agent_hook(hook_agent, false, w, cx)
+                                    },
+                                ))
+                            })
+                            .when(
+                                status != telarterm_hooks::install::Status::NotInstalled,
+                                |d| {
+                                    d.child(
+                                        settings_button("hook-uninstall", "Uninstall").activate(
+                                            cx,
+                                            move |this, w, cx| {
+                                                this.uninstall_agent_hook(hook_agent, w, cx)
+                                            },
+                                        ),
+                                    )
+                                },
+                            )
+                    }),
+            )
+            .child(div().h(px(1.)).my_1().bg(theme::glass(0.12)))
+            .child(
+                div()
                     .text_sm()
                     .text_color(c(ui::muted()))
                     .child("Agent colors identify a type across all workspaces."),

@@ -265,7 +265,7 @@ const CODEX_EVENTS: &[&str] = &[
     "SessionEnd",
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
     Claude,
     Codex,
@@ -344,6 +344,129 @@ impl Agent {
             Self::OpenCode => install_opencode(path),
         }
     }
+
+    /// Remove only Telar-owned configuration, preserving user hooks.
+    pub fn uninstall_at(self, path: &Path, hook: &Path) -> Result<bool> {
+        match self {
+            Self::OpenCode => {
+                let Ok(source) = std::fs::read_to_string(path) else {
+                    return Ok(false);
+                };
+                if !source.starts_with(OPENCODE_HEADER) {
+                    return Ok(false);
+                }
+                backup(path)?;
+                std::fs::remove_file(path)?;
+                Ok(true)
+            }
+            Self::Claude => {
+                let old = read_optional(path)?;
+                if old.trim().is_empty() {
+                    return Ok(false);
+                }
+                let mut root = parse_json(&old)?;
+                let mut changed = remove_json_hooks(&mut root, CLAUDE_EVENTS);
+                if let Some(line) = root.get("statusLine").and_then(|v| v["command"].as_str()) {
+                    if let Some(wrapped) = parse_statusline(line) {
+                        let object = root
+                            .as_object_mut()
+                            .context("settings.json is not an object")?;
+                        if let Some(user) = wrapped {
+                            object.insert(
+                                "statusLine".into(),
+                                json!({"type":"command","command":user}),
+                            );
+                        } else {
+                            object.remove("statusLine");
+                        }
+                        changed = true;
+                    }
+                }
+                if changed {
+                    write_config(path, &(serde_json::to_string_pretty(&root)? + "\n"))?;
+                }
+                let _ = hook;
+                Ok(changed)
+            }
+            Self::Codex if path.extension().is_some_and(|e| e == "toml") => {
+                let old = read_optional(path)?;
+                let mut doc: toml_edit::DocumentMut = old.parse().context("invalid config.toml")?;
+                let mut changed = false;
+                if let Some(hooks) = doc.get_mut("hooks").and_then(toml_edit::Item::as_table_mut) {
+                    for event in CODEX_EVENTS {
+                        if let Some(groups) = hooks
+                            .get_mut(event)
+                            .and_then(toml_edit::Item::as_array_of_tables_mut)
+                        {
+                            for group in groups.iter_mut() {
+                                if let Some(entries) = group
+                                    .get_mut("hooks")
+                                    .and_then(toml_edit::Item::as_array_of_tables_mut)
+                                {
+                                    let before = entries.len();
+                                    entries.retain(|entry| {
+                                        !entry
+                                            .get("command")
+                                            .and_then(toml_edit::Item::as_str)
+                                            .is_some_and(|s| s.contains(MARKER))
+                                    });
+                                    changed |= before != entries.len();
+                                }
+                            }
+                        }
+                    }
+                }
+                if changed {
+                    write_config(path, &doc.to_string())?;
+                }
+                let _ = hook;
+                Ok(changed)
+            }
+            Self::Codex => {
+                let old = read_optional(path)?;
+                if old.trim().is_empty() {
+                    return Ok(false);
+                }
+                let mut root = parse_json(&old)?;
+                let changed = remove_json_hooks(&mut root, CODEX_EVENTS);
+                if changed {
+                    write_config(path, &(serde_json::to_string_pretty(&root)? + "\n"))?;
+                }
+                let _ = hook;
+                Ok(changed)
+            }
+        }
+    }
+}
+
+fn remove_json_hooks(root: &mut Value, events: &[&str]) -> bool {
+    let mut changed = false;
+    let Some(hooks) = root.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    for event in events {
+        if let Some(groups) = hooks.get_mut(*event).and_then(Value::as_array_mut) {
+            for group in groups.iter_mut() {
+                if let Some(entries) = group["hooks"].as_array_mut() {
+                    let before = entries.len();
+                    entries.retain(|entry| {
+                        !entry["command"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(MARKER))
+                    });
+                    changed |= before != entries.len();
+                }
+            }
+            groups.retain(|group| group["hooks"].as_array().is_none_or(|a| !a.is_empty()));
+            if groups.is_empty() {
+                hooks.remove(*event);
+            }
+        }
+    }
+    if hooks.is_empty() {
+        root.as_object_mut().unwrap().remove("hooks");
+    }
+    changed
 }
 
 fn command(hook: &Path, source: &str) -> String {
@@ -688,6 +811,46 @@ mod tests {
         assert_eq!(
             install_claude(&p, Path::new("/opt/telar-hook")).unwrap(),
             Outcome::AlreadyInstalled
+        );
+    }
+
+    #[test]
+    fn uninstall_claude_removes_only_telar_hook_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let hook = Path::new("/opt/telar-hook");
+        install_claude(&path, hook).unwrap();
+        let mut root: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        root["hooks"]["Stop"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"hooks":[{"type":"command","command":"custom.sh"}]}));
+        std::fs::write(&path, serde_json::to_vec_pretty(&root).unwrap()).unwrap();
+        assert!(Agent::Claude.uninstall_at(&path, hook).unwrap());
+        let after: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(
+            after["hooks"]["Stop"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|group| group["hooks"][0]["command"] == "custom.sh")
+        );
+        assert!(path.with_extension("json.telar-backup").exists());
+    }
+
+    #[test]
+    fn uninstall_opencode_never_deletes_an_unowned_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plugin.js");
+        std::fs::write(&path, "export const Other = 1").unwrap();
+        assert!(
+            !Agent::OpenCode
+                .uninstall_at(&path, Path::new("/unused"))
+                .unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "export const Other = 1"
         );
     }
 

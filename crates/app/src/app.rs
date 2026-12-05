@@ -166,6 +166,8 @@ pub struct Telar {
     pub hooks_status: HooksStatus,
     pub show_hook_picker: bool,
     pub installing_hook: bool,
+    pub pending_hook_nudge: Option<(i64, install::Agent)>,
+    pub dismissed_hook_nudges: std::collections::HashSet<(i64, install::Agent)>,
     pub focus: FocusHandle,
     /// cwd -> main repo (None = not in a repo).
     pub repo_of: HashMap<PathBuf, Option<PathBuf>>,
@@ -520,6 +522,8 @@ impl Telar {
             banner: None,
             hooks_status: HooksStatus::read(&hook_bin),
             show_hook_picker: false,
+            pending_hook_nudge: None,
+            dismissed_hook_nudges: std::collections::HashSet::new(),
             installing_hook: false,
             focus: cx.focus_handle(),
             closed,
