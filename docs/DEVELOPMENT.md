@@ -29,6 +29,7 @@ Build both executables with `cargo build -p telarterm-app --bins`.
 |---|---|
 | ⌘T | New terminal in the active terminal's directory |
 | ⌘W | Close terminal |
+| ⌘-click × | Close a terminal without confirming; stops what runs in it |
 | ⌘D | Split right (up to 3 panes) |
 | ⌘⇧] / ⌘⇧[ · ⌃Tab | Next / previous tab |
 | ⌘⌥↓ / ⌘⌥↑ | Next / previous workspace |
@@ -85,8 +86,10 @@ For isolated runtime smoke checks, use a temporary `TELAR_DATA_DIR`, `TELAR_TEST
 
 Open **Telar → Settings…** (⌘,) or search for Settings in the command palette.
 Themes apply immediately to the terminal and app UI without restarting shells.
-**Telar Default** retains the existing glass tint and Ghostty-derived terminal
-colors. **Current Ghostty** reads the effective Ghostty palette and opacity on
+**Telar Default** uses Ghostty-derived terminal colors on a solid background
+(`#161820` without a Ghostty configuration); it never inherits Ghostty's
+transparency, so choose **Window blur → Custom** for a translucent window.
+**Current Ghostty** reads the effective Ghostty palette on
 selection and startup, including configured colors and includes. Telar does
 not write Ghostty configuration or import its keybindings. Choosing a theme
 does not change the baseline font, padding, shell, or clipboard behavior.
@@ -162,6 +165,22 @@ Telar does not replace an existing custom status line.
 
 See the [macOS release guide](RELEASING.md) for DMG packaging, Homebrew casks,
 and the Developer ID and notarization setup.
+
+Every push to `main` runs `.github/workflows/build-macos.yml`: it builds ad-hoc
+signed arm64 and x86_64 DMGs and updates the `nightly` prerelease in place (new
+DMGs, then the tag, then the `nightly.json` manifest with `version`, `sha`,
+`commit_time` and `url`), so the release never disappears. Publishing is never
+cancelled halfway, and a run never replaces a newer nightly.
+
+The app embeds its own commit through `crates/app/build.rs` (`TELAR_BUILD_SHA`
+and `TELAR_BUILD_TIME` override git; invalid values are ignored with a build
+warning). It fetches the manifest with the system `curl` five seconds after
+launch and every six hours, or 15 minutes after a failed check, which is logged
+to stderr. When the nightly commit is newer, a card offers **Download** (not
+offered again until the next launch) and **Later** (skips that build). Builds
+without git metadata skip the check. `TELAR_UPDATE_MANIFEST_URL` points the check
+at another manifest (for example a `file://` path while testing), and
+`TELAR_NO_UPDATE_CHECK=1` (or `true`, `yes`, `on`) disables it.
 
 ## Validation and safety
 

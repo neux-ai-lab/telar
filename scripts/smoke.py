@@ -6,6 +6,9 @@ Hidden windows test PTY/state/persistence, not visual correctness or performance
 """
 import json
 import os
+import queue
+import secrets
+import threading
 from pathlib import Path
 import sqlite3
 import socket
@@ -179,6 +182,65 @@ def check_custom_blur():
     print("PASS: independent native blur radius and opacity, preserved across theme switch and restart")
 
 
+def check_cmd_close():
+    """A plain click on × asks first; ⌘-click closes and stops the job."""
+
+    def sleeping(marker):
+        out = subprocess.run(["ps", "-axo", "command="], text=True, capture_output=True).stdout
+        return any(line.split() == ["sleep", marker] for line in out.splitlines())
+
+    def launch(ops):
+        # A per-run duration marks this run's job, so stray `sleep`s never match.
+        marker = str(100000 + secrets.randbelow(900000))
+        with tempfile.TemporaryDirectory(prefix="telar-close-", dir="/tmp") as directory, \
+                tempfile.TemporaryFile("w+") as stderr:
+            env = dict(os.environ, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
+                       TELAR_NO_UPDATE_CHECK="1", TELAR_DUMP_AFTER="6000",
+                       TELAR_DEBUG_OPS=",".join(["split", f"input:sleep {marker}", *ops]))
+            env.pop("TELAR_AUTORUN", None)
+            # stderr goes to a file so a chatty app can never fill a pipe and stall.
+            process = subprocess.Popen([str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
+                                       text=True, stdout=subprocess.PIPE, stderr=stderr)
+            lines = queue.Queue()
+            threading.Thread(target=lambda: [lines.put(l) for l in process.stdout] + [lines.put(None)],
+                             daemon=True).start()
+            output, alive_after_close = [], None
+            deadline = time.monotonic() + 30
+            try:
+                while True:
+                    remaining = deadline - time.monotonic()
+                    assert remaining > 0, "App did not exit: " + "".join(output)
+                    try:
+                        line = lines.get(timeout=remaining)
+                    except queue.Empty:
+                        continue
+                    if line is None:
+                        break
+                    output.append(line)
+                    if line.startswith("close_term") and alive_after_close is None and ops[-1].endswith(":cmd"):
+                        time.sleep(1)  # Let SIGTERM land while the app keeps running.
+                        alive_after_close = sleeping(marker)
+                process.wait(timeout=max(deadline - time.monotonic(), 1))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
+            stderr.seek(0)
+            assert process.returncode == 0, stderr.read()
+            assert not sleeping(marker), "The job outlived the app"
+            return "".join(output), alive_after_close
+
+    asked, _ = launch(["close_term"])
+    assert "close_term modal=true" in asked, asked
+    assert "terms=[1, 2]" in asked, asked
+    forced, alive = launch(["close_term", "close_term:cmd"])
+    assert forced.count("close_term modal=") == 2, forced
+    assert "close_term modal=false" in forced.split("close_term modal=true", 1)[1], forced
+    assert "terms=[1] " in forced, forced
+    assert alive is False, "⌘-close left the foreground job running"
+    print("PASS: × asks before terminating; ⌘-click dismisses the dialog, closes the terminal and stops its job")
+
+
 def main():
     # Keep Unix socket paths short even on macOS with a long default TMPDIR.
     with tempfile.TemporaryDirectory(prefix="telar-smoke-", dir="/tmp") as directory:
@@ -224,3 +286,4 @@ if __name__ == "__main__":
     check_appearance()
     check_settings_keyboard()
     check_custom_blur()
+    check_cmd_close()

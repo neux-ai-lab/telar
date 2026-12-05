@@ -260,11 +260,7 @@ impl TerminalView {
 
     /// A program other than the shell owns the terminal (a TUI, an agent, a server…).
     pub fn program_running(&self) -> bool {
-        self.mode().contains(TermMode::ALT_SCREEN)
-            || self
-                .backend
-                .foreground_pid()
-                .is_some_and(|pid| pid != self.backend.shell_pid)
+        self.mode().contains(TermMode::ALT_SCREEN) || self.backend.foreground_is_program()
     }
 
     pub fn set_input_locked(&mut self, locked: bool, cx: &mut Context<Self>) {
