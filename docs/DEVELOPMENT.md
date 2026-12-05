@@ -167,14 +167,20 @@ See the [macOS release guide](RELEASING.md) for DMG packaging, Homebrew casks,
 and the Developer ID and notarization setup.
 
 Every push to `main` runs `.github/workflows/build-macos.yml`: it builds ad-hoc
-signed arm64 and x86_64 DMGs and replaces the `nightly` prerelease with them and
-a `nightly.json` manifest (`version`, `sha`, `commit_time`, `url`). The app
-embeds its own commit through `crates/app/build.rs` (`TELAR_BUILD_SHA` and
-`TELAR_BUILD_TIME` override git), fetches the manifest with the system `curl`
-five seconds after launch and every six hours, and suggests the download when
-the nightly commit is newer. Builds without git metadata skip the check.
-`TELAR_UPDATE_MANIFEST_URL` points the check at another manifest (for example a
-`file://` path while testing) and `TELAR_NO_UPDATE_CHECK=1` disables it.
+signed arm64 and x86_64 DMGs and updates the `nightly` prerelease in place (new
+DMGs, then the tag, then the `nightly.json` manifest with `version`, `sha`,
+`commit_time` and `url`), so the release never disappears. Publishing is never
+cancelled halfway, and a run never replaces a newer nightly.
+
+The app embeds its own commit through `crates/app/build.rs` (`TELAR_BUILD_SHA`
+and `TELAR_BUILD_TIME` override git; invalid values are ignored with a build
+warning). It fetches the manifest with the system `curl` five seconds after
+launch and every six hours, or 15 minutes after a failed check, which is logged
+to stderr. When the nightly commit is newer, a card offers **Download** (not
+offered again until the next launch) and **Later** (skips that build). Builds
+without git metadata skip the check. `TELAR_UPDATE_MANIFEST_URL` points the check
+at another manifest (for example a `file://` path while testing), and
+`TELAR_NO_UPDATE_CHECK=1` (or `true`, `yes`) disables it.
 
 ## Validation and safety
 

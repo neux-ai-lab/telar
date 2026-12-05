@@ -316,7 +316,7 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                     }
                 }
                 println!("attachments_open={}", t.attachments.is_some());
-                println!("update build={:?} available={:?}", update::Build::current().map(|b| &b.sha[..7]), t.update_available.as_ref().map(|m| m.short_sha()));
+                println!("update build={:?} available={:?}", update::Build::current().map(|b| b.sha.get(..7).unwrap_or(b.sha)), t.update_available.as_ref().map(|m| m.short_sha()));
                 let mut flashed: Vec<_> = t.tree_flash.iter().map(|(id, (at, _))| (*id, at.elapsed().as_millis())).collect();
                 flashed.sort();
                 println!("tree_flash={flashed:?}");

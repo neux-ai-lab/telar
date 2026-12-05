@@ -10,6 +10,8 @@ pub const MANIFEST_URL: &str =
 const RELEASES: &str = "https://github.com/neux-ai-lab/telar/releases/";
 pub const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// After a failed check (offline, publish in progress), try again sooner.
+pub const RETRY_AFTER: Duration = Duration::from_secs(15 * 60);
 /// Store key: sha of the build the user chose to skip.
 pub const DISMISSED_KEY: &str = "update.dismissed";
 
@@ -21,12 +23,24 @@ pub struct Build {
 }
 
 impl Build {
-    /// `None` for builds without git metadata: those never check for updates.
+    /// `None` for builds without (valid) git metadata: those never check.
     pub fn current() -> Option<Self> {
-        let sha = option_env!("TELAR_BUILD_SHA").filter(|s| !s.is_empty())?;
-        let commit_time = option_env!("TELAR_BUILD_TIME")?.parse().ok()?;
+        Self::parse(
+            option_env!("TELAR_BUILD_SHA"),
+            option_env!("TELAR_BUILD_TIME"),
+        )
+    }
+
+    /// A full 40-character hex sha and a unix commit time, else `None`.
+    pub fn parse(sha: Option<&'static str>, commit_time: Option<&str>) -> Option<Self> {
+        let sha = sha.filter(|s| is_full_sha(s))?;
+        let commit_time = commit_time?.parse().ok()?;
         Some(Self { sha, commit_time })
     }
+}
+
+fn is_full_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// `nightly.json`, written by `.github/workflows/build-macos.yml`.
@@ -46,20 +60,29 @@ impl Manifest {
 
 pub fn parse(json: &str) -> Option<Manifest> {
     let m: Manifest = serde_json::from_str(json).ok()?;
-    let valid_sha = m.sha.len() == 40 && m.sha.bytes().all(|b| b.is_ascii_hexdigit());
-    (valid_sha && m.url.starts_with(RELEASES)).then_some(m)
+    (is_full_sha(&m.sha) && m.url.starts_with(RELEASES)).then_some(m)
 }
 
-/// Suggest `latest` when it is a newer commit than this build and was not skipped.
-pub fn offer(current: Build, latest: &Manifest, dismissed: Option<&str>) -> bool {
+/// Suggest `latest` when it is a newer commit than this build and was not
+/// `skipped` (Later, saved) or already opened this session (Download).
+pub fn offer(current: Build, latest: &Manifest, skipped: &[&str]) -> bool {
     latest.sha != current.sha
         && latest.commit_time > current.commit_time
-        && dismissed != Some(latest.sha.as_str())
+        && !skipped.contains(&latest.sha.as_str())
 }
 
-/// `TELAR_NO_UPDATE_CHECK=1` turns the check off.
+/// `TELAR_NO_UPDATE_CHECK=1` (or `true`, `yes`) turns the check off.
 pub fn enabled() -> bool {
-    std::env::var_os("TELAR_NO_UPDATE_CHECK").is_none()
+    !disabled_by(std::env::var("TELAR_NO_UPDATE_CHECK").ok().as_deref())
+}
+
+fn disabled_by(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+/// Delay before the next check, sooner when this one failed.
+pub fn next_check(succeeded: bool) -> Duration {
+    if succeeded { CHECK_EVERY } else { RETRY_AFTER }
 }
 
 /// `TELAR_UPDATE_MANIFEST_URL` overrides the source (tests, mirrors).
@@ -68,8 +91,8 @@ pub fn manifest_url() -> String {
 }
 
 /// Fetches with the system curl: no HTTP stack in the app, and proxies and
-/// certificates follow macOS. Any failure means "no update known".
-pub fn fetch(url: &str) -> Option<Manifest> {
+/// certificates follow macOS. Errors say why, for the log; the UI ignores them.
+pub fn fetch(url: &str) -> Result<Manifest, String> {
     let out = Command::new("/usr/bin/curl")
         .args([
             "-fsSL",
@@ -85,11 +108,19 @@ pub fn fetch(url: &str) -> Option<Manifest> {
             url,
         ])
         .output()
-        .ok()?;
+        .map_err(|err| format!("could not run curl: {err}"))?;
     if !out.status.success() {
-        return None;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "curl exited with {}: {}",
+            out.status,
+            stderr.trim()
+        ));
     }
-    parse(std::str::from_utf8(&out.stdout).ok()?)
+    std::str::from_utf8(&out.stdout)
+        .ok()
+        .and_then(parse)
+        .ok_or_else(|| "invalid manifest".to_string())
 }
 
 #[cfg(test)]
@@ -97,6 +128,7 @@ mod tests {
     use super::*;
 
     const SHA: &str = "623889b0123456789abcdef0123456789abcdef0";
+    const NOT_HEX: &str = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz";
 
     fn manifest(sha: &str, commit_time: u64) -> String {
         format!(
@@ -123,36 +155,64 @@ mod tests {
             commit_time: 100,
         };
         let newer = parse(&manifest(SHA, 200)).unwrap();
-        assert!(offer(current, &newer, None));
-        assert!(!offer(current, &newer, Some(SHA)), "skipped by the user");
-        assert!(offer(current, &newer, Some(current.sha)), "older skip");
+        assert!(offer(current, &newer, &[]));
+        assert!(!offer(current, &newer, &[SHA]), "skipped with Later");
+        assert!(
+            !offer(current, &newer, &["other", SHA]),
+            "hidden after Download"
+        );
+        assert!(offer(current, &newer, &[current.sha]), "older skip");
         let older = parse(&manifest(SHA, 50)).unwrap();
-        assert!(!offer(current, &older, None), "local build ahead of main");
+        assert!(!offer(current, &older, &[]), "local build ahead of main");
         let same = Build {
-            sha: "623889b0123456789abcdef0123456789abcdef0",
+            sha: SHA,
             commit_time: 100,
         };
-        assert!(!offer(same, &newer, None), "already running it");
+        assert!(!offer(same, &newer, &[]), "already running it");
     }
 
     #[test]
-    fn fetch_reads_a_manifest_and_tolerates_failures() {
+    fn fetch_reads_a_manifest_and_explains_failures() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nightly.json");
         std::fs::write(&path, manifest(SHA, 200)).unwrap();
         let url = format!("file://{}", path.display());
         assert_eq!(fetch(&url).unwrap().sha, SHA);
         let missing = format!("file://{}", dir.path().join("missing.json").display());
-        assert!(fetch(&missing).is_none());
+        assert!(fetch(&missing).unwrap_err().contains("curl exited"));
         std::fs::write(&path, "{}").unwrap();
-        assert!(fetch(&url).is_none());
+        assert!(fetch(&url).unwrap_err().contains("invalid manifest"));
     }
 
     #[test]
-    fn this_build_knows_its_commit() {
-        // build.rs embeds git metadata when building from a checkout.
-        let build = Build::current().expect("TELAR_BUILD_SHA/TIME");
-        assert_eq!(build.sha.len(), 40);
-        assert!(build.commit_time > 1_600_000_000);
+    fn build_metadata_is_validated() {
+        let build = Build::parse(Some(SHA), Some("1700000000")).unwrap();
+        assert_eq!((build.sha, build.commit_time), (SHA, 1_700_000_000));
+        assert!(Build::parse(None, Some("1700000000")).is_none(), "no git");
+        assert!(Build::parse(Some(SHA), None).is_none());
+        assert!(
+            Build::parse(Some("abc"), Some("1700000000")).is_none(),
+            "short"
+        );
+        assert!(Build::parse(Some(NOT_HEX), Some("1")).is_none(), "not hex");
+        assert!(Build::parse(Some(SHA), Some("soon")).is_none());
+        // Whatever this build embedded is either absent or valid.
+        assert!(Build::current().is_none_or(|b| b.sha.len() == 40));
+    }
+
+    #[test]
+    fn only_affirmative_values_disable_the_check() {
+        for value in ["1", "true", "YES", " yes "] {
+            assert!(disabled_by(Some(value)), "{value:?}");
+        }
+        for value in [None, Some(""), Some("0"), Some("false"), Some("no")] {
+            assert!(!disabled_by(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_check_retries_sooner() {
+        assert!(next_check(false) < next_check(true));
+        assert_eq!(next_check(true), CHECK_EVERY);
     }
 }

@@ -175,6 +175,8 @@ pub struct Telar {
     pub dismissed_hook_nudges: std::collections::HashSet<(i64, install::Agent)>,
     /// A newer nightly build the user has not skipped yet.
     pub update_available: Option<crate::update::Manifest>,
+    /// Build opened with Download this session: not offered again until relaunch.
+    pub update_opened: Option<String>,
     pub focus: FocusHandle,
     /// cwd -> main repo (None = not in a repo).
     pub repo_of: HashMap<PathBuf, Option<PathBuf>>,
@@ -531,6 +533,7 @@ impl Telar {
             show_hook_picker: false,
             pending_hook_nudge: None,
             update_available: None,
+            update_opened: None,
             dismissed_hook_nudges: std::collections::HashSet::new(),
             installing_hook: false,
             focus: cx.focus_handle(),

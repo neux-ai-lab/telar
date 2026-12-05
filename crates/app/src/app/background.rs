@@ -69,16 +69,16 @@ impl Telar {
             let mut wait = crate::update::FIRST_CHECK_AFTER;
             loop {
                 cx.background_executor().timer(wait).await;
-                wait = crate::update::CHECK_EVERY;
                 let url = url.clone();
                 let latest = cx
                     .background_executor()
                     .spawn(async move { crate::update::fetch(&url) })
                     .await;
-                let offered = this.update(cx, |t, cx| {
-                    if let Some(latest) = latest {
-                        t.offer_update(current, latest, cx);
-                    }
+                wait = crate::update::next_check(latest.is_ok());
+                let offered = this.update(cx, |t, cx| match latest {
+                    Ok(latest) => t.offer_update(current, latest, cx),
+                    // Logged, never shown: "no update known" is the safe default.
+                    Err(err) => eprintln!("telar: update check failed: {err}"),
                 });
                 if offered.is_err() {
                     break;
@@ -95,7 +95,11 @@ impl Telar {
         cx: &mut Context<Self>,
     ) {
         let dismissed = self.store.get(crate::update::DISMISSED_KEY);
-        if crate::update::offer(current, &latest, dismissed.as_deref())
+        let skipped: Vec<&str> = [dismissed.as_deref(), self.update_opened.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        if crate::update::offer(current, &latest, &skipped)
             && self.update_available.as_ref() != Some(&latest)
         {
             self.update_available = Some(latest);

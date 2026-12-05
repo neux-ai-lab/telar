@@ -30,6 +30,7 @@ impl Telar {
         }
         let latest = self.update_available.as_ref()?;
         let (sha, url) = (latest.sha.clone(), latest.url.clone());
+        let opened = sha.clone();
         let body = format!(
             "A newer build ({} · {}) is available on the nightly channel.",
             latest.version,
@@ -80,7 +81,9 @@ impl Telar {
                                     .child("Download")
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.open_url(&url);
-                                        // Hidden until the next launch; installing the build retires it.
+                                        // Not offered again this session; after a relaunch it
+                                        // returns unless that build is now installed.
+                                        this.update_opened = Some(opened.clone());
                                         this.update_available = None;
                                         cx.notify();
                                     })),
