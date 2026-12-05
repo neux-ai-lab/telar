@@ -314,6 +314,56 @@ impl Telar {
         let entry = self.terms.get(&id)?;
         let tracker = &entry.tracker;
         let usage = &tracker.usage;
+        let hook_agent = tracker
+            .agent_id
+            .as_deref()
+            .and_then(|agent_id| self.registry.get(agent_id))
+            .and_then(|definition| match definition.hook.as_deref() {
+                Some("claude") => Some(install::Agent::Claude),
+                Some("codex") => Some(install::Agent::Codex),
+                Some("opencode") => Some(install::Agent::OpenCode),
+                _ => None,
+            });
+        let hook_notice = hook_agent.and_then(|agent| {
+            let index = install::Agent::ALL
+                .iter()
+                .position(|candidate| *candidate == agent)?;
+            let status = self.hooks_status.agents[index];
+            (status != install::Status::Installed
+                && self.dismissed_hook_nudges.contains(&(id, agent)))
+            .then(|| {
+                let message = if status == install::Status::UpdateAvailable {
+                    format!("{} hooks need an update", agent.label())
+                } else {
+                    format!("{} hooks are not installed", agent.label())
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(7.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(c(ui::orange()).opacity(0.35))
+                    .bg(c(ui::orange()).opacity(0.08))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.5))
+                            .text_color(c(ui::text2()))
+                            .child(message),
+                    )
+                    .child(
+                        button(("inspector-install-agent-hook", id as u64), "Install")
+                            .h(px(24.))
+                            .text_xs()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_agent_hook(agent, false, window, cx)
+                            })),
+                    )
+            })
+        });
         let name = entry
             .agent_name(&self.registry)
             .map(str::to_string)
@@ -449,6 +499,7 @@ impl Telar {
                 .flex()
                 .flex_col()
                 .gap_3()
+                .children(hook_notice)
                 .child(header)
                 .when(nothing_reported, |d| {
                     d.child(panel_card("Usage").child(
