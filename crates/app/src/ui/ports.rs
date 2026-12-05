@@ -271,14 +271,6 @@ impl Telar {
             )
             .child(
                 div()
-                    .w(px(46.))
-                    .flex_shrink_0()
-                    .font_family(theme::mono())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(":{port}")),
-            )
-            .child(
-                div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
