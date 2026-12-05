@@ -1,0 +1,81 @@
+name: Bump version after merge
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  bump:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Classify merged change
+        id: classify
+        env:
+          EVENT_PATH: ${{ github.event_path }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          with open(os.environ["EVENT_PATH"], encoding="utf-8") as event_file:
+              pr = json.load(event_file)["pull_request"]
+          labels = " ".join(label["name"] for label in pr.get("labels", []))
+          text = "\n".join((pr.get("title", ""), pr.get("body", ""), labels)).lower()
+
+          feature_words = r"\b(feat|feature|features|refactor|refactoring|enhancement|improve|improvement|add|implement|perf)\b"
+          fix_words = r"\b(fix|fixes|fixed|bug|bugs|bugfix|hotfix|patch|resolve|resolves|repair)\b"
+          if re.search(feature_words, text):
+              kind = "minor"
+          elif re.search(fix_words, text):
+              kind = "patch"
+          else:
+              kind = "none"
+          print(f"Detected bump kind: {kind}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"kind={kind}\n")
+          PY
+
+      - name: Bump and push workspace version
+        if: steps.classify.outputs.kind != 'none'
+        env:
+          BUMP_KIND: ${{ steps.classify.outputs.kind }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Fetch again for every attempt. If multiple PRs merge together, each
+          # workflow rebases its bump on the newest main version instead of losing one.
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            if git log origin/main --format=%B | grep -Fq "Version bump for PR #$PR_NUMBER"; then
+              echo "PR #$PR_NUMBER was already version-bumped."
+              exit 0
+            fi
+            python3 scripts/bump-version.py "$BUMP_KIND"
+            git add Cargo.toml Cargo.lock
+            version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+            git commit -m "chore(release): bump version to $version" -m "Version bump for PR #$PR_NUMBER"
+            if git push origin HEAD:refs/heads/main; then
+              exit 0
+            fi
+            echo "Push raced with another merge (attempt $attempt); retrying against latest main."
+            sleep "$attempt"
+          done
+          echo "::error::Could not push the version bump after five retries. Check main branch protection and workflow permissions."
+          exit 1
