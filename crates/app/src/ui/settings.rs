@@ -152,15 +152,13 @@ impl Telar {
                 || name.to_lowercase().contains(&panel.query)
         };
         let mut rows = Vec::new();
-        for (id, name) in [(GHOSTTY, "Current Ghostty")] {
-            if matches("Telar", name) {
-                rows.push(ThemeChoice {
-                    id: id.into(),
-                    name: name.into(),
-                    group: "Telar",
-                    palette: None,
-                });
-            }
+        if matches("Telar", "Current Ghostty") {
+            rows.push(ThemeChoice {
+                id: GHOSTTY.into(),
+                name: "Current Ghostty".into(),
+                group: "Telar",
+                palette: None,
+            });
         }
         for (group, themes) in [
             ("Classic", &self.theme_catalog[..settings::CLASSIC_COUNT]),

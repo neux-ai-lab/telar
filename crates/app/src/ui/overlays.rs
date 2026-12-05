@@ -79,9 +79,7 @@ impl Telar {
                 }
             }
             ModalKind::CloseWorkspace(id) => {
-                let Some(workspace) = self.workspaces.iter().find(|ws| ws.rec.id == *id) else {
-                    return None;
-                };
+                let workspace = self.workspaces.iter().find(|ws| ws.rec.id == *id)?;
                 let busy = workspace
                     .terminals
                     .iter()

@@ -294,43 +294,6 @@ impl HooksStatus {
     }
 }
 
-#[cfg(test)]
-mod hook_status_tests {
-    use super::HooksStatus;
-    use telarterm_hooks::install::Status;
-
-    #[test]
-    fn hooks_action_is_hidden_when_all_agents_are_installed() {
-        let status = HooksStatus {
-            agents: [Status::Installed; 3],
-            claude_usage: None,
-        };
-        assert_eq!(status.action_label(), None);
-    }
-
-    #[test]
-    fn updates_take_precedence_over_install_actions() {
-        let status = HooksStatus {
-            agents: [
-                Status::Installed,
-                Status::UpdateAvailable,
-                Status::NotInstalled,
-            ],
-            claude_usage: None,
-        };
-        assert_eq!(status.action_label(), Some("Update Hooks"));
-    }
-
-    #[test]
-    fn missing_hooks_show_install_action() {
-        let status = HooksStatus {
-            agents: [Status::Installed, Status::NotInstalled, Status::Installed],
-            claude_usage: None,
-        };
-        assert_eq!(status.action_label(), Some("Install Hooks"));
-    }
-}
-
 impl Telar {
     pub fn new(
         config: telarterm_config::Config,
@@ -621,5 +584,42 @@ impl Drop for Telar {
         self.git.cancel();
         self.notifications.take();
         self._hook_server.take();
+    }
+}
+
+#[cfg(test)]
+mod hook_status_tests {
+    use super::HooksStatus;
+    use telarterm_hooks::install::Status;
+
+    #[test]
+    fn hooks_action_is_hidden_when_all_agents_are_installed() {
+        let status = HooksStatus {
+            agents: [Status::Installed; 3],
+            claude_usage: None,
+        };
+        assert_eq!(status.action_label(), None);
+    }
+
+    #[test]
+    fn updates_take_precedence_over_install_actions() {
+        let status = HooksStatus {
+            agents: [
+                Status::Installed,
+                Status::UpdateAvailable,
+                Status::NotInstalled,
+            ],
+            claude_usage: None,
+        };
+        assert_eq!(status.action_label(), Some("Update Hooks"));
+    }
+
+    #[test]
+    fn missing_hooks_show_install_action() {
+        let status = HooksStatus {
+            agents: [Status::Installed, Status::NotInstalled, Status::Installed],
+            claude_usage: None,
+        };
+        assert_eq!(status.action_label(), Some("Install Hooks"));
     }
 }

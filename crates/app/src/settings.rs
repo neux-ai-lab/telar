@@ -568,8 +568,10 @@ mod tests {
     #[test]
     fn preferences_round_trip_and_fallback() {
         let store = Store::in_memory().unwrap();
-        let mut p = Preferences::default();
-        p.active = "missing".into();
+        let mut p = Preferences {
+            active: "missing".into(),
+            ..Default::default()
+        };
         let orig = p.resolve(&Config::default(), &[]);
         assert_eq!(orig.config.background.hex(), 0x161820);
         let catalog = builtins();

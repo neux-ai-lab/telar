@@ -147,16 +147,14 @@ impl Telar {
                 "codex" => Some(install::Agent::Codex),
                 "opencode" => Some(install::Agent::OpenCode),
                 _ => None,
-            }) {
-                if self.hooks_status.agents[install::Agent::ALL
-                    .iter()
-                    .position(|a| *a == agent)
-                    .unwrap_or(0)]
-                    != install::Status::Installed
-                    && !self.dismissed_hook_nudges.contains(&(id, agent))
-                {
-                    hook_candidates.push((id, agent));
-                }
+            }) && self.hooks_status.agents[install::Agent::ALL
+                .iter()
+                .position(|a| *a == agent)
+                .unwrap_or(0)]
+                != install::Status::Installed
+                && !self.dismissed_hook_nudges.contains(&(id, agent))
+            {
+                hook_candidates.push((id, agent));
             }
             entry.fg = scan.fg.into_iter().next();
             entry.agent_cwd = scan.agent_cwd;
@@ -402,19 +400,6 @@ impl Telar {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-
-    #[test]
-    fn port_agent_association_does_not_change_while_listener_stays_alive() {
-        let key = (5173, 42);
-        let mut owners = HashMap::from([(key, (1, "opencode".to_string()))]);
-        super::keep_port_agent_owner(&mut owners, key, (2, "codex".to_string()));
-        assert_eq!(owners.get(&key), Some(&(1, "opencode".to_string())));
-    }
-}
-
 const NOTIFY_DEDUP: Duration = Duration::from_secs(10);
 const TOAST_FOR: Duration = Duration::from_secs(6);
 const MAX_TOASTS: usize = 3;
@@ -426,4 +411,17 @@ pub struct Toast {
     pub state: AgentState,
     pub title: String,
     pub body: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    #[test]
+    fn port_agent_association_does_not_change_while_listener_stays_alive() {
+        let key = (5173, 42);
+        let mut owners = HashMap::from([(key, (1, "opencode".to_string()))]);
+        super::keep_port_agent_owner(&mut owners, key, (2, "codex".to_string()));
+        assert_eq!(owners.get(&key), Some(&(1, "opencode".to_string())));
+    }
 }

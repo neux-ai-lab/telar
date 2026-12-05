@@ -367,21 +367,21 @@ impl Agent {
                 }
                 let mut root = parse_json(&old)?;
                 let mut changed = remove_json_hooks(&mut root, CLAUDE_EVENTS);
-                if let Some(line) = root.get("statusLine").and_then(|v| v["command"].as_str()) {
-                    if let Some(wrapped) = parse_statusline(line) {
-                        let object = root
-                            .as_object_mut()
-                            .context("settings.json is not an object")?;
-                        if let Some(user) = wrapped {
-                            object.insert(
-                                "statusLine".into(),
-                                json!({"type":"command","command":user}),
-                            );
-                        } else {
-                            object.remove("statusLine");
-                        }
-                        changed = true;
+                if let Some(line) = root.get("statusLine").and_then(|v| v["command"].as_str())
+                    && let Some(wrapped) = parse_statusline(line)
+                {
+                    let object = root
+                        .as_object_mut()
+                        .context("settings.json is not an object")?;
+                    if let Some(user) = wrapped {
+                        object.insert(
+                            "statusLine".into(),
+                            json!({"type":"command","command":user}),
+                        );
+                    } else {
+                        object.remove("statusLine");
                     }
+                    changed = true;
                 }
                 if changed {
                     write_config(path, &(serde_json::to_string_pretty(&root)? + "\n"))?;
