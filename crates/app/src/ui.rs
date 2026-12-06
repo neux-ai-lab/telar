@@ -1,6 +1,7 @@
 //! Rendering: the Telar glass shell (top bar, workspace detail, sessions, agent panel).
 mod agent_hooks;
 mod attachments;
+pub(crate) mod onboarding;
 mod overlays;
 mod palette;
 mod panes;
@@ -303,6 +304,7 @@ impl Telar {
 
 impl Render for Telar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.maybe_start_onboarding(window, cx);
         self.sync_focused_pane(window, cx);
         self.remember_visible_sidebar_rows();
         let main = match self.active_ws() {
@@ -357,6 +359,11 @@ impl Render for Telar {
             .text_color(c(ui::text()))
             .text_size(px(13.))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.onboarding_open() {
+                    this.dismiss_onboarding(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.settings_panel.is_some() {
                     this.close_settings(window, cx);
                     cx.stop_propagation();
@@ -490,6 +497,7 @@ impl Render for Telar {
             .children(self.render_tree_menu(cx))
             .children(self.render_attachments(cx))
             .children(self.render_settings(cx))
+            .children(self.render_onboarding(window, cx))
             .children(self.render_modal(cx))
     }
 }

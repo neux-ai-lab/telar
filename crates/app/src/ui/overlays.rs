@@ -136,14 +136,21 @@ impl Telar {
                 destructive: false,
                 hint: "Enter to open · Esc to cancel",
             },
-            ModalKind::InstallAgentHook { agent, usage } => Confirm {
+            ModalKind::InstallAgentHook { agent, usage } => {
+                let update = self.hook_update_available(*agent, *usage);
+                Confirm {
                 body: format!("Only {} will be configured:\n{}\n\nExisting settings are preserved. An existing file is backed up before writing.{}", agent.label(), if *usage { telarterm_hooks::install::claude_settings_path() } else { agent.path() }.display(), if *usage { "\nThe status line sends context and quota to Telar only." } else { "" }),
                 secondary: "Cancel",
-                primary: "Install",
+                primary: if update { "Update" } else { "Install" },
                 tertiary: None,
                 destructive: true,
-                hint: "Enter to install · Esc to cancel",
-            },
+                hint: if update {
+                    "Enter to update · Esc to cancel"
+                } else {
+                    "Enter to install · Esc to cancel"
+                },
+            }
+            }
             ModalKind::UninstallAgentHook(agent) => Confirm {
                 body: format!("Only Telar-owned {} hook entries will be removed. Your other hooks and settings will be preserved. A backup is kept before changes.", agent.label()),
                 secondary: "Cancel",

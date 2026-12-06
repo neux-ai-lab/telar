@@ -114,10 +114,10 @@ impl Telar {
         let mut items = Vec::new();
         match kind {
             PickerKind::Theme => {
-                if matches("Current Ghostty") || matches("Telar") {
+                if matches(settings::DEFAULT_THEME_NAME) || matches("ghostty") {
                     items.push(PickerItem {
                         value: PickerValue::Theme(GHOSTTY.into()),
-                        label: "Current Ghostty".into(),
+                        label: settings::DEFAULT_THEME_NAME.into(),
                         detail: Some("Telar"),
                         palette: None,
                     });
