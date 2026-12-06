@@ -644,6 +644,7 @@ impl Telar {
         } else {
             telarterm_term::view::block_preview(
                 current,
+                self.appearance.highlight_commands,
                 self.style.palette.clone(),
                 self.style.font_family.clone(),
                 self.style.font_size,
@@ -699,6 +700,37 @@ impl Telar {
                             }))
                     })),
             )
+            .child({
+                let on = self.appearance.highlight_commands;
+                div()
+                    .id("onboarding-highlight-commands")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(if on {
+                        c(ui::blue())
+                    } else {
+                        theme::glass(0.10)
+                    })
+                    .when(on, |d| {
+                        d.bg(c(ui::blue()).opacity(0.16))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme::glass(0.08)))
+                    .text_sm()
+                    .child(if on { "✓" } else { "○" })
+                    .child("Highlight commands: programs, flags, strings and variables in color")
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let mut prefs = this.appearance.clone();
+                        prefs.highlight_commands = !prefs.highlight_commands;
+                        this.apply_appearance(prefs, window, cx);
+                    }))
+            })
             .child(
                 div()
                     .text_xs()

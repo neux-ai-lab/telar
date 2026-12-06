@@ -1339,6 +1339,7 @@ fn header_line(
 /// exactly as the terminal draws them, in the given theme and font.
 pub fn block_preview(
     style: blocks::Style,
+    highlight_commands: bool,
     palette: Arc<Palette>,
     font_family: impl Into<SharedString>,
     font_size: f32,
@@ -1366,6 +1367,11 @@ pub fn block_preview(
             let rule = colors::hsla(theme.foreground).opacity(0.12);
             for (row, info) in samples.iter().enumerate() {
                 if let Some(line) = header::line(style, info, theme) {
+                    let line = if highlight_commands {
+                        line.highlight_command(theme)
+                    } else {
+                        line
+                    };
                     let line = line.fit(cols);
                     paint_block_header(
                         &line, row, cols, rule, g, &base_font, font_size, window, cx,

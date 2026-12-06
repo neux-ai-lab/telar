@@ -606,6 +606,7 @@ impl Telar {
                 ))
                 .child(telarterm_term::view::block_preview(
                     *style,
+                    self.appearance.highlight_commands,
                     self.style.palette.clone(),
                     self.style.font_family.clone(),
                     self.style.font_size,
