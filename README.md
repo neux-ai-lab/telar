@@ -81,3 +81,4 @@ the agent you want and sign in using its own instructions first.
 - Look through [open issues](https://github.com/neux-ai-lab/telar/issues) if you
   hit a problem. See [Development](docs/DEVELOPMENT.md) for advanced setup and
   contribution details.
+- See the [roadmap](docs/ROADMAP.md) for what is planned next and why.
