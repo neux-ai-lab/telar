@@ -469,7 +469,8 @@ impl Telar {
                         .capture_key_down(cx.listener(Self::onboarding_key))
                         .w(px(660.))
                         .max_w_full()
-                        .max_h(px(620.))
+                        // Fits the window; the body scrolls only if it must.
+                        .max_h(gpui::relative(0.92))
                         .flex()
                         .flex_col()
                         .gap_3()
