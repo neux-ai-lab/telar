@@ -13,6 +13,8 @@ libc.workspace = true
 telarterm-config = { path = "../config" }
 telarterm-sys = { path = "../sys" }
 serde.workspace = true
+unicode-width = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+serde_json.workspace = true

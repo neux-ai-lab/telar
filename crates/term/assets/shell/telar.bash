@@ -63,16 +63,12 @@ if [ -n "$_telar_state_file" ]; then
     fi
     _telar_t0=0
     _telar_urlencode "$PWD"
-    local _telar_style=classic
-    if [ -n "$P9K_VERSION" ]; then _telar_style=powerlevel10k
-    elif [ -n "$STARSHIP_SHELL" ] || [ -n "$STARSHIP_SESSION_KEY" ] || declare -F __starship_precmd >/dev/null; then _telar_style=starship
-    fi
     _telar_seq=$(( _telar_seq + 1 ))
     if [ -n "$_telar_open" ]; then
       PS1=${PS1#"$_telar_open"}
       PS1=${PS1%"$_telar_close"}
     fi
-    _telar_open="\\[\\e]8;;telar://prompt?seq=$_telar_seq&exit=$_telar_status&ms=$_telar_ms&cwd=$REPLY&style=$_telar_style\\a\\]"
+    _telar_open="\\[\\e]8;;telar://prompt?seq=$_telar_seq&exit=$_telar_status&ms=$_telar_ms&cwd=$REPLY\\a\\]"
     PS1="$_telar_open$PS1$_telar_close"
   }
   # Bash 5 has EPOCHREALTIME; PS0 runs when a command starts. The array index

@@ -12,7 +12,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Bump when a script changes so running Telars never share incompatible copies.
-const VERSION: &str = "4";
+const VERSION: &str = "5";
 const ZSHENV: &str = include_str!("../assets/shell/zshenv.zsh");
 const ZSH: &str = include_str!("../assets/shell/telar.zsh");
 const BASH: &str = include_str!("../assets/shell/telar.bash");
@@ -454,22 +454,20 @@ mod tests {
                 1,
                 "/bin/zsh",
                 format!(
-                    "function prompt_starship_precmd {{ :; }}; PROMPT='%~ %# '; cd '{dir}'; false; _telar_precmd; _telar_prompt; print -rn -- \"${{(%)PROMPT}}\""
+                    "PROMPT='%~ %# '; cd '{dir}'; false; _telar_precmd; _telar_prompt; print -rn -- \"${{(%)PROMPT}}\""
                 ),
             ),
             (
                 2,
                 "/bin/bash",
                 format!(
-                    "STARSHIP_SHELL=bash; PS1='\\w \\$ '; cd '{dir}'; false; _telar_precmd; _telar_prompt; printf %s \"$PS1\""
+                    "PS1='\\w \\$ '; cd '{dir}'; false; _telar_precmd; _telar_prompt; printf %s \"$PS1\""
                 ),
             ),
             (
                 3,
                 "/opt/homebrew/bin/fish",
-                format!(
-                    "set -g STARSHIP_SHELL fish; cd '{dir}'; false; emit fish_postexec; emit fish_prompt; fish_prompt"
-                ),
+                format!("cd '{dir}'; false; emit fish_postexec; emit fish_prompt; fish_prompt"),
             ),
         ] {
             let Some(out) = hook_output(shell, id, &script) else {
@@ -485,7 +483,6 @@ mod tests {
             let uri = &rest[5..uri_end];
             assert!(uri.contains("exit=1"), "{shell}: {uri}");
             assert!(uri.contains("seq=1"), "{shell}: {uri}");
-            assert!(uri.contains("style=starship"), "{shell}: {uri}");
             assert!(
                 uri.contains("cwd=/tmp/telar%20blocks%3Ba%26b%25c")
                     || uri.contains("cwd=/private/tmp/telar%20blocks%3Ba%26b%25c"),
@@ -531,9 +528,8 @@ mod tests {
         assert!(
             rows.iter()
                 .any(|row| matches!(row, crate::blocks::Row::Header(header)
-                if header.command == "git status"
-                    && header.detected_style == Some(crate::blocks::Style::Starship))),
-            "Starship output did not yield a Starship command block: {output:?}"
+                if header.command == "git status")),
+            "Starship output did not yield a command block: {output:?}"
         );
     }
 

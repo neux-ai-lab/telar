@@ -14,39 +14,108 @@ const RIGHT_PROMPT: &str = "telar://rprompt";
 /// How far below the visible rows to look for the prompt that ends a block.
 const RESULT_SEARCH: i32 = 5_000;
 
-/// Visual treatment for command block headers. `Auto` is a preference value;
-/// prompt links themselves carry only a detected concrete style.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Visual treatment for command block headers. `Disabled` leaves the shell's
+/// own prompt (Starship, Powerlevel10k, ...) on screen untouched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Style {
     #[default]
-    Auto,
+    #[serde(alias = "auto")]
+    Disabled,
     Lean,
     Classic,
     Rainbow,
     Powerline,
-    Starship,
-    Powerlevel10k,
+    #[serde(alias = "starship")]
+    Trail,
+    #[serde(alias = "powerlevel10k")]
+    Capsule,
+    Ledger,
+    Gutter,
+    Tag,
+    Minimal,
+    Bracket,
+    Signal,
+    Slant,
+    Pipe,
+    Path,
+    Chip,
+    Neon,
+    Retro,
+    Compact,
+    Banner,
+    Glyph,
+    Badge,
+    Orbit,
+    Pulse,
 }
 
 impl Style {
-    pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "lean" => Self::Lean,
-            "classic" => Self::Classic,
-            "rainbow" => Self::Rainbow,
-            "powerline" => Self::Powerline,
-            "starship" => Self::Starship,
-            "powerlevel10k" => Self::Powerlevel10k,
-            _ => return None,
-        })
+    /// Every style, in the order settings list them.
+    pub const ALL: [Style; 25] = [
+        Style::Disabled,
+        Style::Lean,
+        Style::Classic,
+        Style::Rainbow,
+        Style::Powerline,
+        Style::Trail,
+        Style::Capsule,
+        Style::Ledger,
+        Style::Gutter,
+        Style::Tag,
+        Style::Minimal,
+        Style::Bracket,
+        Style::Signal,
+        Style::Slant,
+        Style::Pipe,
+        Style::Path,
+        Style::Chip,
+        Style::Neon,
+        Style::Retro,
+        Style::Compact,
+        Style::Banner,
+        Style::Glyph,
+        Style::Badge,
+        Style::Orbit,
+        Style::Pulse,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Style::Disabled => "Disabled",
+            Style::Lean => "Lean",
+            Style::Classic => "Classic",
+            Style::Rainbow => "Rainbow",
+            Style::Powerline => "Powerline",
+            Style::Trail => "Trail",
+            Style::Capsule => "Capsule",
+            Style::Ledger => "Ledger",
+            Style::Gutter => "Gutter",
+            Style::Tag => "Tag",
+            Style::Minimal => "Minimal",
+            Style::Bracket => "Bracket",
+            Style::Signal => "Signal",
+            Style::Slant => "Slant",
+            Style::Pipe => "Pipe",
+            Style::Path => "Path",
+            Style::Chip => "Chip",
+            Style::Neon => "Neon",
+            Style::Retro => "Retro",
+            Style::Compact => "Compact",
+            Style::Banner => "Banner",
+            Style::Glyph => "Glyph",
+            Style::Badge => "Badge",
+            Style::Orbit => "Orbit",
+            Style::Pulse => "Pulse",
+        }
     }
 
-    pub fn resolve(self, detected: Option<Self>) -> Self {
-        match self {
-            Self::Auto => detected.unwrap_or(Self::Classic),
-            explicit => explicit,
-        }
+    /// Draws Nerd Font icons: needs a patched font to look right.
+    pub fn nerd_font(self) -> bool {
+        matches!(
+            self,
+            Style::Glyph | Style::Badge | Style::Orbit | Style::Pulse
+        )
     }
 }
 
@@ -60,7 +129,6 @@ pub struct Prompt {
     pub ms: Option<u64>,
     /// Directory the next command runs in.
     pub cwd: Option<String>,
-    pub style: Option<Style>,
 }
 
 impl Prompt {
@@ -74,7 +142,6 @@ impl Prompt {
                 "exit" => prompt.exit = value.parse().ok(),
                 "ms" => prompt.ms = value.parse().ok(),
                 "cwd" if !value.is_empty() => prompt.cwd = Some(percent_decode(value)),
-                "style" => prompt.style = Style::parse(value),
                 _ => {}
             }
         }
@@ -95,13 +162,14 @@ pub enum Row {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
+    /// Sequence number of the prompt this header replaces.
+    pub seq: u64,
     pub command: String,
     /// Grid column where the command starts behind the replaced shell prompt.
     pub command_start: usize,
     pub cwd: Option<String>,
     /// `None` while the command is still running (no later prompt yet).
     pub result: Option<BlockResult>,
-    pub detected_style: Option<Style>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,10 +207,10 @@ pub fn layout<T>(term: &Term<T>, top: Line, bottom: Line) -> Vec<Row> {
             Row::Hidden
         } else {
             Row::Header(Header {
+                seq: prompt.seq,
                 command: scan.command,
                 command_start: scan.command_start,
                 cwd: prompt.cwd.clone(),
-                detected_style: prompt.style,
                 result: next
                     .as_ref()
                     .filter(|n| n.seq != prompt.seq)
@@ -248,12 +316,12 @@ mod tests {
         )
     }
 
-    fn header(command: &str, exit: i32, ms: Option<u64>) -> Row {
+    fn header(seq: u64, command: &str, exit: i32, ms: Option<u64>) -> Row {
         Row::Header(Header {
+            seq,
             command: command.into(),
             command_start: 4,
             cwd: Some("/tmp/a b".into()),
-            detected_style: None,
             result: Some(BlockResult {
                 exit: Some(exit),
                 ms,
@@ -271,7 +339,6 @@ mod tests {
                 exit: Some(1),
                 ms: Some(42),
                 cwd: Some("/tmp/a b;c".into()),
-                style: None,
             }
         );
         let p = Prompt::parse("telar://prompt?seq=1&exit=0&ms=&cwd=/M%C3%BAsica").unwrap();
@@ -281,29 +348,31 @@ mod tests {
     }
 
     #[test]
-    fn prompt_style_metadata_is_recognized_without_changing_prompt_text() {
-        let prompt =
-            Prompt::parse("telar://prompt?seq=8&exit=0&ms=4&cwd=%2Ftmp&style=powerlevel10k")
-                .unwrap();
-        assert_eq!(prompt.style, Some(Style::Powerlevel10k));
-        assert_eq!(Style::parse("starship"), Some(Style::Starship));
-        assert_eq!(Style::parse("unknown"), None);
-        assert_eq!(Style::Auto.resolve(Some(Style::Starship)), Style::Starship);
-        assert_eq!(Style::Auto.resolve(None), Style::Classic);
-        assert_eq!(Style::Lean.resolve(Some(Style::Powerlevel10k)), Style::Lean);
+    fn disabled_is_the_default_style_and_reads_the_old_auto_value() {
+        assert_eq!(Style::default(), Style::Disabled);
+        let style: Style = serde_json::from_str(r#""auto""#).unwrap();
+        assert_eq!(style, Style::Disabled);
+        // Renamed styles keep reading their old names.
+        let style: Style = serde_json::from_str(r#""powerlevel10k""#).unwrap();
+        assert_eq!(style, Style::Capsule);
+        let style: Style = serde_json::from_str(r#""starship""#).unwrap();
+        assert_eq!(style, Style::Trail);
+        // Links from older shell scripts may still carry a style; it is ignored.
+        let p = Prompt::parse("telar://prompt?seq=8&exit=0&ms=4&cwd=%2Ftmp&style=starship");
+        assert_eq!(p.map(|p| p.seq), Some(8));
     }
 
     #[test]
     fn starship_color_segments_still_produce_command_blocks() {
         let starship_prompt = concat!(
-            "\x1b]8;;telar://prompt?seq=1&exit=0&ms=15&cwd=%2Ftmp&style=starship\x07",
+            "\x1b]8;;telar://prompt?seq=1&exit=0&ms=15&cwd=%2Ftmp\x07",
             "\x1b[38;2;243;139;168m",
             "\x1b[48;2;243;139;168;38;2;17;17;27m kev",
             "\x1b[48;2;250;179;135;38;2;243;139;168m",
             "\x1b[38;2;17;17;27m ~/project",
             "\x1b[0m❯ \x1b]8;;\x07",
             "git status\r\n",
-            "\x1b]8;;telar://prompt?seq=2&exit=0&ms=20&cwd=%2Ftmp&style=starship\x07",
+            "\x1b]8;;telar://prompt?seq=2&exit=0&ms=20&cwd=%2Ftmp\x07",
             "❯ \x1b]8;;\x07"
         );
         let t = term(80, 5, starship_prompt);
@@ -312,7 +381,6 @@ mod tests {
             panic!("Starship prompt did not produce a command block: {rows:?}");
         };
         assert_eq!(header.command, "git status");
-        assert_eq!(header.detected_style, Some(Style::Starship));
     }
 
     #[test]
@@ -325,9 +393,9 @@ mod tests {
         );
         let t = term(40, 6, &bytes);
         let rows = layout(&t, Line(0), Line(5));
-        assert_eq!(rows[0], header("ls", 0, Some(12)));
+        assert_eq!(rows[0], header(1, "ls", 0, Some(12)));
         assert_eq!(rows[1], Row::Plain);
-        assert_eq!(rows[2], header("false", 1, Some(3)));
+        assert_eq!(rows[2], header(2, "false", 1, Some(3)));
         // The live prompt has nothing typed yet.
         assert_eq!(rows[3], Row::Hidden);
         assert_eq!(rows[4], Row::Plain);
@@ -369,11 +437,11 @@ mod tests {
         assert_eq!(
             rows[0],
             Row::Header(Header {
+                seq: 1,
                 command: "sleep 30".into(),
                 command_start: 4,
                 cwd: Some("/tmp/a b".into()),
                 result: None,
-                detected_style: None,
             })
         );
     }
@@ -420,7 +488,7 @@ mod tests {
         );
         let t = term(40, 6, &bytes);
         let rows = layout(&t, Line(0), Line(1));
-        assert_eq!(rows[0], header("ls", 2, Some(7)));
+        assert_eq!(rows[0], header(1, "ls", 2, Some(7)));
     }
 
     #[test]
