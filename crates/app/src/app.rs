@@ -532,6 +532,7 @@ impl Telar {
             // Terminals sit directly on the window glass, like the rest of the chrome.
             style: std::sync::Arc::new(TermStyle {
                 background_opacity: 0.0,
+                block_style: appearance.block_style,
                 ..TermStyle::from_config(&config)
             }),
             config,

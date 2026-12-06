@@ -65,6 +65,12 @@ _telar_prompt() {
   fi
   _telar_t0=
   _telar_urlencode "$PWD"
+  local _telar_style=classic
+  if [[ -n $P9K_VERSION ]] || (( $+functions[p10k] )); then
+    _telar_style=powerlevel10k
+  elif [[ -n $STARSHIP_SHELL ]]; then
+    _telar_style=starship
+  fi
   (( _telar_seq++ ))
   # Themes may rebuild PROMPT each time; only strip our own previous wrap.
   if [[ -n $_telar_open ]]; then
@@ -73,7 +79,7 @@ _telar_prompt() {
     RPROMPT=${RPROMPT#"$_telar_ropen"}
     RPROMPT=${RPROMPT%"$_telar_close"}
   fi
-  _telar_open=$'%{\e]8;;'"telar://prompt?seq=$_telar_seq&exit=$_telar_status&ms=$_telar_ms&cwd=${REPLY//\%/%%}"$'\a%}'
+  _telar_open=$'%{\e]8;;'"telar://prompt?seq=$_telar_seq&exit=$_telar_status&ms=$_telar_ms&cwd=${REPLY//\%/%%}&style=$_telar_style"$'\a%}'
   PROMPT="$_telar_open$PROMPT$_telar_close"
   # The right prompt sits on the command row; mark it so it is not read as input.
   if [[ -n $RPROMPT ]]; then

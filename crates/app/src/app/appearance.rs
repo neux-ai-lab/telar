@@ -6,6 +6,11 @@ impl Telar {
         match prefs.save(&self.store) {
             Ok(()) => {
                 self.appearance = prefs;
+                self.style = std::sync::Arc::new(TermStyle {
+                    background_opacity: 0.0,
+                    block_style: self.appearance.block_style,
+                    ..TermStyle::from_config(&self.config)
+                });
                 self.appearance_error = None;
                 cx.notify();
                 true
@@ -44,6 +49,7 @@ impl Telar {
         if palette_changed {
             self.style = std::sync::Arc::new(TermStyle {
                 background_opacity: 0.0,
+                block_style: self.appearance.block_style,
                 ..TermStyle::from_config(&self.config)
             });
             for entry in self.terms.values() {
@@ -52,6 +58,12 @@ impl Telar {
                     .view
                     .update(cx, |view, cx| view.set_palette(palette, cx));
             }
+        }
+        for entry in self.terms.values() {
+            let style = self.appearance.block_style;
+            entry
+                .view
+                .update(cx, |view, cx| view.set_block_style(style, cx));
         }
         self.refresh_composer_colors(cx);
         window.refresh();

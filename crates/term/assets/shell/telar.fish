@@ -46,7 +46,13 @@ if set -q TELAR_STATE_FILE
         # the prompt is wrapped in (drawn by fish_prompt below).
         set -g __telar_seq (math $__telar_seq + 1)
         set -l cwd (string escape --style=url -- $PWD)
-        set -g __telar_link (printf '\e]8;;telar://prompt?seq=%s&exit=%s&ms=%s&cwd=%s\a' $__telar_seq $__telar_status "$__telar_ms" $cwd)
+        set -l style classic
+        if set -q P9K_VERSION; or functions -q p10k
+            set style powerlevel10k
+        else if set -q STARSHIP_SHELL
+            set style starship
+        end
+        set -g __telar_link (printf '\e]8;;telar://prompt?seq=%s&exit=%s&ms=%s&cwd=%s&style=%s\a' $__telar_seq $__telar_status "$__telar_ms" $cwd $style)
         set -g __telar_ms ""
     end
 

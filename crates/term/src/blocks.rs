@@ -7,11 +7,48 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
+use serde::{Deserialize, Serialize};
 
 const PROMPT: &str = "telar://prompt?";
 const RIGHT_PROMPT: &str = "telar://rprompt";
 /// How far below the visible rows to look for the prompt that ends a block.
 const RESULT_SEARCH: i32 = 5_000;
+
+/// Visual treatment for command block headers. `Auto` is a preference value;
+/// prompt links themselves carry only a detected concrete style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    #[default]
+    Auto,
+    Lean,
+    Classic,
+    Rainbow,
+    Powerline,
+    Starship,
+    Powerlevel10k,
+}
+
+impl Style {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "lean" => Self::Lean,
+            "classic" => Self::Classic,
+            "rainbow" => Self::Rainbow,
+            "powerline" => Self::Powerline,
+            "starship" => Self::Starship,
+            "powerlevel10k" => Self::Powerlevel10k,
+            _ => return None,
+        })
+    }
+
+    pub fn resolve(self, detected: Option<Self>) -> Self {
+        match self {
+            Self::Auto => detected.unwrap_or(Self::Classic),
+            explicit => explicit,
+        }
+    }
+}
 
 /// What a prompt link says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -23,6 +60,7 @@ pub struct Prompt {
     pub ms: Option<u64>,
     /// Directory the next command runs in.
     pub cwd: Option<String>,
+    pub style: Option<Style>,
 }
 
 impl Prompt {
@@ -36,6 +74,7 @@ impl Prompt {
                 "exit" => prompt.exit = value.parse().ok(),
                 "ms" => prompt.ms = value.parse().ok(),
                 "cwd" if !value.is_empty() => prompt.cwd = Some(percent_decode(value)),
+                "style" => prompt.style = Style::parse(value),
                 _ => {}
             }
         }
@@ -57,9 +96,12 @@ pub enum Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub command: String,
+    /// Grid column where the command starts behind the replaced shell prompt.
+    pub command_start: usize,
     pub cwd: Option<String>,
     /// `None` while the command is still running (no later prompt yet).
     pub result: Option<BlockResult>,
+    pub detected_style: Option<Style>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +140,9 @@ pub fn layout<T>(term: &Term<T>, top: Line, bottom: Line) -> Vec<Row> {
         } else {
             Row::Header(Header {
                 command: scan.command,
+                command_start: scan.command_start,
                 cwd: prompt.cwd.clone(),
+                detected_style: prompt.style,
                 result: next
                     .as_ref()
                     .filter(|n| n.seq != prompt.seq)
@@ -117,6 +161,7 @@ struct RowScan {
     prompt: Option<Prompt>,
     /// Text after the prompt on this row, without the right prompt.
     command: String,
+    command_start: usize,
     /// Whether output precedes the prompt on this row.
     output_before: bool,
 }
@@ -125,6 +170,7 @@ fn scan_row<T>(term: &Term<T>, line: Line) -> RowScan {
     let row = &term.grid()[line];
     let mut prompt = None;
     let mut command = String::new();
+    let mut command_start = 0;
     let mut output_before = false;
     for col in 0..term.columns() {
         let cell = &row[Column(col)];
@@ -132,7 +178,14 @@ fn scan_row<T>(term: &Term<T>, line: Line) -> RowScan {
             continue;
         }
         match cell.hyperlink() {
-            Some(link) if link.uri().starts_with(PROMPT) => prompt = Prompt::parse(link.uri()),
+            Some(link) if link.uri().starts_with(PROMPT) => {
+                prompt = Prompt::parse(link.uri());
+                command_start += if cell.flags.contains(Flags::WIDE_CHAR) {
+                    2
+                } else {
+                    1
+                };
+            }
             Some(link) if link.uri().starts_with(RIGHT_PROMPT) => {}
             _ if prompt.is_some() => command.push(cell.c),
             _ => output_before |= cell.c != ' ',
@@ -142,6 +195,7 @@ fn scan_row<T>(term: &Term<T>, line: Line) -> RowScan {
         output_before: output_before && prompt.is_some(),
         prompt,
         command: command.trim().to_string(),
+        command_start,
     }
 }
 
@@ -171,6 +225,8 @@ fn percent_decode(value: &str) -> String {
 mod tests {
     use super::*;
     use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::index::{Point as GridPoint, Side};
+    use alacritty_terminal::selection::{Selection, SelectionType};
     use alacritty_terminal::term::Config;
     use alacritty_terminal::term::test::TermSize;
     use alacritty_terminal::vte::ansi::Processor;
@@ -195,7 +251,9 @@ mod tests {
     fn header(command: &str, exit: i32, ms: Option<u64>) -> Row {
         Row::Header(Header {
             command: command.into(),
+            command_start: 4,
             cwd: Some("/tmp/a b".into()),
+            detected_style: None,
             result: Some(BlockResult {
                 exit: Some(exit),
                 ms,
@@ -212,13 +270,27 @@ mod tests {
                 seq: 3,
                 exit: Some(1),
                 ms: Some(42),
-                cwd: Some("/tmp/a b;c".into())
+                cwd: Some("/tmp/a b;c".into()),
+                style: None,
             }
         );
         let p = Prompt::parse("telar://prompt?seq=1&exit=0&ms=&cwd=/M%C3%BAsica").unwrap();
         assert_eq!((p.ms, p.cwd.as_deref()), (None, Some("/Música")));
         assert!(Prompt::parse("https://example.com").is_none());
         assert!(Prompt::parse("telar://prompt?seq=x").is_none());
+    }
+
+    #[test]
+    fn prompt_style_metadata_is_recognized_without_changing_prompt_text() {
+        let prompt =
+            Prompt::parse("telar://prompt?seq=8&exit=0&ms=4&cwd=%2Ftmp&style=powerlevel10k")
+                .unwrap();
+        assert_eq!(prompt.style, Some(Style::Powerlevel10k));
+        assert_eq!(Style::parse("starship"), Some(Style::Starship));
+        assert_eq!(Style::parse("unknown"), None);
+        assert_eq!(Style::Auto.resolve(Some(Style::Starship)), Style::Starship);
+        assert_eq!(Style::Auto.resolve(None), Style::Classic);
+        assert_eq!(Style::Lean.resolve(Some(Style::Powerlevel10k)), Style::Lean);
     }
 
     #[test]
@@ -240,6 +312,35 @@ mod tests {
     }
 
     #[test]
+    fn selecting_header_command_columns_copies_only_the_command() {
+        let t = term(
+            40,
+            5,
+            &format!("{}ls\r\n{}", prompt(1, 0, ""), prompt(2, 0, "")),
+        );
+        let rows = layout(&t, Line(0), Line(4));
+        let Row::Header(header) = &rows[0] else {
+            panic!("expected a command header")
+        };
+        assert_eq!(header.command, "ls");
+        assert_eq!(header.command_start, 4);
+        let command_start = header.command_start;
+
+        let mut t = t;
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            GridPoint::new(Line(0), Column(command_start)),
+            Side::Left,
+        );
+        selection.update(
+            GridPoint::new(Line(0), Column(command_start + 1)),
+            Side::Right,
+        );
+        t.selection = Some(selection);
+        assert_eq!(t.selection_to_string().as_deref(), Some("ls"));
+    }
+
+    #[test]
     fn a_running_command_has_no_result_yet() {
         let t = term(40, 4, &format!("{}sleep 30\r\nworking", prompt(1, 0, "")));
         let rows = layout(&t, Line(0), Line(3));
@@ -247,8 +348,10 @@ mod tests {
             rows[0],
             Row::Header(Header {
                 command: "sleep 30".into(),
+                command_start: 4,
                 cwd: Some("/tmp/a b".into()),
-                result: None
+                result: None,
+                detected_style: None,
             })
         );
     }

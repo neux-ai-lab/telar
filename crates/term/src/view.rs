@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use crate::backend::EventReceiver;
 use alacritty_terminal::event::{Event, WindowSize};
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -52,6 +53,7 @@ pub struct TermStyle {
     pub background_opacity: f32,
     pub copy_on_select: bool,
     pub option_as_alt: telarterm_config::OptionAsAlt,
+    pub block_style: blocks::Style,
 }
 
 impl TermStyle {
@@ -66,6 +68,7 @@ impl TermStyle {
             copy_on_select: cfg.copy_on_select,
             // Keyboard behavior belongs to Telar, never to the imported appearance.
             option_as_alt: telarterm_config::OptionAsAlt::default(),
+            block_style: blocks::Style::Auto,
         }
     }
 }
@@ -95,6 +98,7 @@ pub struct TerminalView {
     focus: FocusHandle,
     palette: Arc<Palette>,
     style: Arc<TermStyle>,
+    block_style: blocks::Style,
     geom: Arc<Mutex<Geom>>,
     font: Font,
     font_size: Pixels,
@@ -136,6 +140,7 @@ impl TerminalView {
             backend: Arc::new(backend),
             focus: cx.focus_handle(),
             palette: style.palette.clone(),
+            block_style: style.block_style,
             geom: Default::default(),
             font: font(style.font_family.clone()),
             font_size: px(style.font_size),
@@ -241,6 +246,11 @@ impl TerminalView {
     /// Replace the ANSI and default colors without touching terminal state.
     pub fn set_palette(&mut self, palette: Arc<Palette>, cx: &mut Context<Self>) {
         self.palette = palette;
+        cx.notify();
+    }
+
+    pub fn set_block_style(&mut self, style: blocks::Style, cx: &mut Context<Self>) {
+        self.block_style = style;
         cx.notify();
     }
 
@@ -386,8 +396,20 @@ impl TerminalView {
         } else {
             Side::Right
         };
-        let offset = self.backend.term.lock().grid().display_offset();
-        (GridPoint::new(Line(row as i32) - offset, Column(col)), side)
+        let term = self.backend.term.lock();
+        let offset = term.grid().display_offset();
+        let line = Line(row as i32) - offset;
+        let col = if !term.mode().contains(TermMode::ALT_SCREEN) {
+            match blocks::layout(&*term, line, line).first() {
+                Some(blocks::Row::Header(header)) => {
+                    (header.command_start + col).min(term.columns().saturating_sub(1))
+                }
+                _ => col,
+            }
+        } else {
+            col
+        };
+        (GridPoint::new(line, Column(col)), side)
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -646,6 +668,7 @@ impl Render for TerminalView {
         let font = self.font.clone();
         let font_size = self.font_size;
         let focus = self.focus.clone();
+        let block_style = self.block_style;
         let entity = cx.entity();
 
         div()
@@ -703,7 +726,16 @@ impl Render for TerminalView {
                         // Idle shell: its live prompt is redundant with the app's composer, so only
                         // prompts that ran a command (now history) are drawn.
                         paint_grid(
-                            &backend2, &palette, g, font, font_size, focused, locked, window, cx,
+                            &backend2,
+                            &palette,
+                            block_style,
+                            g,
+                            font,
+                            font_size,
+                            focused,
+                            locked,
+                            window,
+                            cx,
                         );
                     },
                 )
@@ -716,6 +748,7 @@ impl Render for TerminalView {
 fn paint_grid(
     backend: &Backend,
     palette: &Palette,
+    block_style: blocks::Style,
     g: Geom,
     base_font: Font,
     font_size: Pixels,
@@ -928,7 +961,15 @@ fn paint_grid(
     for (r, kind) in block_rows.iter().enumerate() {
         if let blocks::Row::Header(header) = kind {
             paint_block_header(
-                header, r, grid.cols, palette, g, &base_font, font_size, window, cx,
+                header,
+                r,
+                grid.cols,
+                block_style,
+                g,
+                &base_font,
+                font_size,
+                window,
+                cx,
             );
         }
     }
@@ -966,33 +1007,67 @@ fn paint_block_header(
     header: &blocks::Header,
     row: usize,
     cols: usize,
-    palette: &Palette,
+    preference: blocks::Style,
     g: Geom,
     base_font: &Font,
     font_size: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
-    use alacritty_terminal::vte::ansi::{Color, NamedColor};
-    let no_overrides = alacritty_terminal::term::color::Colors::default();
-    let named = |c| palette.resolve(Color::Named(c), &no_overrides);
-    let fg = named(NamedColor::Foreground);
-    let muted = colors::to_hsla(fg).opacity(0.55);
+    let style = preference.resolve(header.detected_style);
+    let (background, foreground, accent) = block_colors(style);
+    let muted = colors::hsla(foreground).opacity(0.70);
     let failed = header
         .result
         .is_some_and(|r| r.exit.is_some_and(|e| e != 0));
     let y = g.origin.y + g.line_height * row as f32;
     let width = g.cell_width * cols as f32;
-    if failed {
-        window.paint_quad(fill(
-            Bounds::new(point(g.origin.x, y), size(width, g.line_height)),
-            colors::to_hsla(named(NamedColor::Red)).opacity(0.10),
-        ));
-    }
     window.paint_quad(fill(
-        Bounds::new(point(g.origin.x, y), size(width, px(1.))),
-        colors::to_hsla(fg).opacity(0.12),
+        Bounds::new(point(g.origin.x, y), size(width, g.line_height)),
+        colors::hsla(background),
     ));
+    match style {
+        blocks::Style::Lean => window.paint_quad(fill(
+            Bounds::new(point(g.origin.x, y), size(px(3.), g.line_height)),
+            colors::hsla(accent),
+        )),
+        blocks::Style::Rainbow => {
+            let stripes = [0xff6b6b, 0xffc15a, 0x70d6a7, 0x78a9ff, 0xd38bff];
+            let stripe_width = width / stripes.len() as f32;
+            for (index, color) in stripes.into_iter().enumerate() {
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(g.origin.x + stripe_width * index as f32, y),
+                        size(stripe_width + px(1.), px(2.)),
+                    ),
+                    colors::hsla(color),
+                ));
+            }
+        }
+        blocks::Style::Powerline => window.paint_quad(fill(
+            Bounds::new(point(g.origin.x, y), size(g.cell_width * 4., g.line_height)),
+            colors::hsla(accent),
+        )),
+        blocks::Style::Powerlevel10k => {
+            window.paint_quad(fill(
+                Bounds::new(point(g.origin.x, y), size(width, px(2.))),
+                colors::hsla(accent),
+            ));
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(g.origin.x, y + g.line_height - px(2.)),
+                    size(width, px(2.)),
+                ),
+                colors::hsla(accent),
+            ));
+        }
+        blocks::Style::Classic | blocks::Style::Starship | blocks::Style::Auto => {
+            window.paint_quad(fill(
+                Bounds::new(point(g.origin.x, y), size(width, px(1.))),
+                colors::hsla(accent),
+            ));
+        }
+    }
     let shape = |text: String, color: Hsla, bold: bool, window: &mut Window| {
         let mut font = base_font.clone();
         if bold {
@@ -1010,7 +1085,12 @@ fn paint_block_header(
             .text_system()
             .shape_line(SharedString::from(text), font_size, &[run], None)
     };
-    let command = shape(header.command.clone(), colors::to_hsla(fg), true, window);
+    let command = shape(
+        header.command.clone(),
+        colors::hsla(foreground),
+        true,
+        window,
+    );
     let _ = command.paint(point(g.origin.x, y), g.line_height, window, cx);
 
     let mut meta = Vec::new();
@@ -1024,9 +1104,9 @@ fn paint_block_header(
         None => ("running".to_string(), muted),
         Some(r) if failed => (
             format!("✗ exit {}", r.exit.unwrap_or_default()),
-            colors::to_hsla(named(NamedColor::Red)),
+            colors::hsla(0xffb4ab),
         ),
-        Some(_) => ("✓".to_string(), colors::to_hsla(named(NamedColor::Green))),
+        Some(_) => ("✓".to_string(), colors::hsla(0xb8f1c2)),
     };
     let meta = shape(format!("{}  ", meta.join(" · ")), muted, false, window);
     let status = shape(status, status_color, false, window);
@@ -1035,6 +1115,17 @@ fn paint_block_header(
     let meta_x = (right - meta.width).max(g.origin.x + command.width + g.cell_width * 2.);
     let _ = meta.paint(point(meta_x, y), g.line_height, window, cx);
     let _ = status.paint(point(meta_x + meta.width, y), g.line_height, window, cx);
+}
+
+fn block_colors(style: blocks::Style) -> (u32, u32, u32) {
+    match style {
+        blocks::Style::Auto | blocks::Style::Classic => (0x252a38, 0xf2f4ff, 0x8aa7ff),
+        blocks::Style::Lean => (0x202b29, 0xe8fff5, 0x55c9a5),
+        blocks::Style::Rainbow => (0x2b2237, 0xfff4fe, 0xe58cff),
+        blocks::Style::Powerline => (0x1c2b3c, 0xf2f8ff, 0x174a63),
+        blocks::Style::Starship => (0x292638, 0xf7f3ff, 0xc39bff),
+        blocks::Style::Powerlevel10k => (0x30251f, 0xfff5e9, 0xffb45f),
+    }
 }
 
 /// `~` for the home folder, like most prompts.
@@ -1163,5 +1254,33 @@ mod tests {
         let mut text = String::new();
         append_cell_text(&mut text, cell.c, cell.zerowidth());
         assert_eq!(text, "e\u{301}");
+    }
+
+    #[test]
+    fn block_styles_have_distinct_fixed_colors_independent_of_terminal_palette() {
+        let styles = [
+            blocks::Style::Lean,
+            blocks::Style::Classic,
+            blocks::Style::Rainbow,
+            blocks::Style::Powerline,
+            blocks::Style::Starship,
+            blocks::Style::Powerlevel10k,
+        ];
+        let colors: Vec<_> = styles.into_iter().map(block_colors).collect();
+        for (index, color) in colors.iter().enumerate() {
+            assert!(!colors[..index].contains(color));
+            let (background, foreground, _) = *color;
+            // All foreground/background channel values differ substantially;
+            // the fixed RGB palettes do not inherit terminal theme colors.
+            let distance: i32 = [16, 8, 0]
+                .into_iter()
+                .map(|shift| {
+                    let a = ((background >> shift) & 0xff) as i32;
+                    let b = ((foreground >> shift) & 0xff) as i32;
+                    (a - b).abs()
+                })
+                .sum();
+            assert!(distance > 300);
+        }
     }
 }

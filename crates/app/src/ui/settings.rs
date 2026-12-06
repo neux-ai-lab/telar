@@ -313,6 +313,27 @@ impl Telar {
         self.save_appearance(prefs, cx);
     }
 
+    fn choose_block_style(
+        &mut self,
+        style: telarterm_term::blocks::Style,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.appearance.block_style == style {
+            return;
+        }
+        let mut prefs = self.appearance.clone();
+        prefs.block_style = style;
+        if self.save_appearance(prefs, cx) {
+            for entry in self.terms.values() {
+                entry
+                    .view
+                    .update(cx, |view, cx| view.set_block_style(style, cx));
+            }
+        }
+        window.refresh();
+    }
+
     fn choose_window_blur(
         &mut self,
         blur: WindowBlur,
@@ -541,6 +562,36 @@ impl Telar {
             .flex_1()
             .min_h_0()
             .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().child("Command block style"))
+                    .children(
+                        [
+                            ("Auto", telarterm_term::blocks::Style::Auto),
+                            ("Lean", telarterm_term::blocks::Style::Lean),
+                            ("Classic", telarterm_term::blocks::Style::Classic),
+                            ("Rainbow", telarterm_term::blocks::Style::Rainbow),
+                            ("Powerline", telarterm_term::blocks::Style::Powerline),
+                            ("Starship", telarterm_term::blocks::Style::Starship),
+                            (
+                                "Powerlevel10k",
+                                telarterm_term::blocks::Style::Powerlevel10k,
+                            ),
+                        ]
+                        .map(|(label, style)| {
+                            settings_button(label, label)
+                                .when(self.appearance.block_style == style, |d| {
+                                    d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
+                                })
+                                .activate(cx, move |this, window, cx| {
+                                    this.choose_block_style(style, window, cx)
+                                })
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .flex()

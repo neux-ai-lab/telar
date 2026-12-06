@@ -5754,6 +5754,7 @@ dependencies = [
  "futures",
  "gpui",
  "libc",
+ "serde",
  "telarterm-config",
  "telarterm-sys",
  "tempfile",
