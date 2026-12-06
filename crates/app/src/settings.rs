@@ -12,6 +12,20 @@ use telarterm_workspace::Store;
 
 pub const DEFAULT: &str = "telar:default";
 pub const GHOSTTY: &str = "telar:ghostty";
+/// What the default theme (`GHOSTTY`: Ghostty's colors when configured,
+/// Telar's own otherwise) is called in pickers.
+pub const DEFAULT_THEME_NAME: &str = "Telar (Default)";
+/// Best-known themes, one variant per family, for short lists like the
+/// welcome tour. Settings lists every theme.
+pub const POPULAR_THEMES: [&str; 7] = [
+    "classic:tokyo-night",
+    "classic:rose-pine",
+    "warp:dracula",
+    "warp:gruvbox_dark",
+    "warp:solarized_dark",
+    "warp:warp_dark",
+    "warp:solarized_light",
+];
 pub const CLASSIC_COUNT: usize = 7;
 const KEY: &str = "appearance.v1";
 const MAX_YAML: usize = 256 * 1024;
@@ -493,6 +507,26 @@ mod tests {
                 .iter()
                 .all(|t| t.palette.ansi.iter().all(Option::is_some))
         );
+    }
+
+    #[test]
+    fn popular_themes_exist_once_per_family() {
+        let catalog = builtins();
+        let mut families = std::collections::HashSet::new();
+        for id in POPULAR_THEMES {
+            assert!(catalog.iter().any(|t| t.id == id), "{id} is not bundled");
+            let family = id
+                .split(':')
+                .nth(1)
+                .unwrap()
+                .split(['-', '_'])
+                .next()
+                .unwrap();
+            // Solarized light and dark are the one deliberate pair.
+            if family != "solarized" {
+                assert!(families.insert(family), "{id} repeats a family");
+            }
+        }
     }
 
     #[test]

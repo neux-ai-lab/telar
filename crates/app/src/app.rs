@@ -224,7 +224,7 @@ pub struct Telar {
     _quit: Option<Subscription>,
     pub config: telarterm_config::Config,
     pub window_material: crate::window_material::WindowMaterial,
-    appearance_baseline: telarterm_config::Config,
+    pub(crate) appearance_baseline: telarterm_config::Config,
     pub appearance: crate::settings::Preferences,
     pub theme_catalog: Vec<crate::settings::Theme>,
     pub appearance_error: Option<String>,

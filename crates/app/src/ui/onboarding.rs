@@ -42,7 +42,9 @@ impl Step {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Step::Theme => "Applies right away. Browse every theme later in Settings → Theme.",
+            Step::Theme => {
+                "The most popular themes. Applies right away; every theme and variant is in Settings → Theme."
+            }
             Step::Blocks => {
                 "How each finished command is headed. Disabled keeps your shell prompt (Starship, Powerlevel10k…) as is."
             }
@@ -68,6 +70,8 @@ pub(crate) struct Onboarding {
     step: Step,
     focus: FocusHandle,
     agents: Vec<FoundAgent>,
+    /// Colors of the default theme, read once (it loads Ghostty's config).
+    default_palette: crate::settings::Palette,
 }
 
 /// Registry ids of the agents Telar has a plugin for.
@@ -130,10 +134,16 @@ impl Telar {
         let focus = cx.focus_handle();
         window.focus(&focus);
         let agents = self.installed_agents();
+        let default = crate::settings::Preferences {
+            active: crate::settings::GHOSTTY.into(),
+            ..Default::default()
+        }
+        .resolve(&self.appearance_baseline, &self.theme_catalog);
         self.onboarding = Some(Onboarding {
             step: Step::Theme,
             focus,
             agents,
+            default_palette: crate::settings::Palette::from_config(&default.config),
         });
         self.refresh_hooks_status(cx);
         cx.notify();
@@ -318,18 +328,21 @@ impl Telar {
         }
     }
 
-    /// Theme ids the first step offers: the terminal's own and the classics.
+    /// Themes the first step offers: Telar's default and the best-known
+    /// themes, one variant each (Settings lists them all).
     fn onboarding_themes(&self) -> Vec<(String, String, Option<crate::settings::Palette>)> {
+        let default_palette = self.onboarding.as_ref().map(|t| t.default_palette.clone());
         std::iter::once((
             crate::settings::GHOSTTY.to_string(),
-            "Current Ghostty".to_string(),
-            None,
+            crate::settings::DEFAULT_THEME_NAME.to_string(),
+            default_palette,
         ))
-        .chain(
-            self.theme_catalog[..crate::settings::CLASSIC_COUNT]
+        .chain(crate::settings::POPULAR_THEMES.iter().filter_map(|id| {
+            self.theme_catalog
                 .iter()
-                .map(|t| (t.id.clone(), t.name.clone(), Some(t.palette.clone()))),
-        )
+                .find(|t| t.id == *id)
+                .map(|t| (t.id.clone(), t.name.clone(), Some(t.palette.clone())))
+        }))
         .collect()
     }
 
