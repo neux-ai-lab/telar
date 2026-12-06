@@ -2,6 +2,7 @@ pub mod backend;
 pub mod blocks;
 pub mod colors;
 mod events;
+pub mod header;
 pub mod keys;
 pub mod shell_integration;
 pub mod view;

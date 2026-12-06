@@ -7,11 +7,117 @@ use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::Flags;
+use serde::{Deserialize, Serialize};
 
 const PROMPT: &str = "telar://prompt?";
 const RIGHT_PROMPT: &str = "telar://rprompt";
 /// How far below the visible rows to look for the prompt that ends a block.
 const RESULT_SEARCH: i32 = 5_000;
+
+/// Visual treatment for command block headers. `Disabled` leaves the shell's
+/// own prompt (Starship, Powerlevel10k, ...) on screen untouched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    #[default]
+    #[serde(alias = "auto")]
+    Disabled,
+    Lean,
+    Classic,
+    Rainbow,
+    Powerline,
+    #[serde(alias = "starship")]
+    Trail,
+    #[serde(alias = "powerlevel10k")]
+    Capsule,
+    Ledger,
+    Gutter,
+    Tag,
+    Minimal,
+    Bracket,
+    Signal,
+    Slant,
+    Pipe,
+    Path,
+    Chip,
+    Neon,
+    Retro,
+    Compact,
+    Banner,
+    Glyph,
+    Badge,
+    Orbit,
+    Pulse,
+}
+
+impl Style {
+    /// Every style, in the order settings list them.
+    pub const ALL: [Style; 25] = [
+        Style::Disabled,
+        Style::Lean,
+        Style::Classic,
+        Style::Rainbow,
+        Style::Powerline,
+        Style::Trail,
+        Style::Capsule,
+        Style::Ledger,
+        Style::Gutter,
+        Style::Tag,
+        Style::Minimal,
+        Style::Bracket,
+        Style::Signal,
+        Style::Slant,
+        Style::Pipe,
+        Style::Path,
+        Style::Chip,
+        Style::Neon,
+        Style::Retro,
+        Style::Compact,
+        Style::Banner,
+        Style::Glyph,
+        Style::Badge,
+        Style::Orbit,
+        Style::Pulse,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Style::Disabled => "Disabled",
+            Style::Lean => "Lean",
+            Style::Classic => "Classic",
+            Style::Rainbow => "Rainbow",
+            Style::Powerline => "Powerline",
+            Style::Trail => "Trail",
+            Style::Capsule => "Capsule",
+            Style::Ledger => "Ledger",
+            Style::Gutter => "Gutter",
+            Style::Tag => "Tag",
+            Style::Minimal => "Minimal",
+            Style::Bracket => "Bracket",
+            Style::Signal => "Signal",
+            Style::Slant => "Slant",
+            Style::Pipe => "Pipe",
+            Style::Path => "Path",
+            Style::Chip => "Chip",
+            Style::Neon => "Neon",
+            Style::Retro => "Retro",
+            Style::Compact => "Compact",
+            Style::Banner => "Banner",
+            Style::Glyph => "Glyph",
+            Style::Badge => "Badge",
+            Style::Orbit => "Orbit",
+            Style::Pulse => "Pulse",
+        }
+    }
+
+    /// Draws Nerd Font icons: needs a patched font to look right.
+    pub fn nerd_font(self) -> bool {
+        matches!(
+            self,
+            Style::Glyph | Style::Badge | Style::Orbit | Style::Pulse
+        )
+    }
+}
 
 /// What a prompt link says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,7 +162,11 @@ pub enum Row {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
+    /// Sequence number of the prompt this header replaces.
+    pub seq: u64,
     pub command: String,
+    /// Grid column where the command starts behind the replaced shell prompt.
+    pub command_start: usize,
     pub cwd: Option<String>,
     /// `None` while the command is still running (no later prompt yet).
     pub result: Option<BlockResult>,
@@ -97,7 +207,9 @@ pub fn layout<T>(term: &Term<T>, top: Line, bottom: Line) -> Vec<Row> {
             Row::Hidden
         } else {
             Row::Header(Header {
+                seq: prompt.seq,
                 command: scan.command,
+                command_start: scan.command_start,
                 cwd: prompt.cwd.clone(),
                 result: next
                     .as_ref()
@@ -117,6 +229,7 @@ struct RowScan {
     prompt: Option<Prompt>,
     /// Text after the prompt on this row, without the right prompt.
     command: String,
+    command_start: usize,
     /// Whether output precedes the prompt on this row.
     output_before: bool,
 }
@@ -125,6 +238,7 @@ fn scan_row<T>(term: &Term<T>, line: Line) -> RowScan {
     let row = &term.grid()[line];
     let mut prompt = None;
     let mut command = String::new();
+    let mut command_start = 0;
     let mut output_before = false;
     for col in 0..term.columns() {
         let cell = &row[Column(col)];
@@ -132,7 +246,14 @@ fn scan_row<T>(term: &Term<T>, line: Line) -> RowScan {
             continue;
         }
         match cell.hyperlink() {
-            Some(link) if link.uri().starts_with(PROMPT) => prompt = Prompt::parse(link.uri()),
+            Some(link) if link.uri().starts_with(PROMPT) => {
+                prompt = Prompt::parse(link.uri());
+                command_start += if cell.flags.contains(Flags::WIDE_CHAR) {
+                    2
+                } else {
+                    1
+                };
+            }
             Some(link) if link.uri().starts_with(RIGHT_PROMPT) => {}
             _ if prompt.is_some() => command.push(cell.c),
             _ => output_before |= cell.c != ' ',
@@ -142,6 +263,7 @@ fn scan_row<T>(term: &Term<T>, line: Line) -> RowScan {
         output_before: output_before && prompt.is_some(),
         prompt,
         command: command.trim().to_string(),
+        command_start,
     }
 }
 
@@ -171,6 +293,8 @@ fn percent_decode(value: &str) -> String {
 mod tests {
     use super::*;
     use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::index::{Point as GridPoint, Side};
+    use alacritty_terminal::selection::{Selection, SelectionType};
     use alacritty_terminal::term::Config;
     use alacritty_terminal::term::test::TermSize;
     use alacritty_terminal::vte::ansi::Processor;
@@ -192,9 +316,11 @@ mod tests {
         )
     }
 
-    fn header(command: &str, exit: i32, ms: Option<u64>) -> Row {
+    fn header(seq: u64, command: &str, exit: i32, ms: Option<u64>) -> Row {
         Row::Header(Header {
+            seq,
             command: command.into(),
+            command_start: 4,
             cwd: Some("/tmp/a b".into()),
             result: Some(BlockResult {
                 exit: Some(exit),
@@ -212,13 +338,49 @@ mod tests {
                 seq: 3,
                 exit: Some(1),
                 ms: Some(42),
-                cwd: Some("/tmp/a b;c".into())
+                cwd: Some("/tmp/a b;c".into()),
             }
         );
         let p = Prompt::parse("telar://prompt?seq=1&exit=0&ms=&cwd=/M%C3%BAsica").unwrap();
         assert_eq!((p.ms, p.cwd.as_deref()), (None, Some("/Música")));
         assert!(Prompt::parse("https://example.com").is_none());
         assert!(Prompt::parse("telar://prompt?seq=x").is_none());
+    }
+
+    #[test]
+    fn disabled_is_the_default_style_and_reads_the_old_auto_value() {
+        assert_eq!(Style::default(), Style::Disabled);
+        let style: Style = serde_json::from_str(r#""auto""#).unwrap();
+        assert_eq!(style, Style::Disabled);
+        // Renamed styles keep reading their old names.
+        let style: Style = serde_json::from_str(r#""powerlevel10k""#).unwrap();
+        assert_eq!(style, Style::Capsule);
+        let style: Style = serde_json::from_str(r#""starship""#).unwrap();
+        assert_eq!(style, Style::Trail);
+        // Links from older shell scripts may still carry a style; it is ignored.
+        let p = Prompt::parse("telar://prompt?seq=8&exit=0&ms=4&cwd=%2Ftmp&style=starship");
+        assert_eq!(p.map(|p| p.seq), Some(8));
+    }
+
+    #[test]
+    fn starship_color_segments_still_produce_command_blocks() {
+        let starship_prompt = concat!(
+            "\x1b]8;;telar://prompt?seq=1&exit=0&ms=15&cwd=%2Ftmp\x07",
+            "\x1b[38;2;243;139;168m",
+            "\x1b[48;2;243;139;168;38;2;17;17;27m kev",
+            "\x1b[48;2;250;179;135;38;2;243;139;168m",
+            "\x1b[38;2;17;17;27m ~/project",
+            "\x1b[0m❯ \x1b]8;;\x07",
+            "git status\r\n",
+            "\x1b]8;;telar://prompt?seq=2&exit=0&ms=20&cwd=%2Ftmp\x07",
+            "❯ \x1b]8;;\x07"
+        );
+        let t = term(80, 5, starship_prompt);
+        let rows = layout(&t, Line(0), Line(4));
+        let Row::Header(header) = &rows[0] else {
+            panic!("Starship prompt did not produce a command block: {rows:?}");
+        };
+        assert_eq!(header.command, "git status");
     }
 
     #[test]
@@ -231,12 +393,41 @@ mod tests {
         );
         let t = term(40, 6, &bytes);
         let rows = layout(&t, Line(0), Line(5));
-        assert_eq!(rows[0], header("ls", 0, Some(12)));
+        assert_eq!(rows[0], header(1, "ls", 0, Some(12)));
         assert_eq!(rows[1], Row::Plain);
-        assert_eq!(rows[2], header("false", 1, Some(3)));
+        assert_eq!(rows[2], header(2, "false", 1, Some(3)));
         // The live prompt has nothing typed yet.
         assert_eq!(rows[3], Row::Hidden);
         assert_eq!(rows[4], Row::Plain);
+    }
+
+    #[test]
+    fn selecting_header_command_columns_copies_only_the_command() {
+        let t = term(
+            40,
+            5,
+            &format!("{}ls\r\n{}", prompt(1, 0, ""), prompt(2, 0, "")),
+        );
+        let rows = layout(&t, Line(0), Line(4));
+        let Row::Header(header) = &rows[0] else {
+            panic!("expected a command header")
+        };
+        assert_eq!(header.command, "ls");
+        assert_eq!(header.command_start, 4);
+        let command_start = header.command_start;
+
+        let mut t = t;
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            GridPoint::new(Line(0), Column(command_start)),
+            Side::Left,
+        );
+        selection.update(
+            GridPoint::new(Line(0), Column(command_start + 1)),
+            Side::Right,
+        );
+        t.selection = Some(selection);
+        assert_eq!(t.selection_to_string().as_deref(), Some("ls"));
     }
 
     #[test]
@@ -246,9 +437,11 @@ mod tests {
         assert_eq!(
             rows[0],
             Row::Header(Header {
+                seq: 1,
                 command: "sleep 30".into(),
+                command_start: 4,
                 cwd: Some("/tmp/a b".into()),
-                result: None
+                result: None,
             })
         );
     }
@@ -295,7 +488,7 @@ mod tests {
         );
         let t = term(40, 6, &bytes);
         let rows = layout(&t, Line(0), Line(1));
-        assert_eq!(rows[0], header("ls", 2, Some(7)));
+        assert_eq!(rows[0], header(1, "ls", 2, Some(7)));
     }
 
     #[test]

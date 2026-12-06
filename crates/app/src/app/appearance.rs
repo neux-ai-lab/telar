@@ -1,13 +1,22 @@
 use super::*;
 use crate::{settings::Preferences, theme};
-
 impl Telar {
+    /// Makes `prefs` the current appearance without saving it.
+    fn adopt_appearance(&mut self, prefs: Preferences, cx: &mut Context<Self>) {
+        self.appearance = prefs;
+        self.style = std::sync::Arc::new(TermStyle {
+            background_opacity: 0.0,
+            block_style: self.appearance.block_style,
+            ..TermStyle::from_config(&self.config)
+        });
+        self.appearance_error = None;
+        cx.notify();
+    }
+
     pub(crate) fn save_appearance(&mut self, prefs: Preferences, cx: &mut Context<Self>) -> bool {
         match prefs.save(&self.store) {
             Ok(()) => {
-                self.appearance = prefs;
-                self.appearance_error = None;
-                cx.notify();
+                self.adopt_appearance(prefs, cx);
                 true
             }
             Err(err) => {
@@ -24,9 +33,24 @@ impl Telar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.save_appearance(prefs, cx) {
-            return;
+        if self.save_appearance(prefs, cx) {
+            self.refresh_appearance(window, cx);
         }
+    }
+
+    /// Shows `prefs` everywhere (theme, blocks, window material) without
+    /// saving them: pickers preview with it and restore or save afterwards.
+    pub(crate) fn preview_appearance(
+        &mut self,
+        prefs: Preferences,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.adopt_appearance(prefs, cx);
+        self.refresh_appearance(window, cx);
+    }
+
+    fn refresh_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let effective = self
             .appearance
             .resolve(&self.appearance_baseline, &self.theme_catalog);
@@ -44,6 +68,7 @@ impl Telar {
         if palette_changed {
             self.style = std::sync::Arc::new(TermStyle {
                 background_opacity: 0.0,
+                block_style: self.appearance.block_style,
                 ..TermStyle::from_config(&self.config)
             });
             for entry in self.terms.values() {
@@ -52,6 +77,12 @@ impl Telar {
                     .view
                     .update(cx, |view, cx| view.set_palette(palette, cx));
             }
+        }
+        for entry in self.terms.values() {
+            let style = self.appearance.block_style;
+            entry
+                .view
+                .update(cx, |view, cx| view.set_block_style(style, cx));
         }
         self.refresh_composer_colors(cx);
         window.refresh();

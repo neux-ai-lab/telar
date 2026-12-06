@@ -231,7 +231,7 @@ pub struct Telar {
     pub local_warp_themes: Option<Vec<crate::settings::Theme>>,
     pub local_warp_scan_pending: bool,
     pub settings_panel: Option<crate::ui::settings::SettingsPanel>,
-    style: std::sync::Arc<TermStyle>,
+    pub(crate) style: std::sync::Arc<TermStyle>,
     sock: PathBuf,
     hook_bin: PathBuf,
     _tasks: Vec<Task<()>>,
@@ -532,6 +532,7 @@ impl Telar {
             // Terminals sit directly on the window glass, like the rest of the chrome.
             style: std::sync::Arc::new(TermStyle {
                 background_opacity: 0.0,
+                block_style: appearance.block_style,
                 ..TermStyle::from_config(&config)
             }),
             config,

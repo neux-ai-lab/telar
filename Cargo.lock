@@ -5754,9 +5754,12 @@ dependencies = [
  "futures",
  "gpui",
  "libc",
+ "serde",
+ "serde_json",
  "telarterm-config",
  "telarterm-sys",
  "tempfile",
+ "unicode-width",
 ]
 
 [[package]]

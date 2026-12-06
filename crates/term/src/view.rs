@@ -1,16 +1,18 @@
 //! GPUI view that renders an alacritty grid and forwards input to the PTY.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::backend::EventReceiver;
 use alacritty_terminal::event::{Event, WindowSize};
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 use futures::StreamExt;
 use gpui::{
@@ -24,6 +26,7 @@ use gpui::{
 use crate::backend::{Backend, GridSize, SpawnOptions};
 use crate::blocks;
 use crate::colors::{self, Palette};
+use crate::header;
 use crate::keys;
 
 #[derive(Clone, Debug)]
@@ -52,6 +55,7 @@ pub struct TermStyle {
     pub background_opacity: f32,
     pub copy_on_select: bool,
     pub option_as_alt: telarterm_config::OptionAsAlt,
+    pub block_style: blocks::Style,
 }
 
 impl TermStyle {
@@ -66,6 +70,7 @@ impl TermStyle {
             copy_on_select: cfg.copy_on_select,
             // Keyboard behavior belongs to Telar, never to the imported appearance.
             option_as_alt: telarterm_config::OptionAsAlt::default(),
+            block_style: blocks::Style::Disabled,
         }
     }
 }
@@ -95,6 +100,8 @@ pub struct TerminalView {
     focus: FocusHandle,
     palette: Arc<Palette>,
     style: Arc<TermStyle>,
+    block_style: blocks::Style,
+    branches: BranchCache,
     geom: Arc<Mutex<Geom>>,
     font: Font,
     font_size: Pixels,
@@ -103,6 +110,9 @@ pub struct TerminalView {
     pub last_output: Instant,
     scroll_px: f32,
     selecting: bool,
+    /// Button held while a TUI receives mouse reports, and the last reported cell.
+    mouse_held: Option<u8>,
+    mouse_cell_last: Option<(usize, usize)>,
     marked_text: Option<String>,
     /// While locked the PTY gets no keyboard input (the shell is idle at its prompt and
     /// the app's composer owns typing); copy and scrolling still work.
@@ -136,6 +146,8 @@ impl TerminalView {
             backend: Arc::new(backend),
             focus: cx.focus_handle(),
             palette: style.palette.clone(),
+            block_style: style.block_style,
+            branches: Default::default(),
             geom: Default::default(),
             font: font(style.font_family.clone()),
             font_size: px(style.font_size),
@@ -145,6 +157,8 @@ impl TerminalView {
             last_output: Instant::now(),
             scroll_px: 0.,
             selecting: false,
+            mouse_held: None,
+            mouse_cell_last: None,
             marked_text: None,
             input_locked: false,
             _events: events,
@@ -241,6 +255,11 @@ impl TerminalView {
     /// Replace the ANSI and default colors without touching terminal state.
     pub fn set_palette(&mut self, palette: Arc<Palette>, cx: &mut Context<Self>) {
         self.palette = palette;
+        cx.notify();
+    }
+
+    pub fn set_block_style(&mut self, style: blocks::Style, cx: &mut Context<Self>) {
+        self.block_style = style;
         cx.notify();
     }
 
@@ -386,12 +405,68 @@ impl TerminalView {
         } else {
             Side::Right
         };
-        let offset = self.backend.term.lock().grid().display_offset();
-        (GridPoint::new(Line(row as i32) - offset, Column(col)), side)
+        let term = self.backend.term.lock();
+        let offset = term.grid().display_offset();
+        let line = Line(row as i32) - offset;
+        // A header draws the command at its own column: map back to the grid.
+        let col = match blocks::layout(&*term, line, line).first() {
+            Some(blocks::Row::Header(header)) if !term.mode().contains(TermMode::ALT_SCREEN) => {
+                match header_line(
+                    header,
+                    self.block_style,
+                    &self.palette,
+                    &self.branches,
+                    term.columns(),
+                ) {
+                    Some(drawn) => (header.command_start + col.saturating_sub(drawn.command_col()))
+                        .min(term.columns().saturating_sub(1)),
+                    None => col,
+                }
+            }
+            _ => col,
+        };
+        (GridPoint::new(line, Column(col)), side)
+    }
+
+    /// The program asked for mouse events (xterm modes 1000/1002/1003). Shift
+    /// keeps the mouse local, so text can still be selected.
+    fn reports_mouse(&self, modifiers: &gpui::Modifiers) -> bool {
+        self.mode().intersects(TermMode::MOUSE_MODE) && !modifiers.shift
+    }
+
+    fn report_mouse(
+        &mut self,
+        button: u8,
+        pressed: bool,
+        position: Point<Pixels>,
+        modifiers: &gpui::Modifiers,
+    ) {
+        let (col, row) = self.mouse_cell(position);
+        self.mouse_cell_last = Some((col, row));
+        let report = mouse_report(
+            button,
+            modifier_bits(modifiers),
+            pressed,
+            col,
+            row,
+            self.mode(),
+        );
+        self.backend.write(report);
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
+        if self.reports_mouse(&ev.modifiers) {
+            if let Some(button) = button_code(ev.button) {
+                self.mouse_held = Some(button);
+                self.report_mouse(button, true, ev.position, &ev.modifiers);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if ev.button != MouseButton::Left {
+            return;
+        }
         let (p, side) = self.grid_point(ev.position);
         let ty = match ev.click_count {
             2 => SelectionType::Semantic,
@@ -404,6 +479,20 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !self.selecting {
+            // Drags (1002) while a button is held; any motion with 1003.
+            let held = self.mouse_held.filter(|_| ev.pressed_button.is_some());
+            let wanted = match held {
+                Some(_) => mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION),
+                None => mode.contains(TermMode::MOUSE_MOTION),
+            };
+            if wanted && Some(self.mouse_cell(ev.position)) != self.mouse_cell_last {
+                // 32 marks motion; 3 is "no button".
+                self.report_mouse(32 + held.unwrap_or(3), true, ev.position, &ev.modifiers);
+            }
+            return;
+        }
         if !self.selecting || ev.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -415,26 +504,54 @@ impl TerminalView {
     }
 
     fn on_mouse_up(&mut self, ev: &MouseUpEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(button) = self.mouse_held.take() {
+            if self.mode().intersects(TermMode::MOUSE_MODE) {
+                self.report_mouse(button, false, ev.position, &ev.modifiers);
+            }
+            return;
+        }
+        if ev.button != MouseButton::Left || !self.selecting {
+            return;
+        }
         self.selecting = false;
         let (point, _) = self.grid_point(ev.position);
+        let mut arrows = None;
         let clicked = {
             let mut term = self.backend.term.lock();
             let clicked = term.selection.as_ref().is_some_and(|s| s.is_empty());
             if clicked {
                 term.selection = None;
             }
-            clicked
+            let url = clicked
                 .then(|| {
                     let row = &term.grid()[point.line];
                     let line: String = row.into_iter().map(|cell| cell.c).collect();
                     url_at_column(&line, point.column.0)
                 })
-                .flatten()
+                .flatten();
+            // A plain click in a program's input line moves its cursor there.
+            if clicked
+                && url.is_none()
+                && ev.click_count == 1
+                && !ev.modifiers.modified()
+                && !self.input_locked
+                && term.grid().display_offset() == 0
+                && (term.mode().contains(TermMode::ALT_SCREEN)
+                    || self.backend.foreground_is_program())
+            {
+                let cursor = term.grid().cursor.point;
+                arrows = cursor_moves(&*term, cursor, point)
+                    .map(|n| arrow_keys(n, term.mode().contains(TermMode::APP_CURSOR)));
+            }
+            url
         };
         if let Some(url) = clicked {
             std::thread::spawn(move || {
                 let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
             });
+        }
+        if let Some(arrows) = arrows.filter(|a| !a.is_empty()) {
+            self.backend.write(arrows);
         }
         if self.style.copy_on_select {
             self.copy(cx);
@@ -456,7 +573,7 @@ impl TerminalView {
         let mode = self.mode();
         if mode.intersects(TermMode::MOUSE_MODE) {
             let (col, row) = self.mouse_cell(ev.position);
-            let report = mouse_wheel_report(lines > 0, col, row, mode);
+            let report = mouse_report(if lines > 0 { 64 } else { 65 }, 0, true, col, row, mode);
             for _ in 0..lines.unsigned_abs() {
                 self.backend.write(report.clone());
             }
@@ -557,17 +674,40 @@ mod url_tests {
     }
 }
 
-/// Encode an xterm wheel event (button 64 = up, 65 = down).
-fn mouse_wheel_report(up: bool, col: usize, row: usize, mode: TermMode) -> Vec<u8> {
-    let button = if up { 64 } else { 65 };
-    let x = col + 33;
-    let y = row + 33;
-    if mode.contains(TermMode::SGR_MOUSE) {
-        return format!("\x1b[<{button};{};{}M", col + 1, row + 1).into_bytes();
+/// xterm button code: 0 left, 1 middle, 2 right.
+fn button_code(button: MouseButton) -> Option<u8> {
+    match button {
+        MouseButton::Left => Some(0),
+        MouseButton::Middle => Some(1),
+        MouseButton::Right => Some(2),
+        _ => None,
     }
+}
 
+/// xterm modifier bits: shift 4, meta 8, control 16.
+fn modifier_bits(m: &gpui::Modifiers) -> u8 {
+    (m.shift as u8) * 4 + (m.alt as u8) * 8 + (m.control as u8) * 16
+}
+
+/// Encode an xterm mouse event at a viewport cell. `button` is 0-2 for clicks
+/// (+32 for motion) and 64/65 for the wheel; `pressed` is false on release.
+fn mouse_report(
+    button: u8,
+    mods: u8,
+    pressed: bool,
+    col: usize,
+    row: usize,
+    mode: TermMode,
+) -> Vec<u8> {
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let end = if pressed { 'M' } else { 'm' };
+        return format!("\x1b[<{};{};{}{end}", button + mods, col + 1, row + 1).into_bytes();
+    }
+    // Legacy reports cannot say which button was released.
+    let code = if pressed { button } else { 3 } + mods;
+    let (x, y) = (col + 33, row + 33);
     let mut report = b"\x1b[M".to_vec();
-    report.push((button + 32) as u8);
+    report.push(code + 32);
     if mode.contains(TermMode::UTF8_MOUSE) {
         for coord in [x, y] {
             if let Some(ch) = char::from_u32(coord as u32) {
@@ -580,6 +720,67 @@ fn mouse_wheel_report(up: bool, col: usize, row: usize, mode: TermMode) -> Vec<u
         report.push(y.min(u8::MAX as usize) as u8);
     }
     report
+}
+
+/// Characters between the cursor and `target` when both sit on one line of
+/// input (the same row, or rows joined by soft wraps); negative is leftward.
+/// The target is clamped to just after the line's last character.
+fn cursor_moves<T>(term: &Term<T>, cursor: GridPoint, target: GridPoint) -> Option<isize> {
+    let grid = term.grid();
+    let cols = term.columns();
+    let (top, bottom) = if cursor.line <= target.line {
+        (cursor.line, target.line)
+    } else {
+        (target.line, cursor.line)
+    };
+    let wrapped = (top.0..bottom.0).all(|line| {
+        grid[Line(line)][Column(cols - 1)]
+            .flags
+            .contains(Flags::WRAPLINE)
+    });
+    if !wrapped {
+        return None;
+    }
+    let row = &grid[target.line];
+    let end = (0..cols)
+        .rev()
+        .find(|&c| row[Column(c)].c != ' ')
+        .map_or(0, |c| c + 1);
+    let target_col = if target.line == cursor.line {
+        target.column.0.min(end.max(cursor.column.0))
+    } else {
+        target.column.0.min(end)
+    };
+    let target = GridPoint::new(target.line, Column(target_col));
+    let (from, to, sign) = if cursor <= target {
+        (cursor, target, 1)
+    } else {
+        (target, cursor, -1)
+    };
+    let mut count = 0isize;
+    let mut point = from;
+    while point < to {
+        let flags = grid[point.line][point.column].flags;
+        if !flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            count += 1;
+        }
+        point = if point.column.0 + 1 >= cols {
+            GridPoint::new(point.line + 1, Column(0))
+        } else {
+            GridPoint::new(point.line, point.column + 1)
+        };
+    }
+    Some(count * sign)
+}
+
+fn arrow_keys(moves: isize, app_cursor: bool) -> Vec<u8> {
+    let key: &[u8] = match (moves > 0, app_cursor) {
+        (true, true) => b"\x1bOC",
+        (true, false) => b"\x1b[C",
+        (false, true) => b"\x1bOD",
+        (false, false) => b"\x1b[D",
+    };
+    key.repeat(moves.unsigned_abs())
 }
 
 const MAX_EVENT_BATCH: usize = 256;
@@ -597,17 +798,31 @@ fn ready_batch(first: Event, rx: &mut EventReceiver) -> Vec<Event> {
 
 #[cfg(test)]
 mod mouse_tests {
-    use super::mouse_wheel_report;
-    use alacritty_terminal::term::TermMode;
+    use super::*;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::term::Config;
+    use alacritty_terminal::term::test::TermSize;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    fn term(cols: usize, bytes: &str) -> Term<VoidListener> {
+        let mut t = Term::new(Config::default(), &TermSize::new(cols, 4), VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut t, bytes.as_bytes());
+        t
+    }
+
+    fn at(line: i32, col: usize) -> GridPoint {
+        GridPoint::new(Line(line), Column(col))
+    }
 
     #[test]
     fn wheel_uses_sgr_coordinates_when_enabled() {
         assert_eq!(
-            mouse_wheel_report(true, 4, 2, TermMode::SGR_MOUSE),
+            mouse_report(64, 0, true, 4, 2, TermMode::SGR_MOUSE),
             b"\x1b[<64;5;3M"
         );
         assert_eq!(
-            mouse_wheel_report(false, 4, 2, TermMode::SGR_MOUSE),
+            mouse_report(65, 0, true, 4, 2, TermMode::SGR_MOUSE),
             b"\x1b[<65;5;3M"
         );
     }
@@ -615,9 +830,48 @@ mod mouse_tests {
     #[test]
     fn wheel_uses_legacy_coordinates_without_sgr() {
         assert_eq!(
-            mouse_wheel_report(true, 4, 2, TermMode::empty()),
+            mouse_report(64, 0, true, 4, 2, TermMode::empty()),
             b"\x1b[M`%#"
         );
+    }
+
+    #[test]
+    fn clicks_report_press_release_and_drag() {
+        let sgr = TermMode::SGR_MOUSE;
+        assert_eq!(mouse_report(0, 0, true, 9, 0, sgr), b"\x1b[<0;10;1M");
+        assert_eq!(mouse_report(0, 0, false, 9, 0, sgr), b"\x1b[<0;10;1m");
+        assert_eq!(mouse_report(32, 16, true, 1, 1, sgr), b"\x1b[<48;2;2M");
+        // Legacy release is button 3.
+        assert_eq!(
+            mouse_report(2, 0, false, 0, 0, TermMode::empty()),
+            b"\x1b[M#!!"
+        );
+    }
+
+    #[test]
+    fn clicking_the_input_line_moves_the_cursor_with_arrows() {
+        // Cursor after "> hello world" (column 13).
+        let t = term(40, "> hello world");
+        let cursor = t.grid().cursor.point;
+        assert_eq!(cursor_moves(&t, cursor, at(0, 4)), Some(-9));
+        // Past the end of the text stops at the end.
+        assert_eq!(cursor_moves(&t, at(0, 2), at(0, 30)), Some(11));
+        assert_eq!(arrow_keys(-2, false), b"\x1b[D\x1b[D");
+        assert_eq!(arrow_keys(1, true), b"\x1bOC");
+    }
+
+    #[test]
+    fn clicks_follow_soft_wraps_but_not_other_lines() {
+        // 10 columns: "0123456789" wraps into "abc".
+        let t = term(10, "0123456789abc\r\nnext");
+        assert_eq!(cursor_moves(&t, at(1, 3), at(0, 5)), Some(-8));
+        assert_eq!(cursor_moves(&t, at(2, 4), at(0, 5)), None);
+    }
+
+    #[test]
+    fn wide_characters_count_once() {
+        let t = term(20, "日本語abc");
+        assert_eq!(cursor_moves(&t, t.grid().cursor.point, at(0, 2)), Some(-5));
     }
 }
 
@@ -646,6 +900,8 @@ impl Render for TerminalView {
         let font = self.font.clone();
         let font_size = self.font_size;
         let focus = self.focus.clone();
+        let block_style = self.block_style;
+        let branches = self.branches.clone();
         let entity = cx.entity();
 
         div()
@@ -658,8 +914,12 @@ impl Render for TerminalView {
             .py(px(self.style.padding_y))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(
                 canvas(
@@ -703,7 +963,17 @@ impl Render for TerminalView {
                         // Idle shell: its live prompt is redundant with the app's composer, so only
                         // prompts that ran a command (now history) are drawn.
                         paint_grid(
-                            &backend2, &palette, g, font, font_size, focused, locked, window, cx,
+                            &backend2,
+                            &palette,
+                            block_style,
+                            &branches,
+                            g,
+                            font,
+                            font_size,
+                            focused,
+                            locked,
+                            window,
+                            cx,
                         );
                     },
                 )
@@ -716,6 +986,8 @@ impl Render for TerminalView {
 fn paint_grid(
     backend: &Backend,
     palette: &Palette,
+    block_style: blocks::Style,
+    branches: &BranchCache,
     g: Geom,
     base_font: Font,
     font_size: Pixels,
@@ -739,7 +1011,8 @@ fn paint_grid(
         let prompt_line = hide_prompt.then(|| term.grid().cursor.point.line);
         // Prompts become block headers, also while a command runs. The
         // alternate screen (vim, agents) is drawn untouched.
-        if !term.mode().contains(TermMode::ALT_SCREEN) {
+        // `Disabled` leaves prompts as the shell drew them.
+        if block_style != blocks::Style::Disabled && !term.mode().contains(TermMode::ALT_SCREEN) {
             let top = Line(-offset);
             let bottom = Line(-offset + grid.rows as i32 - 1);
             block_rows = blocks::layout(&*term, top, bottom);
@@ -925,10 +1198,19 @@ fn paint_grid(
         }
     }
 
+    let rule = colors::to_hsla(palette.resolve(
+        alacritty_terminal::vte::ansi::Color::Named(
+            alacritty_terminal::vte::ansi::NamedColor::Foreground,
+        ),
+        &alacritty_terminal::term::color::Colors::default(),
+    ))
+    .opacity(0.12);
     for (r, kind) in block_rows.iter().enumerate() {
-        if let blocks::Row::Header(header) = kind {
+        if let blocks::Row::Header(header) = kind
+            && let Some(line) = header_line(header, block_style, palette, branches, grid.cols)
+        {
             paint_block_header(
-                header, r, grid.cols, palette, g, &base_font, font_size, window, cx,
+                &line, r, grid.cols, rule, g, &base_font, font_size, window, cx,
             );
         }
     }
@@ -959,82 +1241,299 @@ fn paint_grid(
     }
 }
 
-/// Draws a command's header in place of its prompt row: a rule above it, the
-/// command on the left and folder · duration · status on the right.
+/// Git branches seen by headers, per prompt: a block keeps the branch it ran on.
+pub(crate) type BranchCache = Arc<Mutex<HashMap<(u64, String), Option<String>>>>;
+
+/// The terminal theme's colors, as headers use them.
+fn header_theme(palette: &Palette) -> header::Theme {
+    use alacritty_terminal::vte::ansi::{Color, NamedColor};
+    let no_overrides = alacritty_terminal::term::color::Colors::default();
+    let named = |c| {
+        let rgb = palette.resolve(Color::Named(c), &no_overrides);
+        (rgb.r as u32) << 16 | (rgb.g as u32) << 8 | rgb.b as u32
+    };
+    header::Theme {
+        foreground: named(NamedColor::Foreground),
+        background: named(NamedColor::Background),
+        gray: named(NamedColor::BrightBlack),
+        red: named(NamedColor::Red),
+        green: named(NamedColor::Green),
+        yellow: named(NamedColor::Yellow),
+        blue: named(NamedColor::Blue),
+        magenta: named(NamedColor::Magenta),
+        cyan: named(NamedColor::Cyan),
+    }
+}
+
+/// What `style` draws for `header` in a row of `cols` cells (`None`: disabled).
+fn header_line(
+    header: &blocks::Header,
+    style: blocks::Style,
+    palette: &Palette,
+    branches: &BranchCache,
+    cols: usize,
+) -> Option<header::Line> {
+    if style == blocks::Style::Disabled {
+        return None;
+    }
+    let branch = header.cwd.as_ref().and_then(|cwd| {
+        let mut cache = branches.lock().unwrap();
+        if cache.len() > 512 {
+            cache.clear();
+        }
+        cache
+            .entry((header.seq, cwd.clone()))
+            .or_insert_with(|| header::git_branch(std::path::Path::new(cwd)))
+            .clone()
+    });
+    let info = header::Info {
+        seq: header.seq,
+        dir: header.cwd.as_deref().map(display_dir).unwrap_or_default(),
+        branch,
+        command: header.command.clone(),
+        ms: header.result.and_then(|r| r.ms),
+        status: match header.result {
+            None => header::Status::Running,
+            Some(blocks::BlockResult {
+                exit: Some(code), ..
+            }) if code != 0 => header::Status::Failed(code),
+            Some(_) => header::Status::Ok,
+        },
+    };
+    header::line(style, &info, header_theme(palette)).map(|line| line.fit(cols))
+}
+
+/// A live sample of `style`: a passed, a failed and a running block, drawn
+/// exactly as the terminal draws them, in the given theme and font.
+pub fn block_preview(
+    style: blocks::Style,
+    palette: Arc<Palette>,
+    font_family: impl Into<SharedString>,
+    font_size: f32,
+) -> impl IntoElement {
+    let base_font = font(font_family.into());
+    let font_size = px(font_size);
+    let line_height = (font_size * 1.35).round();
+    let samples = header::samples();
+    let rows = samples.len() as f32;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let ts = window.text_system();
+            let cell_width = ts
+                .advance(ts.resolve_font(&base_font), font_size, 'm')
+                .map(|s| s.width)
+                .unwrap_or(font_size * 0.6);
+            let cols = (f32::from(bounds.size.width) / f32::from(cell_width)).floor() as usize;
+            let g = Geom {
+                origin: bounds.origin,
+                cell_width,
+                line_height,
+            };
+            let theme = header_theme(&palette);
+            let rule = colors::hsla(theme.foreground).opacity(0.12);
+            for (row, info) in samples.iter().enumerate() {
+                if let Some(line) = header::line(style, info, theme) {
+                    let line = line.fit(cols);
+                    paint_block_header(
+                        &line, row, cols, rule, g, &base_font, font_size, window, cx,
+                    );
+                }
+            }
+        },
+    )
+    .w_full()
+    .h(line_height * rows)
+}
+
+/// Draws a command's header in place of its prompt row: the style's pieces
+/// and the command on the left, the right side flush with the last column.
 #[allow(clippy::too_many_arguments)]
 fn paint_block_header(
-    header: &blocks::Header,
+    line: &header::Line,
     row: usize,
     cols: usize,
-    palette: &Palette,
+    rule: Hsla,
     g: Geom,
     base_font: &Font,
     font_size: Pixels,
     window: &mut Window,
     cx: &mut App,
 ) {
-    use alacritty_terminal::vte::ansi::{Color, NamedColor};
-    let no_overrides = alacritty_terminal::term::color::Colors::default();
-    let named = |c| palette.resolve(Color::Named(c), &no_overrides);
-    let fg = named(NamedColor::Foreground);
-    let muted = colors::to_hsla(fg).opacity(0.55);
-    let failed = header
-        .result
-        .is_some_and(|r| r.exit.is_some_and(|e| e != 0));
     let y = g.origin.y + g.line_height * row as f32;
     let width = g.cell_width * cols as f32;
-    if failed {
+    if let Some(band) = line.band {
         window.paint_quad(fill(
             Bounds::new(point(g.origin.x, y), size(width, g.line_height)),
-            colors::to_hsla(named(NamedColor::Red)).opacity(0.10),
+            colors::hsla(band),
+        ));
+    } else {
+        window.paint_quad(fill(
+            Bounds::new(point(g.origin.x, y), size(width, px(1.))),
+            rule,
         ));
     }
-    window.paint_quad(fill(
-        Bounds::new(point(g.origin.x, y), size(width, px(1.))),
-        colors::to_hsla(fg).opacity(0.12),
-    ));
-    let shape = |text: String, color: Hsla, bold: bool, window: &mut Window| {
-        let mut font = base_font.clone();
-        if bold {
-            font.weight = FontWeight::BOLD;
+    let mut col = 0;
+    for piece in &line.left {
+        paint_piece(piece, col, y, g, base_font, font_size, window, cx);
+        col += piece.cells();
+    }
+    let right_start = cols.saturating_sub(header::cells(&line.right));
+    if let Some(filler) = line.filler
+        && right_start > col + 2
+    {
+        let from = col + 1;
+        let cells = right_start - 1 - from;
+        let x = g.origin.x + g.cell_width * from as f32;
+        match filler {
+            header::Filler::Rule(color) => window.paint_quad(fill(
+                Bounds::new(
+                    point(x, y + g.line_height / 2.),
+                    size(g.cell_width * cells as f32, px(1.)),
+                ),
+                colors::hsla(color),
+            )),
+            header::Filler::Dots(color) => {
+                let dots = header::Piece::Text {
+                    text: "·".repeat(cells),
+                    fg: color,
+                    bg: None,
+                    bold: false,
+                };
+                paint_piece(&dots, from, y, g, base_font, font_size, window, cx);
+            }
         }
-        let run = TextRun {
-            len: text.len(),
-            font,
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        window
-            .text_system()
-            .shape_line(SharedString::from(text), font_size, &[run], None)
-    };
-    let command = shape(header.command.clone(), colors::to_hsla(fg), true, window);
-    let _ = command.paint(point(g.origin.x, y), g.line_height, window, cx);
+    }
+    let mut col = right_start;
+    for piece in &line.right {
+        paint_piece(piece, col, y, g, base_font, font_size, window, cx);
+        col += piece.cells();
+    }
+}
 
-    let mut meta = Vec::new();
-    if let Some(cwd) = &header.cwd {
-        meta.push(display_dir(cwd));
+fn fill_polygon(window: &mut Window, points: &[Point<Pixels>], color: u32) {
+    let mut path = gpui::PathBuilder::fill();
+    path.add_polygon(points, true);
+    if let Ok(path) = path.build() {
+        window.paint_path(path, colors::hsla(color));
     }
-    if let Some(ms) = header.result.and_then(|r| r.ms) {
-        meta.push(format_duration(ms));
-    }
-    let (status, status_color) = match header.result {
-        None => ("running".to_string(), muted),
-        Some(r) if failed => (
-            format!("✗ exit {}", r.exit.unwrap_or_default()),
-            colors::to_hsla(named(NamedColor::Red)),
-        ),
-        Some(_) => ("✓".to_string(), colors::to_hsla(named(NamedColor::Green))),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_piece(
+    piece: &header::Piece,
+    col: usize,
+    y: Pixels,
+    g: Geom,
+    base_font: &Font,
+    font_size: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use header::Dir;
+    let x = g.origin.x + g.cell_width * col as f32;
+    let (cw, lh) = (g.cell_width, g.line_height);
+    let cell = |window: &mut Window, color: u32, cells: usize| {
+        window.paint_quad(fill(
+            Bounds::new(point(x, y), size(cw * cells as f32, lh)),
+            colors::hsla(color),
+        ))
     };
-    let meta = shape(format!("{}  ", meta.join(" · ")), muted, false, window);
-    let status = shape(status, status_color, false, window);
-    // Right-aligned, but never over the command.
-    let right = g.origin.x + width - g.cell_width - status.width;
-    let meta_x = (right - meta.width).max(g.origin.x + command.width + g.cell_width * 2.);
-    let _ = meta.paint(point(meta_x, y), g.line_height, window, cx);
-    let _ = status.paint(point(meta_x + meta.width, y), g.line_height, window, cx);
+    // Powerline shape in the cell: tip in the middle of the far side.
+    let arrow = |dir: Dir, inset: f32| match dir {
+        Dir::Right => [
+            point(x + cw * inset, y),
+            point(x + cw * (1. - inset), y + lh / 2.),
+            point(x + cw * inset, y + lh),
+        ],
+        Dir::Left => [
+            point(x + cw * (1. - inset), y),
+            point(x + cw * inset, y + lh / 2.),
+            point(x + cw * (1. - inset), y + lh),
+        ],
+    };
+    match piece {
+        header::Piece::Text { text, fg, bg, bold } => {
+            if let Some(bg) = bg {
+                cell(window, *bg, piece.cells());
+            }
+            let mut font = base_font.clone();
+            if *bold {
+                font.weight = FontWeight::BOLD;
+            }
+            let run = TextRun {
+                len: text.len(),
+                font,
+                color: colors::hsla(*fg),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(
+                SharedString::from(text.clone()),
+                font_size,
+                &[run],
+                None,
+            );
+            let _ = shaped.paint(point(x, y), lh, window, cx);
+        }
+        header::Piece::Arrow { dir, color, behind } => {
+            if let Some(behind) = behind {
+                cell(window, *behind, 1);
+            }
+            fill_polygon(window, &arrow(*dir, 0.), *color);
+        }
+        header::Piece::Chevron { dir, color, bg } => {
+            if let Some(bg) = bg {
+                cell(window, *bg, 1);
+            }
+            let [a, b, c] = arrow(*dir, 0.2);
+            let mut path = gpui::PathBuilder::stroke(px(1.));
+            path.move_to(a);
+            path.line_to(b);
+            path.line_to(c);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, colors::hsla(*color));
+            }
+        }
+        header::Piece::Cap { dir, color } => {
+            // A half-height radius on the outer side rounds the pill's end.
+            let radius = (lh / 2.).min(cw);
+            let corners = match dir {
+                Dir::Left => gpui::Corners {
+                    top_left: radius,
+                    bottom_left: radius,
+                    ..Default::default()
+                },
+                Dir::Right => gpui::Corners {
+                    top_right: radius,
+                    bottom_right: radius,
+                    ..Default::default()
+                },
+            };
+            window.paint_quad(
+                fill(Bounds::new(point(x, y), size(cw, lh)), colors::hsla(*color))
+                    .corner_radii(corners),
+            );
+        }
+        header::Piece::Slant { dir, color, behind } => {
+            if let Some(behind) = behind {
+                cell(window, *behind, 1);
+            }
+            // Left of a segment end: ◤ ; right side of the row: ◢.
+            let points = match dir {
+                Dir::Right => [point(x, y), point(x + cw, y), point(x, y + lh)],
+                Dir::Left => [point(x + cw, y), point(x + cw, y + lh), point(x, y + lh)],
+            };
+            fill_polygon(window, &points, *color);
+        }
+        header::Piece::Bar { color } => {
+            window.paint_quad(fill(
+                Bounds::new(point(x, y), size(px(3.), lh)),
+                colors::hsla(*color),
+            ));
+        }
+    }
 }
 
 /// `~` for the home folder, like most prompts.
@@ -1045,13 +1544,6 @@ fn display_dir(cwd: &str) -> String {
             format!("~{}", &cwd[home.len()..])
         }
         _ => cwd.to_string(),
-    }
-}
-
-fn format_duration(ms: u64) -> String {
-    match ms {
-        0..=59_999 => format!("{:.2}s", ms as f64 / 1000.),
-        _ => format!("{}m {}s", ms / 60_000, ms % 60_000 / 1000),
     }
 }
 

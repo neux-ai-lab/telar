@@ -93,7 +93,7 @@ impl Default for NotifyPrefs {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub active: String,
@@ -103,6 +103,7 @@ pub struct Preferences {
     pub imported: Vec<Theme>,
     pub agents: BTreeMap<String, u32>,
     pub notifications: NotifyPrefs,
+    pub block_style: telarterm_term::blocks::Style,
 }
 
 impl Default for Preferences {
@@ -115,6 +116,7 @@ impl Default for Preferences {
             imported: vec![],
             agents: BTreeMap::new(),
             notifications: NotifyPrefs::default(),
+            block_style: telarterm_term::blocks::Style::Disabled,
         }
     }
 }
@@ -563,6 +565,21 @@ mod tests {
         assert_eq!(Preferences::load(&store).0.window_opacity, 100);
         let migrated = Preferences::decode(r#"{"blur":"on","blur_amount":7}"#).unwrap();
         assert_eq!(migrated.custom_opacity(), 0.58);
+    }
+
+    #[test]
+    fn command_block_style_defaults_to_disabled_and_persists_manual_choice() {
+        assert_eq!(
+            Preferences::default().block_style,
+            telarterm_term::blocks::Style::Disabled
+        );
+        let prefs = Preferences::decode(r#"{"block_style":"powerlevel10k"}"#).unwrap();
+        assert_eq!(prefs.block_style, telarterm_term::blocks::Style::Capsule);
+        let value = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(
+            Preferences::decode(&value).unwrap().block_style,
+            telarterm_term::blocks::Style::Capsule
+        );
     }
 
     #[test]
