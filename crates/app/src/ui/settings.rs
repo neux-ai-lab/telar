@@ -1,5 +1,6 @@
 //! In-window settings: keeps the live workspace mounted behind the panel.
 mod blur;
+mod picker;
 
 use super::*;
 use crate::{
@@ -10,7 +11,9 @@ use gpui::{
     Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Subscription, UniformListScrollHandle,
     uniform_list,
 };
+use picker::{BLUR_CHOICES, Picker, PickerKind};
 use std::rc::Rc;
+use telarterm_term::blocks::Style as BlockStyle;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -18,16 +21,8 @@ enum Section {
     Agents,
 }
 
-struct ThemeChoice {
-    id: String,
-    name: String,
-    group: &'static str,
-    palette: Option<settings::Palette>,
-}
-
 pub struct SettingsPanel {
     section: Section,
-    search: Entity<TextInput>,
     color: Entity<TextInput>,
     agent: Option<String>,
     agent_focus: Vec<FocusHandle>,
@@ -36,11 +31,9 @@ pub struct SettingsPanel {
     blur_focus: [FocusHandle; 2],
     blur_bounds: [blur::SliderBounds; 2],
     blur_preview: Option<(blur::Slider, u8)>,
-    query: String,
-    results: Rc<Vec<ThemeChoice>>,
-    theme_index: usize,
-    theme_scroll: UniformListScrollHandle,
     importing: bool,
+    /// Theme, command block or blur picker, shown instead of the panel.
+    picker: Option<Picker>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -60,38 +53,18 @@ impl Telar {
         self.show_workspace_menu = false;
         self.show_color_menu = false;
         let focus = cx.focus_handle();
-        let search = cx.new(|cx| TextInput::new("Search themes…", "", cx).with_tab_stop());
         let color = cx.new(|cx| TextInput::new("#RRGGBB", "", cx).with_tab_stop());
-        let subscriptions = vec![
-            cx.subscribe_in(
-                &search,
-                window,
-                |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PasteRequest => {}
-                    InputEvent::Changed => this.settings_search_changed(cx),
-                    InputEvent::Submit(_) => {
-                        if let Some(id) = this
-                            .settings_panel
-                            .as_ref()
-                            .and_then(|p| p.results.get(p.theme_index))
-                            .map(|row| row.id.clone())
-                        {
-                            this.choose_theme(&id, window, cx);
-                        }
+        let subscriptions =
+            vec![
+                cx.subscribe_in(&color, window, |this, _, event: &InputEvent, _, cx| {
+                    if let InputEvent::Submit(text) = event {
+                        this.save_agent_hex(text, cx);
                     }
-                    InputEvent::Cancel => {}
-                },
-            ),
-            cx.subscribe_in(&color, window, |this, _, event: &InputEvent, _, cx| {
-                if let InputEvent::Submit(text) = event {
-                    this.save_agent_hex(text, cx);
-                }
-            }),
-        ];
-        window.focus(&gpui::Focusable::focus_handle(search.read(cx), cx));
+                }),
+            ];
+        window.focus(&focus);
         self.settings_panel = Some(SettingsPanel {
             section: Section::Appearance,
-            search,
             color,
             agent: None,
             agent_focus: self
@@ -105,14 +78,10 @@ impl Telar {
             blur_focus: std::array::from_fn(|_| cx.focus_handle().tab_index(0).tab_stop(true)),
             blur_bounds: Default::default(),
             blur_preview: None,
-            query: String::new(),
-            results: Rc::default(),
-            theme_index: 0,
-            theme_scroll: UniformListScrollHandle::new(),
             importing: false,
+            picker: None,
             _subscriptions: subscriptions,
         });
-        self.rebuild_theme_results(false, cx);
 
         // Scan once per app session, off the UI thread. Closing and reopening the
         // overlay while a scan is running does not start another task.
@@ -124,76 +93,11 @@ impl Telar {
                 let _ = this.update(cx, |this, cx| {
                     this.local_warp_themes = Some(local);
                     this.local_warp_scan_pending = false;
-                    this.rebuild_theme_results(false, cx);
+                    this.rebuild_picker_items(false, cx);
                 });
             })
             .detach();
         }
-        cx.notify();
-    }
-
-    fn settings_search_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(panel) = self.settings_panel.as_mut() {
-            let query = panel.search.read(cx).text().trim().to_lowercase();
-            if query != panel.query {
-                panel.query = query;
-                self.rebuild_theme_results(true, cx);
-            }
-        }
-    }
-
-    fn rebuild_theme_results(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let Some(panel) = self.settings_panel.as_mut() else {
-            return;
-        };
-        let matches = |group: &str, name: &str| {
-            panel.query.is_empty()
-                || group.to_lowercase().contains(&panel.query)
-                || name.to_lowercase().contains(&panel.query)
-        };
-        let mut rows = Vec::new();
-        if matches("Telar", "Current Ghostty") {
-            rows.push(ThemeChoice {
-                id: GHOSTTY.into(),
-                name: "Current Ghostty".into(),
-                group: "Telar",
-                palette: None,
-            });
-        }
-        for (group, themes) in [
-            ("Classic", &self.theme_catalog[..settings::CLASSIC_COUNT]),
-            ("Warp", &self.theme_catalog[settings::CLASSIC_COUNT..]),
-            ("Imported", &self.appearance.imported),
-            (
-                "Local Warp",
-                self.local_warp_themes.as_deref().unwrap_or(&[]),
-            ),
-        ] {
-            rows.extend(
-                themes
-                    .iter()
-                    .filter(|theme| matches(group, &theme.name))
-                    .map(|theme| ThemeChoice {
-                        id: theme.id.clone(),
-                        name: theme.name.clone(),
-                        group,
-                        palette: Some(theme.palette.clone()),
-                    }),
-            );
-        }
-        if reset {
-            panel.theme_index = 0;
-            if !rows.is_empty() {
-                panel.theme_scroll.scroll_to_item(0, ScrollStrategy::Top);
-            }
-        } else {
-            panel.theme_index = panel
-                .results
-                .get(panel.theme_index)
-                .and_then(|selected| rows.iter().position(|row| row.id == selected.id))
-                .unwrap_or_default();
-        }
-        panel.results = Rc::new(rows);
         cx.notify();
     }
 
@@ -226,38 +130,15 @@ impl Telar {
                 panel.agent_scroll.scroll_to_item(index + 1);
             }
             cx.stop_propagation();
-        } else if panel.section == Section::Appearance
-            && panel.search.read(cx).is_focused(window)
-            && !panel.search.read(cx).is_composing()
-            && !key.modifiers.modified()
-            && matches!(key.key.as_str(), "up" | "down" | "pageup" | "pagedown")
-        {
-            let shift = match key.key.as_str() {
-                "up" => -1,
-                "down" => 1,
-                "pageup" => -10,
-                _ => 10,
-            };
-            panel.theme_index = panel
-                .theme_index
-                .saturating_add_signed(shift)
-                .min(panel.results.len().saturating_sub(1));
-            if !panel.results.is_empty() {
-                let strategy = if shift < 0 {
-                    ScrollStrategy::Top
-                } else {
-                    ScrollStrategy::Bottom
-                };
-                panel
-                    .theme_scroll
-                    .scroll_to_item(panel.theme_index, strategy);
-            }
-            cx.stop_propagation();
-            cx.notify();
         }
     }
 
     pub(super) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Esc in a picker only leaves the picker, restoring what it previewed.
+        if self.picker_open() {
+            self.cancel_picker(window, cx);
+            return;
+        }
         self.cancel_blur_preview(window);
         if self.settings_panel.take().is_some() {
             self.focus_active_pane(window, cx);
@@ -269,41 +150,8 @@ impl Telar {
         self.cancel_blur_preview(window);
         if let Some(panel) = self.settings_panel.as_mut() {
             panel.section = section;
-            if section == Section::Appearance {
-                window.focus(&gpui::Focusable::focus_handle(panel.search.read(cx), cx));
-            }
+            window.focus(&panel.focus);
             cx.notify();
-        }
-    }
-
-    fn choose_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_blur_preview(window);
-        let mut prefs = self.appearance.clone();
-        if let Some(panel) = self.settings_panel.as_mut()
-            && let Some(index) = panel.results.iter().position(|row| row.id == id)
-        {
-            panel.theme_index = index;
-        }
-        if id.starts_with("local:") {
-            let Some(theme) = self
-                .local_warp_themes
-                .as_deref()
-                .and_then(|themes| themes.iter().find(|t| t.id == id))
-            else {
-                return;
-            };
-            prefs.select(theme.clone());
-        } else {
-            if prefs.active == id && id != GHOSTTY {
-                cx.notify();
-                return;
-            }
-            prefs.active = id.into();
-        }
-        let catalog_changed = self.appearance.imported.len() != prefs.imported.len();
-        self.apply_appearance(prefs, window, cx);
-        if catalog_changed {
-            self.rebuild_theme_results(false, cx);
         }
     }
 
@@ -311,42 +159,6 @@ impl Telar {
         let mut prefs = self.appearance.clone();
         kind.flip(&mut prefs.notifications);
         self.save_appearance(prefs, cx);
-    }
-
-    fn choose_block_style(
-        &mut self,
-        style: telarterm_term::blocks::Style,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.appearance.block_style == style {
-            return;
-        }
-        let mut prefs = self.appearance.clone();
-        prefs.block_style = style;
-        if self.save_appearance(prefs, cx) {
-            for entry in self.terms.values() {
-                entry
-                    .view
-                    .update(cx, |view, cx| view.set_block_style(style, cx));
-            }
-        }
-        window.refresh();
-    }
-
-    fn choose_window_blur(
-        &mut self,
-        blur: WindowBlur,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.cancel_blur_preview(window);
-        if self.appearance.blur == blur {
-            return;
-        }
-        let mut prefs = self.appearance.clone();
-        prefs.blur = blur;
-        self.apply_appearance(prefs, window, cx);
     }
 
     fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -358,7 +170,7 @@ impl Telar {
             return;
         }
         panel.importing = true;
-        let search = panel.search.clone();
+        let focus = panel.focus.clone();
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -383,8 +195,7 @@ impl Telar {
                 _ => Some(Err(anyhow::anyhow!("Could not open the theme picker"))),
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                let Some(panel) = this.settings_panel.as_mut().filter(|p| p.search == search)
-                else {
+                let Some(panel) = this.settings_panel.as_mut().filter(|p| p.focus == focus) else {
                     return;
                 };
                 panel.importing = false;
@@ -393,7 +204,6 @@ impl Telar {
                         let mut prefs = this.appearance.clone();
                         prefs.select(theme);
                         this.apply_appearance(prefs, window, cx);
-                        this.rebuild_theme_results(false, cx);
                     }
                     Some(Err(err)) => this.appearance_error = Some(format!("{err:#}")),
                     None => {}
@@ -455,6 +265,9 @@ impl Telar {
 
     pub(super) fn render_settings(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let panel = self.settings_panel.as_ref()?;
+        if let Some(picker) = &panel.picker {
+            return Some(self.render_picker(panel, picker, cx));
+        }
         Some(
             div()
                 .id("settings-backdrop")
@@ -525,7 +338,7 @@ impl Telar {
                                 .map(|e| div().text_color(c(ui::red())).child(e.clone())),
                         )
                         .child(match panel.section {
-                            Section::Appearance => self.render_theme_picker(panel, cx),
+                            Section::Appearance => self.render_appearance(panel, cx),
                             Section::Agents => self.render_agent_settings(panel, cx),
                         }),
                 )
@@ -533,29 +346,72 @@ impl Telar {
         )
     }
 
-    fn render_theme_picker(&self, panel: &SettingsPanel, cx: &mut Context<Self>) -> AnyElement {
-        let results = panel.results.clone();
-        let count = results.len();
-        let scroll = panel.theme_scroll.clone();
-        let list = uniform_list(
-            "settings-themes",
-            count,
-            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                let panel = this.settings_panel.as_ref();
-                let cursor = panel
-                    .filter(|p| p.search.read(cx).is_focused(window))
-                    .map(|p| p.theme_index);
-                range
-                    .filter_map(|index| {
-                        let row = results.get(index)?;
-                        Some(this.theme_row(row, cursor == Some(index), cx))
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(scroll)
-        .flex_1()
-        .min_h_0();
+    /// Name of the active theme, as the theme picker lists it.
+    fn current_theme_name(&self) -> String {
+        if self.appearance.active == GHOSTTY {
+            return "Current Ghostty".into();
+        }
+        self.theme_catalog
+            .iter()
+            .chain(&self.appearance.imported)
+            .chain(self.local_warp_themes.iter().flatten())
+            .find(|theme| theme.id == self.appearance.active)
+            .map(|theme| theme.name.clone())
+            .unwrap_or_else(|| self.appearance.active.clone())
+    }
+
+    /// `label ········ value [Change]`: opens the palette picker for `kind`.
+    fn picker_row(
+        &self,
+        label: &str,
+        value: String,
+        kind: PickerKind,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_h(px(32.))
+            .child(div().child(label.to_string()))
+            .child(
+                div()
+                    .flex_1()
+                    .mx_2()
+                    .h(px(1.))
+                    .border_b_1()
+                    .border_dashed()
+                    .border_color(theme::glass(0.14)),
+            )
+            .child(
+                div()
+                    .max_w(px(220.))
+                    .truncate()
+                    .text_color(c(ui::muted()))
+                    .child(value),
+            )
+            .child(
+                settings_button(SharedString::from(format!("change-{label}")), "Change")
+                    .activate(cx, move |this, window, cx| {
+                        this.open_picker(kind, window, cx)
+                    }),
+            )
+    }
+
+    fn render_appearance(&self, panel: &SettingsPanel, cx: &mut Context<Self>) -> AnyElement {
+        let blur_label = BLUR_CHOICES
+            .iter()
+            .find(|(_, blur)| *blur == self.appearance.blur)
+            .map(|(label, _)| *label)
+            .unwrap_or_default();
+        let blur_value = if self.appearance.blur == WindowBlur::On {
+            format!(
+                "{blur_label} · {}% · radius {}",
+                self.appearance.window_opacity, self.appearance.blur_radius
+            )
+        } else {
+            blur_label.to_string()
+        };
         div()
             .flex()
             .flex_col()
@@ -563,35 +419,26 @@ impl Telar {
             .min_h_0()
             .gap_2()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().flex_1().child("Command block style"))
-                    .children(
-                        [
-                            ("Auto", telarterm_term::blocks::Style::Auto),
-                            ("Lean", telarterm_term::blocks::Style::Lean),
-                            ("Classic", telarterm_term::blocks::Style::Classic),
-                            ("Rainbow", telarterm_term::blocks::Style::Rainbow),
-                            ("Powerline", telarterm_term::blocks::Style::Powerline),
-                            ("Starship", telarterm_term::blocks::Style::Starship),
-                            (
-                                "Powerlevel10k",
-                                telarterm_term::blocks::Style::Powerlevel10k,
-                            ),
-                        ]
-                        .map(|(label, style)| {
-                            settings_button(label, label)
-                                .when(self.appearance.block_style == style, |d| {
-                                    d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
-                                })
-                                .activate(cx, move |this, window, cx| {
-                                    this.choose_block_style(style, window, cx)
-                                })
-                        }),
+                self.picker_row("Theme", self.current_theme_name(), PickerKind::Theme, cx)
+                    .child(
+                        settings_button(
+                            "import-warp",
+                            if panel.importing {
+                                "Importing…"
+                            } else {
+                                "Import Warp…"
+                            },
+                        )
+                        .activate(cx, |this, w, cx| this.import_theme(w, cx)),
                     ),
             )
+            .child(self.picker_row(
+                "Command blocks",
+                self.appearance.block_style.label().to_string(),
+                PickerKind::Blocks,
+                cx,
+            ))
+            .child(self.picker_row("Window blur", blur_value, PickerKind::Blur, cx))
             .child(
                 div()
                     .flex()
@@ -622,121 +469,18 @@ impl Telar {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child("Window blur"))
-                    .children(
-                        [
-                            ("Follow theme", WindowBlur::FollowTheme),
-                            ("Custom", WindowBlur::On),
-                            ("Off", WindowBlur::Off),
-                        ]
-                        .map(|(label, blur)| {
-                            settings_button(label, label)
-                                .when(self.appearance.blur == blur, |d| {
-                                    d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
-                                })
-                                .activate(cx, move |this, w, cx| {
-                                    this.choose_window_blur(blur, w, cx)
-                                })
-                        }),
-                    ),
+                div().text_sm().text_color(c(ui::muted())).child(
+                    "Change opens a picker: ↑↓ or Tab preview live · Enter apply · Esc cancel",
+                ),
             )
-            .when(self.appearance.blur == WindowBlur::On, |d| {
-                d.child(self.render_window_slider(panel, blur::Slider::Opacity, cx))
-                    .child(self.render_window_slider(panel, blur::Slider::Radius, cx))
-                    .when(self.window_material.custom_failed(), |d| {
-                        d.child(
-                            div()
-                                .text_sm()
-                                .child("Custom radius unavailable; using system blur."),
-                        )
-                    })
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .px_3()
-                            .py_2()
-                            .rounded(px(8.))
-                            .bg(theme::glass(0.08))
-                            .child(panel.search.clone()),
-                    )
-                    .child(
-                        settings_button(
-                            "import-warp",
-                            if panel.importing {
-                                "Importing…"
-                            } else {
-                                "Import Warp Theme…"
-                            },
-                        )
-                        .activate(cx, |this, w, cx| this.import_theme(w, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(c(ui::muted()))
-                    .child("↑↓ Select · Enter Apply · Tab Next control"),
-            )
-            .when(count != 0, |d| d.child(list))
-            .when(count == 0, |d| d.child("No matching themes"))
             .when(self.local_warp_scan_pending, |d| {
-                d.child("Looking for local Warp themes…")
-            })
-            .into_any_element()
-    }
-
-    fn theme_row(
-        &self,
-        row: &ThemeChoice,
-        highlighted: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let id = row.id.clone();
-        let effective = (row.palette.is_none() && self.appearance.active == id)
-            .then(|| settings::Palette::from_config(&self.config));
-        let palette = row.palette.as_ref().or(effective.as_ref());
-        div()
-            .id(SharedString::from(id.clone()))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(36.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .border_1()
-            .border_color(c(ui::blue()).opacity(if highlighted { 0.7 } else { 0.0 }))
-            .hover(|d| d.bg(theme::glass(0.08)))
-            .when(self.appearance.active == id, |d| {
-                d.bg(theme::glass(0.12)).child("✓")
-            })
-            .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
-            .child(div().text_sm().text_color(c(ui::muted())).child(row.group))
-            .children(palette.map(|p| {
-                div().flex().gap_1().children(
-                    [
-                        Some(p.background),
-                        Some(p.foreground),
-                        p.ansi[1],
-                        p.ansi[2],
-                        p.ansi[4],
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .map(swatch),
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(c(ui::muted()))
+                        .child("Looking for local Warp themes…"),
                 )
-            }))
-            .on_click(cx.listener(move |this, _, w, cx| this.choose_theme(&id, w, cx)))
+            })
             .into_any_element()
     }
 

@@ -231,7 +231,7 @@ pub struct Telar {
     pub local_warp_themes: Option<Vec<crate::settings::Theme>>,
     pub local_warp_scan_pending: bool,
     pub settings_panel: Option<crate::ui::settings::SettingsPanel>,
-    style: std::sync::Arc<TermStyle>,
+    pub(crate) style: std::sync::Arc<TermStyle>,
     sock: PathBuf,
     hook_bin: PathBuf,
     _tasks: Vec<Task<()>>,
