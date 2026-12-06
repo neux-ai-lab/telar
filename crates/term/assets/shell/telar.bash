@@ -65,7 +65,7 @@ if [ -n "$_telar_state_file" ]; then
     _telar_urlencode "$PWD"
     local _telar_style=classic
     if [ -n "$P9K_VERSION" ]; then _telar_style=powerlevel10k
-    elif [ -n "$STARSHIP_SHELL" ]; then _telar_style=starship
+    elif [ -n "$STARSHIP_SHELL" ] || [ -n "$STARSHIP_SESSION_KEY" ] || declare -F __starship_precmd >/dev/null; then _telar_style=starship
     fi
     _telar_seq=$(( _telar_seq + 1 ))
     if [ -n "$_telar_open" ]; then

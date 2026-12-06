@@ -1061,7 +1061,21 @@ fn paint_block_header(
                 colors::hsla(accent),
             ));
         }
-        blocks::Style::Classic | blocks::Style::Starship | blocks::Style::Auto => {
+        blocks::Style::Starship => {
+            window.paint_quad(outline(
+                Bounds::new(
+                    point(g.origin.x + px(1.), y + px(1.)),
+                    size(width - px(2.), g.line_height - px(2.)),
+                ),
+                colors::hsla(accent),
+                gpui::BorderStyle::Solid,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(g.origin.x, y), size(px(3.), g.line_height)),
+                colors::hsla(accent),
+            ));
+        }
+        blocks::Style::Classic | blocks::Style::Auto => {
             window.paint_quad(fill(
                 Bounds::new(point(g.origin.x, y), size(width, px(1.))),
                 colors::hsla(accent),

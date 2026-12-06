@@ -68,7 +68,7 @@ _telar_prompt() {
   local _telar_style=classic
   if [[ -n $P9K_VERSION ]] || (( $+functions[p10k] )); then
     _telar_style=powerlevel10k
-  elif [[ -n $STARSHIP_SHELL ]]; then
+  elif [[ -n $STARSHIP_SHELL || -n $STARSHIP_SESSION_KEY ]] || (( $+functions[prompt_starship_precmd] )); then
     _telar_style=starship
   fi
   (( _telar_seq++ ))

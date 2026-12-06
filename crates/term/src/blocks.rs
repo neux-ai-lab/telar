@@ -294,6 +294,28 @@ mod tests {
     }
 
     #[test]
+    fn starship_color_segments_still_produce_command_blocks() {
+        let starship_prompt = concat!(
+            "\x1b]8;;telar://prompt?seq=1&exit=0&ms=15&cwd=%2Ftmp&style=starship\x07",
+            "\x1b[38;2;243;139;168m",
+            "\x1b[48;2;243;139;168;38;2;17;17;27m kev",
+            "\x1b[48;2;250;179;135;38;2;243;139;168m",
+            "\x1b[38;2;17;17;27m ~/project",
+            "\x1b[0m❯ \x1b]8;;\x07",
+            "git status\r\n",
+            "\x1b]8;;telar://prompt?seq=2&exit=0&ms=20&cwd=%2Ftmp&style=starship\x07",
+            "❯ \x1b]8;;\x07"
+        );
+        let t = term(80, 5, starship_prompt);
+        let rows = layout(&t, Line(0), Line(4));
+        let Row::Header(header) = &rows[0] else {
+            panic!("Starship prompt did not produce a command block: {rows:?}");
+        };
+        assert_eq!(header.command, "git status");
+        assert_eq!(header.detected_style, Some(Style::Starship));
+    }
+
+    #[test]
     fn prompts_become_headers_with_the_next_prompts_result() {
         let bytes = format!(
             "{}ls\r\nfile1\r\n{}false\r\n{}",

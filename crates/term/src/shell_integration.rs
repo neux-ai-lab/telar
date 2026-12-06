@@ -454,7 +454,7 @@ mod tests {
                 1,
                 "/bin/zsh",
                 format!(
-                    "STARSHIP_SHELL=zsh; PROMPT='%~ %# '; cd '{dir}'; false; _telar_precmd; _telar_prompt; print -rn -- \"${{(%)PROMPT}}\""
+                    "function prompt_starship_precmd {{ :; }}; PROMPT='%~ %# '; cd '{dir}'; false; _telar_precmd; _telar_prompt; print -rn -- \"${{(%)PROMPT}}\""
                 ),
             ),
             (
@@ -497,6 +497,44 @@ mod tests {
                 "{shell}: link not closed: {out:?}"
             );
         }
+    }
+
+    #[test]
+    fn installed_starship_prompt_keeps_command_blocks_enabled() {
+        if !Path::new("/bin/zsh").exists()
+            || Command::new("starship").arg("--version").output().is_err()
+        {
+            return;
+        }
+        let script = concat!(
+            "eval \"$(starship init zsh)\"; ",
+            "_telar_precmd; _telar_prompt; print -Pn -- \"${(%)PROMPT}\"; ",
+            "printf 'git status\\r\\n'; ",
+            "_telar_precmd; _telar_prompt; print -Pn -- \"${(%)PROMPT}\""
+        );
+        let Some(output) = hook_output("/bin/zsh", 11, script) else {
+            return;
+        };
+        let mut term = alacritty_terminal::term::Term::new(
+            alacritty_terminal::term::Config::default(),
+            &alacritty_terminal::term::test::TermSize::new(180, 12),
+            alacritty_terminal::event::VoidListener,
+        );
+        let mut parser: alacritty_terminal::vte::ansi::Processor =
+            alacritty_terminal::vte::ansi::Processor::new();
+        parser.advance(&mut term, output.as_bytes());
+        let rows = crate::blocks::layout(
+            &term,
+            alacritty_terminal::index::Line(0),
+            alacritty_terminal::index::Line(11),
+        );
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, crate::blocks::Row::Header(header)
+                if header.command == "git status"
+                    && header.detected_style == Some(crate::blocks::Style::Starship))),
+            "Starship output did not yield a Starship command block: {output:?}"
+        );
     }
 
     #[test]
