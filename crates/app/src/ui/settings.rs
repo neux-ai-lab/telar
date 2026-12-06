@@ -239,7 +239,12 @@ impl Telar {
         }
     }
 
-    fn save_agent_color(&mut self, id: &str, color: Option<u32>, cx: &mut Context<Self>) {
+    pub(super) fn save_agent_color(
+        &mut self,
+        id: &str,
+        color: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
         let mut prefs = self.appearance.clone();
         match color {
             Some(color) => {
