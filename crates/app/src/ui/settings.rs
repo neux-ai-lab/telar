@@ -443,6 +443,26 @@ impl Telar {
                 PickerKind::Blocks,
                 cx,
             ))
+            .child({
+                let on = self.appearance.highlight_commands;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(32.))
+                    .child(div().flex_1().child("Highlight commands"))
+                    .child(
+                        settings_button("highlight-commands", if on { "✓ On" } else { "Off" })
+                            .when(on, |d| {
+                                d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .activate(cx, |this, window, cx| {
+                                let mut prefs = this.appearance.clone();
+                                prefs.highlight_commands = !prefs.highlight_commands;
+                                this.apply_appearance(prefs, window, cx);
+                            }),
+                    )
+            })
             .child(self.picker_row("Window blur", blur_value, PickerKind::Blur, cx))
             .child(
                 div()

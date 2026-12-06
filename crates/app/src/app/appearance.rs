@@ -7,6 +7,7 @@ impl Telar {
         self.style = std::sync::Arc::new(TermStyle {
             background_opacity: 0.0,
             block_style: self.appearance.block_style,
+            highlight_commands: self.appearance.highlight_commands,
             ..TermStyle::from_config(&self.config)
         });
         self.appearance_error = None;
@@ -69,6 +70,7 @@ impl Telar {
             self.style = std::sync::Arc::new(TermStyle {
                 background_opacity: 0.0,
                 block_style: self.appearance.block_style,
+                highlight_commands: self.appearance.highlight_commands,
                 ..TermStyle::from_config(&self.config)
             });
             for entry in self.terms.values() {
@@ -80,9 +82,10 @@ impl Telar {
         }
         for entry in self.terms.values() {
             let style = self.appearance.block_style;
+            let highlight = self.appearance.highlight_commands;
             entry
                 .view
-                .update(cx, |view, cx| view.set_block_style(style, cx));
+                .update(cx, |view, cx| view.set_block_style(style, highlight, cx));
         }
         self.refresh_composer_colors(cx);
         window.refresh();

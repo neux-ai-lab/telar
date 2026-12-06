@@ -536,6 +536,7 @@ impl Telar {
             style: std::sync::Arc::new(TermStyle {
                 background_opacity: 0.0,
                 block_style: appearance.block_style,
+                highlight_commands: appearance.highlight_commands,
                 ..TermStyle::from_config(&config)
             }),
             config,

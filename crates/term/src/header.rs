@@ -709,6 +709,100 @@ pub fn line(style: Style, info: &Info, th: Theme) -> Option<Line> {
     })
 }
 
+impl Line {
+    /// Colors the command like a shell highlighter (see [`highlight`]).
+    pub fn highlight_command(mut self, th: Theme) -> Self {
+        if let Some(Piece::Text { text, fg, bg, bold }) = self.left.get(self.command).cloned() {
+            let colored = highlight(&text, fg, bg, bold, th);
+            self.left.splice(self.command..=self.command, colored);
+        }
+        self
+    }
+}
+
+/// Words that run the next word as a program (`sudo ls`).
+const WRAPPERS: &[&str] = &[
+    "sudo", "doas", "env", "time", "nohup", "exec", "command", "builtin", "nice",
+];
+
+/// Splits `command` into pieces colored like a shell highlighter: programs
+/// green, flags magenta, quoted strings yellow, variables and assignments
+/// cyan, operators gray, everything else in `base`. Joining the pieces gives
+/// back `command` unchanged.
+fn highlight(command: &str, base: u32, bg: Option<u32>, bold: bool, th: Theme) -> Vec<Piece> {
+    let is_op = |c: char| matches!(c, '|' | '&' | ';' | '(' | ')' | '<' | '>');
+    let chars: Vec<(usize, char)> = command.char_indices().collect();
+    let end = |i: usize| chars.get(i).map_or(command.len(), |(at, _)| *at);
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut push = |text: &str, fg: u32| match pieces.last_mut() {
+        Some(Piece::Text {
+            text: last,
+            fg: last_fg,
+            ..
+        }) if *last_fg == fg => last.push_str(text),
+        _ => pieces.push(seg(text, fg, bg, bold)),
+    };
+    let mut program = true;
+    let mut i = 0;
+    while i < chars.len() {
+        let start = i;
+        let c = chars[i].1;
+        let color = if c.is_whitespace() {
+            while i < chars.len() && chars[i].1.is_whitespace() {
+                i += 1;
+            }
+            base
+        } else if is_op(c) {
+            while i < chars.len() && is_op(chars[i].1) {
+                i += 1;
+            }
+            let op = &command[end(start)..end(i)];
+            // A redirect names a file next; anything else starts a new command.
+            if !op.chars().all(|c| matches!(c, '<' | '>' | '&')) || op == "&&" || op == "&" {
+                program = true;
+            }
+            th.gray
+        } else {
+            while i < chars.len() && !chars[i].1.is_whitespace() && !is_op(chars[i].1) {
+                if let quote @ ('\'' | '"') = chars[i].1 {
+                    i += 1;
+                    while i < chars.len() && chars[i].1 != quote {
+                        i += 1;
+                    }
+                }
+                i += 1;
+            }
+            let i = i.min(chars.len());
+            let word = &command[end(start)..end(i)];
+            let assignment = word.split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            });
+            if c == '\'' || c == '"' {
+                program = false;
+                th.yellow
+            } else if c == '$' {
+                program = false;
+                th.cyan
+            } else if program && assignment {
+                th.cyan
+            } else if program {
+                program = WRAPPERS.contains(&word);
+                th.green
+            } else if c == '-' {
+                th.magenta
+            } else {
+                base
+            }
+        };
+        i = i.min(chars.len());
+        push(&command[end(start)..end(i)], color);
+    }
+    if pieces.is_empty() {
+        pieces.push(seg(command, base, bg, bold));
+    }
+    pieces
+}
+
 /// Nerd Font icons (Font Awesome and Octicons sets).
 mod nf {
     pub const FOLDER: &str = "\u{f07c}";
@@ -978,6 +1072,56 @@ mod tests {
                 behind: Some(THEME.green)
             }
         );
+    }
+
+    #[test]
+    fn commands_are_highlighted_like_a_shell() {
+        let th = THEME;
+        let spans = |cmd: &str| -> Vec<(String, u32)> {
+            highlight(cmd, th.foreground, None, true, th)
+                .into_iter()
+                .map(|p| match p {
+                    Piece::Text { text, fg, .. } => (text, fg),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let s = |t: &str, c: u32| (t.to_string(), c);
+        assert_eq!(
+            spans("ls -la"),
+            [
+                s("ls", th.green),
+                s(" ", th.foreground),
+                s("-la", th.magenta)
+            ]
+        );
+        assert_eq!(
+            spans("FOO=1 sudo git commit -m 'a b' | grep $X > out"),
+            [
+                s("FOO=1", th.cyan),
+                s(" ", th.foreground),
+                s("sudo", th.green),
+                s(" ", th.foreground),
+                s("git", th.green),
+                s(" commit ", th.foreground),
+                s("-m", th.magenta),
+                s(" ", th.foreground),
+                s("'a b'", th.yellow),
+                s(" ", th.foreground),
+                s("|", th.gray),
+                s(" ", th.foreground),
+                s("grep", th.green),
+                s(" ", th.foreground),
+                s("$X", th.cyan),
+                s(" ", th.foreground),
+                s(">", th.gray),
+                s(" out", th.foreground),
+            ]
+        );
+        for cmd in ["", "echo \"unterminated", "a&&b;c", "ñandú -x"] {
+            let joined: String = spans(cmd).into_iter().map(|(t, _)| t).collect();
+            assert_eq!(joined, cmd);
+        }
     }
 
     #[test]

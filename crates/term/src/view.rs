@@ -56,6 +56,8 @@ pub struct TermStyle {
     pub copy_on_select: bool,
     pub option_as_alt: telarterm_config::OptionAsAlt,
     pub block_style: blocks::Style,
+    /// Color commands in block headers like a shell highlighter.
+    pub highlight_commands: bool,
 }
 
 impl TermStyle {
@@ -71,6 +73,7 @@ impl TermStyle {
             // Keyboard behavior belongs to Telar, never to the imported appearance.
             option_as_alt: telarterm_config::OptionAsAlt::default(),
             block_style: blocks::Style::Disabled,
+            highlight_commands: false,
         }
     }
 }
@@ -101,6 +104,7 @@ pub struct TerminalView {
     palette: Arc<Palette>,
     style: Arc<TermStyle>,
     block_style: blocks::Style,
+    highlight_commands: bool,
     branches: BranchCache,
     geom: Arc<Mutex<Geom>>,
     font: Font,
@@ -147,6 +151,7 @@ impl TerminalView {
             focus: cx.focus_handle(),
             palette: style.palette.clone(),
             block_style: style.block_style,
+            highlight_commands: style.highlight_commands,
             branches: Default::default(),
             geom: Default::default(),
             font: font(style.font_family.clone()),
@@ -258,8 +263,14 @@ impl TerminalView {
         cx.notify();
     }
 
-    pub fn set_block_style(&mut self, style: blocks::Style, cx: &mut Context<Self>) {
+    pub fn set_block_style(
+        &mut self,
+        style: blocks::Style,
+        highlight_commands: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.block_style = style;
+        self.highlight_commands = highlight_commands;
         cx.notify();
     }
 
@@ -414,6 +425,7 @@ impl TerminalView {
                 match header_line(
                     header,
                     self.block_style,
+                    self.highlight_commands,
                     &self.palette,
                     &self.branches,
                     term.columns(),
@@ -901,6 +913,7 @@ impl Render for TerminalView {
         let font_size = self.font_size;
         let focus = self.focus.clone();
         let block_style = self.block_style;
+        let highlight_commands = self.highlight_commands;
         let branches = self.branches.clone();
         let entity = cx.entity();
 
@@ -966,6 +979,7 @@ impl Render for TerminalView {
                             &backend2,
                             &palette,
                             block_style,
+                            highlight_commands,
                             &branches,
                             g,
                             font,
@@ -987,6 +1001,7 @@ fn paint_grid(
     backend: &Backend,
     palette: &Palette,
     block_style: blocks::Style,
+    highlight_commands: bool,
     branches: &BranchCache,
     g: Geom,
     base_font: Font,
@@ -1207,7 +1222,14 @@ fn paint_grid(
     .opacity(0.12);
     for (r, kind) in block_rows.iter().enumerate() {
         if let blocks::Row::Header(header) = kind
-            && let Some(line) = header_line(header, block_style, palette, branches, grid.cols)
+            && let Some(line) = header_line(
+                header,
+                block_style,
+                highlight_commands,
+                palette,
+                branches,
+                grid.cols,
+            )
         {
             paint_block_header(
                 &line, r, grid.cols, rule, g, &base_font, font_size, window, cx,
@@ -1269,6 +1291,7 @@ fn header_theme(palette: &Palette) -> header::Theme {
 fn header_line(
     header: &blocks::Header,
     style: blocks::Style,
+    highlight_commands: bool,
     palette: &Palette,
     branches: &BranchCache,
     cols: usize,
@@ -1300,7 +1323,16 @@ fn header_line(
             Some(_) => header::Status::Ok,
         },
     };
-    header::line(style, &info, header_theme(palette)).map(|line| line.fit(cols))
+    let th = header_theme(palette);
+    header::line(style, &info, th)
+        .map(|line| {
+            if highlight_commands {
+                line.highlight_command(th)
+            } else {
+                line
+            }
+        })
+        .map(|line| line.fit(cols))
 }
 
 /// A live sample of `style`: a passed, a failed and a running block, drawn

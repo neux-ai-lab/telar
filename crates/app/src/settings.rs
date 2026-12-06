@@ -122,6 +122,8 @@ pub struct Preferences {
     pub agents: BTreeMap<String, u32>,
     pub notifications: NotifyPrefs,
     pub block_style: telarterm_term::blocks::Style,
+    /// Color commands in block headers (program, flags, strings…).
+    pub highlight_commands: bool,
     /// The welcome tour was finished or skipped.
     pub onboarded: bool,
 }
@@ -137,6 +139,7 @@ impl Default for Preferences {
             agents: BTreeMap::new(),
             notifications: NotifyPrefs::default(),
             block_style: telarterm_term::blocks::Style::Disabled,
+            highlight_commands: false,
             onboarded: false,
         }
     }
