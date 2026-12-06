@@ -354,7 +354,7 @@ impl Telar {
     /// Name of the active theme, as the theme picker lists it.
     fn current_theme_name(&self) -> String {
         if self.appearance.active == GHOSTTY {
-            return "Current Ghostty".into();
+            return settings::DEFAULT_THEME_NAME.into();
         }
         self.theme_catalog
             .iter()
