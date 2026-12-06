@@ -458,6 +458,7 @@ impl Telar {
                 .left_0()
                 .size_full()
                 .occlude()
+                .bg(theme::modal_scrim())
                 .flex()
                 .items_center()
                 .justify_center()
