@@ -311,6 +311,9 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                     let s = v.backend.size();
                     println!("term {id} {} '{}' {}x{} home={} cwd={} fg={:?} agent={:?} state={:?} subagents={} interactive={}", v.debug_geom(), t.display_name(*id, cx), s.cols, s.rows, e.rec.home.display(), e.cwd.display(), e.fg.as_ref().map(|f| &f.name), e.tracker.agent_id, e.tracker.state, e.tracker.subagents.len(), e.interactive);
                     println!("running_command[{id}]={:?}", e.running_command);
+                    for b in v.backend.block_headers(200) {
+                        println!("block[{id}] command={:?} cwd={:?} result={:?}", b.command, b.cwd, b.result.map(|r| (r.exit, r.ms)));
+                    }
                     for l in v.backend.tail_lines(6) {
                         println!("    | {l}");
                     }
