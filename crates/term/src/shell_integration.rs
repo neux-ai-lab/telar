@@ -12,7 +12,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Bump when a script changes so running Telars never share incompatible copies.
-const VERSION: &str = "2";
+const VERSION: &str = "3";
 const ZSHENV: &str = include_str!("../assets/shell/zshenv.zsh");
 const ZSH: &str = include_str!("../assets/shell/telar.zsh");
 const BASH: &str = include_str!("../assets/shell/telar.bash");
@@ -384,6 +384,140 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// Runs `script` in an interactive shell with the integration loaded and
+    /// returns its stdout.
+    fn hook_output(shell: &str, id: i64, script: &str) -> Option<String> {
+        if !Path::new(shell).exists() {
+            return None;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let integration = Integration::install(dir.path()).unwrap();
+        let launch = integration.launch(shell, None, id).unwrap().unwrap();
+        let mut cmd = Command::new(shell);
+        cmd.envs(&launch.env)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path());
+        match Shell::detect(shell).unwrap() {
+            Shell::Zsh => cmd.args(["-i", "-c", script]),
+            Shell::Bash => {
+                let (_, args) = launch.program.clone().unwrap();
+                let init = args.iter().position(|a| a == "--init-file").unwrap();
+                cmd.args(["--init-file", &args[init + 1], "-i", "-c", script])
+            }
+            Shell::Fish => {
+                let (_, args) = launch.program.clone().unwrap();
+                let init = args.iter().position(|a| a == "--init-command").unwrap();
+                cmd.args(["--init-command", &args[init + 1], "-c", script])
+            }
+        };
+        let out = cmd.stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Some(String::from_utf8(out.stdout).unwrap())
+    }
+
+    #[test]
+    fn fish_prompts_still_see_the_failed_status() {
+        // Fish's default prompt prints `[1]` after a failure; the link wrapper
+        // must not reset $status before the user's prompt runs.
+        let Some(out) = hook_output("/opt/homebrew/bin/fish", 9, "false; fish_prompt") else {
+            return;
+        };
+        // Drop SGR color sequences (`ESC [ … m`).
+        let mut plain = String::new();
+        let mut chars = out.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' && chars.peek() == Some(&'[') {
+                chars.by_ref().find(|c| *c == 'm');
+            } else {
+                plain.push(c);
+            }
+        }
+        assert!(plain.contains("[1]"), "{out:?}");
+    }
+
+    #[test]
+    fn real_shells_wrap_the_prompt_in_a_block_link() {
+        // `-c` draws no prompt: run a failing command in an awkward directory,
+        // call the prompt hooks, then print the prompt the shell would draw.
+        let dir = "/tmp/telar blocks;a&b%c";
+        fs::create_dir_all(dir).unwrap();
+        for (id, shell, script) in [
+            (
+                1,
+                "/bin/zsh",
+                format!(
+                    "PROMPT='%~ %# '; cd '{dir}'; false; _telar_precmd; _telar_prompt; print -rn -- \"${{(%)PROMPT}}\""
+                ),
+            ),
+            (
+                2,
+                "/bin/bash",
+                format!(
+                    "PS1='\\w \\$ '; cd '{dir}'; false; _telar_precmd; _telar_prompt; printf %s \"$PS1\""
+                ),
+            ),
+            (
+                3,
+                "/opt/homebrew/bin/fish",
+                format!("cd '{dir}'; false; emit fish_postexec; emit fish_prompt; fish_prompt"),
+            ),
+        ] {
+            let Some(out) = hook_output(shell, id, &script) else {
+                continue;
+            };
+            // Raw bash PS1 spells the escapes; bash decodes them when drawing.
+            let out = out.replace("\\[\\e", "\x1b").replace("\\a\\]", "\x07");
+            let open = out
+                .find("\x1b]8;;telar://prompt?")
+                .unwrap_or_else(|| panic!("{shell}: {out:?}"));
+            let rest = &out[open..];
+            let uri_end = rest.find('\x07').unwrap();
+            let uri = &rest[5..uri_end];
+            assert!(uri.contains("exit=1"), "{shell}: {uri}");
+            assert!(uri.contains("seq=1"), "{shell}: {uri}");
+            assert!(
+                uri.contains("cwd=/tmp/telar%20blocks%3Ba%26b%25c")
+                    || uri.contains("cwd=/private/tmp/telar%20blocks%3Ba%26b%25c"),
+                "{shell}: {uri}"
+            );
+            assert!(!uri.contains(';'), "{shell}: {uri}");
+            assert!(
+                rest.contains("\x1b]8;;\x07"),
+                "{shell}: link not closed: {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn zsh_reports_how_long_the_command_took() {
+        let script =
+            "_telar_preexec; sleep 0.3; _telar_precmd; _telar_prompt; print -rn -- $PROMPT";
+        let Some(out) = hook_output("/bin/zsh", 4, script) else {
+            return;
+        };
+        let ms: u64 = out
+            .split("&ms=")
+            .nth(1)
+            .and_then(|rest| rest.split('&').next())
+            .and_then(|ms| ms.parse().ok())
+            .unwrap_or_else(|| panic!("{out:?}"));
+        assert!((250..5000).contains(&ms), "{ms}");
+        // A prompt with no command in between reports no duration.
+        let out = hook_output(
+            "/bin/zsh",
+            5,
+            "_telar_precmd; _telar_prompt; print -rn -- $PROMPT",
+        )
+        .unwrap();
+        assert!(out.contains("&ms=&"), "{out:?}");
     }
 
     #[test]
