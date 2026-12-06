@@ -135,7 +135,20 @@ fi
 
 name="Telar-$tag-macos-$arch.dmg"
 image="$stage/$name"
-hdiutil create -quiet -volname Telar -srcfolder "$stage/image" -fs HFS+ -format UDZO "$image"
+# hdiutil sometimes fails with "Resource busy" on CI runners; retry, and keep
+# its stderr (-quiet would hide why it failed).
+for attempt in 1 2 3 4 5; do
+  if hdiutil create -volname Telar -srcfolder "$stage/image" -fs HFS+ -format UDZO "$image" >/dev/null; then
+    break
+  fi
+  if [[ "$attempt" == 5 ]]; then
+    echo "hdiutil create failed $attempt times." >&2
+    exit 1
+  fi
+  echo "hdiutil create failed (attempt $attempt); retrying." >&2
+  rm -f "$image"
+  sleep $((attempt * 5))
+done
 if [[ "$notarize" == 1 ]]; then
   codesign "${sign[@]}" "$image"
   notarize_file "$image"
