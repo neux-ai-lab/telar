@@ -4,22 +4,84 @@ use super::*;
 impl Telar {
     pub(super) fn render_hook_nudge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (terminal, agent) = self.pending_hook_nudge?;
+        let update = self.hook_update_available(agent, false);
+        let (title, body, action) = if update {
+            (
+                format!("Update {} hooks", agent.label()),
+                "Telar has a newer version of these hooks. Update them to keep agent session integration working.",
+                "Update hooks",
+            )
+        } else {
+            (
+                format!("Connect {} to Telar", agent.label()),
+                "Hooks are not installed. Install them to enable agent session integration.",
+                "Install hooks",
+            )
+        };
         Some(
             gpui::deferred(
-                div().absolute().left(px(12.)).bottom(px(40.)).w(px(300.)).occlude().p(px(12.))
-                    .flex().flex_col().gap_2().rounded(px(10.)).border_1().border_color(theme::glass(0.18))
-                    .bg(c(ui::glass())).shadow_lg()
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(format!("Connect {} to Telar", agent.label())))
-                    .child(div().text_size(px(12.)).text_color(c(ui::text2())).child("Hooks are not installed. Install them to enable agent session integration."))
-                    .child(div().flex().gap_2()
-                        .child(div().id("install-agent-hook").px_2().py_1().rounded(px(6.)).cursor_pointer().bg(c(ui::red())).child("Install hooks").on_click(cx.listener(move |this, _, w, cx| this.confirm_agent_hook(agent, false, w, cx))))
-                        .child(div().id("dismiss-agent-hook").px_2().py_1().rounded(px(6.)).cursor_pointer().bg(theme::glass(0.10)).child("Dismiss").on_click(cx.listener(move |this, _, _, cx| {
-                            this.dismissed_hook_nudges.insert((terminal, agent));
-                            this.pending_hook_nudge = None;
-                            cx.notify();
-                        })))
+                div()
+                    .absolute()
+                    .left(px(12.))
+                    .bottom(px(40.))
+                    .w(px(300.))
+                    .occlude()
+                    .p(px(12.))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme::glass(0.18))
+                    .bg(c(ui::glass()))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
                     )
-            ).with_priority(1)
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(c(ui::text2()))
+                            .child(body),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("install-agent-hook")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .bg(c(ui::red()))
+                                    .child(action)
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        this.confirm_agent_hook(agent, false, w, cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("dismiss-agent-hook")
+                                    .px_2()
+                                    .py_1()
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .bg(theme::glass(0.10))
+                                    .child("Dismiss")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dismissed_hook_nudges.insert((terminal, agent));
+                                        this.pending_hook_nudge = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .with_priority(1),
         )
     }
 

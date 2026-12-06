@@ -449,6 +449,20 @@ impl Telar {
         cx.notify();
     }
 
+    /// Telar's hooks (or Claude usage metrics, with `usage`) are installed but
+    /// out of date, so acting on them is an update rather than an install.
+    pub fn hook_update_available(&self, agent: install::Agent, usage: bool) -> bool {
+        let status = if usage {
+            self.hooks_status.claude_usage
+        } else {
+            install::Agent::ALL
+                .iter()
+                .position(|a| *a == agent)
+                .map(|index| self.hooks_status.agents[index])
+        };
+        status == Some(install::Status::UpdateAvailable)
+    }
+
     pub fn confirm_agent_hook(
         &mut self,
         agent: install::Agent,
@@ -496,6 +510,11 @@ impl Telar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let verb = if self.hook_update_available(agent, usage) {
+            "updated"
+        } else {
+            "installed"
+        };
         self.installing_hook = true;
         self.focus_active_pane(window, cx);
         let hook = self.hook_bin.clone();
@@ -527,12 +546,12 @@ impl Telar {
                 t.banner = Some(match result {
                     Ok(install::Outcome::Installed) if agent == install::Agent::Codex => (
                         false,
-                        "Codex hooks installed. Restart Codex and review them with /hooks.".into(),
+                        format!("Codex hooks {verb}. Restart Codex and review them with /hooks."),
                     ),
                     Ok(install::Outcome::Installed) => (
                         false,
                         format!(
-                            "{} {} installed. Restart the agent.",
+                            "{} {} {verb}. Restart the agent.",
                             agent.label(),
                             if usage { "usage metrics" } else { "hooks" }
                         ),
