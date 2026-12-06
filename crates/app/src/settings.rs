@@ -17,7 +17,7 @@ pub const GHOSTTY: &str = "telar:ghostty";
 pub const DEFAULT_THEME_NAME: &str = "Telar (Default)";
 /// Best-known themes, one variant per family, for short lists like the
 /// welcome tour. Settings lists every theme.
-pub const POPULAR_THEMES: [&str; 7] = [
+pub const POPULAR_THEMES: [&str; 11] = [
     "classic:tokyo-night",
     "classic:rose-pine",
     "warp:dracula",
@@ -25,6 +25,10 @@ pub const POPULAR_THEMES: [&str; 7] = [
     "warp:solarized_dark",
     "warp:warp_dark",
     "warp:solarized_light",
+    "warp:cyber_wave",
+    "warp:dark_city",
+    "warp:willow_dream",
+    "warp:snowy",
 ];
 pub const CLASSIC_COUNT: usize = 7;
 const KEY: &str = "appearance.v1";
