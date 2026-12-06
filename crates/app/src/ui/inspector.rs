@@ -355,12 +355,21 @@ impl Telar {
                             .child(message),
                     )
                     .child(
-                        button(("inspector-install-agent-hook", id as u64), "Install")
-                            .h(px(24.))
-                            .text_xs()
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        button(
+                            ("inspector-install-agent-hook", id as u64),
+                            if status == install::Status::UpdateAvailable {
+                                "Update"
+                            } else {
+                                "Install"
+                            },
+                        )
+                        .h(px(24.))
+                        .text_xs()
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 this.confirm_agent_hook(agent, false, window, cx)
-                            })),
+                            },
+                        )),
                     )
             })
         });

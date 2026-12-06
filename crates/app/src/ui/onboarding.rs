@@ -249,6 +249,11 @@ impl Telar {
         if self.installing_hook || agents.is_empty() {
             return;
         }
+        let updates = agents
+            .iter()
+            .filter(|agent| self.hook_update_available(**agent, false))
+            .count();
+        let installs = agents.len() - updates;
         self.installing_hook = true;
         let hook = self.hook_bin.clone();
         cx.spawn(async move |this, cx| {
@@ -289,11 +294,16 @@ impl Telar {
                     .filter(|(_, result)| result.is_ok())
                     .map(|(agent, _)| agent.label())
                     .collect();
+                let verb = match (installs, updates) {
+                    (0, _) => "updated",
+                    (_, 0) => "installed",
+                    _ => "installed and updated",
+                };
                 this.banner = Some(if failed.is_empty() {
                     (
                         false,
                         format!(
-                            "Telar plugins ready for {}. Restart the agents.",
+                            "Telar plugins {verb} for {}. Restart the agents.",
                             names.join(", ")
                         ),
                     )
@@ -781,6 +791,15 @@ impl Telar {
             .map(|(_, agent)| agent)
             .collect();
         let busy = self.installing_hook;
+        let updates = pending
+            .iter()
+            .filter(|agent| self.hook_update_available(**agent, false))
+            .count();
+        let all_label = match (pending.len() - updates, updates) {
+            (0, _) => "Update all",
+            (_, 0) => "Install all",
+            _ => "Install & update all",
+        };
         div()
             .flex()
             .flex_col()
@@ -832,7 +851,7 @@ impl Telar {
                     div().flex().justify_end().child(
                         button(
                             "tour-install-all",
-                            if busy { "Installing…" } else { "Install all" },
+                            if busy { "Working…" } else { all_label },
                         )
                         .border_color(c(ui::blue()))
                         .when(busy, |b| b.opacity(0.5))
