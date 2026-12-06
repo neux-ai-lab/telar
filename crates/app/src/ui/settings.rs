@@ -239,7 +239,12 @@ impl Telar {
         }
     }
 
-    fn save_agent_color(&mut self, id: &str, color: Option<u32>, cx: &mut Context<Self>) {
+    pub(super) fn save_agent_color(
+        &mut self,
+        id: &str,
+        color: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
         let mut prefs = self.appearance.clone();
         match color {
             Some(color) => {
@@ -349,7 +354,7 @@ impl Telar {
     /// Name of the active theme, as the theme picker lists it.
     fn current_theme_name(&self) -> String {
         if self.appearance.active == GHOSTTY {
-            return "Current Ghostty".into();
+            return settings::DEFAULT_THEME_NAME.into();
         }
         self.theme_catalog
             .iter()
