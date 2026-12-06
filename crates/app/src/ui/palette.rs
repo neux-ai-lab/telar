@@ -24,6 +24,7 @@ enum Cmd {
     InstallHooks,
     ToggleRawInput,
     ToggleShellIntegration,
+    Onboarding,
 }
 
 struct Entry {
@@ -285,6 +286,7 @@ impl Telar {
         let ws = self.active_ws();
         let mut commands = vec![
             e("Settings…", "Telar", "⌘,", Cmd::Settings),
+            e("Welcome tour…", "Telar", "", Cmd::Onboarding),
             e("Tabs: show all workspaces", "View", "", Cmd::TabsAll),
             e("Tabs: group into a selector", "View", "", Cmd::TabsGrouped),
             e(
@@ -480,6 +482,7 @@ impl Telar {
         self.close_commands(window, cx);
         match cmd {
             Cmd::Settings => self.toggle_settings(window, cx),
+            Cmd::Onboarding => self.open_onboarding(window, cx),
             Cmd::TabsAll => self.set_tabs_grouped(false, cx),
             Cmd::TabsGrouped => self.set_tabs_grouped(true, cx),
             Cmd::ToggleSidebar => self.toggle_sidebar(cx),

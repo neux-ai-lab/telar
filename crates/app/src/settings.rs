@@ -104,6 +104,8 @@ pub struct Preferences {
     pub agents: BTreeMap<String, u32>,
     pub notifications: NotifyPrefs,
     pub block_style: telarterm_term::blocks::Style,
+    /// The welcome tour was finished or skipped.
+    pub onboarded: bool,
 }
 
 impl Default for Preferences {
@@ -117,6 +119,7 @@ impl Default for Preferences {
             agents: BTreeMap::new(),
             notifications: NotifyPrefs::default(),
             block_style: telarterm_term::blocks::Style::Disabled,
+            onboarded: false,
         }
     }
 }
