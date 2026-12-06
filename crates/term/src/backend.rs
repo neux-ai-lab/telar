@@ -183,6 +183,19 @@ impl Backend {
     }
 
     /// Last `n` non-empty lines of visible screen + scrollback, for heuristics and summaries.
+    /// Block headers in the last `history` scrollback lines and on screen.
+    pub fn block_headers(&self, history: usize) -> Vec<crate::blocks::Header> {
+        let term = self.term.lock();
+        let bottom = Line(term.grid().screen_lines() as i32 - 1);
+        crate::blocks::layout(&*term, Line(-(history as i32)), bottom)
+            .into_iter()
+            .filter_map(|row| match row {
+                crate::blocks::Row::Header(header) => Some(header),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn tail_lines(&self, n: usize) -> Vec<String> {
         let term = self.term.lock();
         let grid = term.grid();

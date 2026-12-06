@@ -22,6 +22,7 @@ use gpui::{
 };
 
 use crate::backend::{Backend, GridSize, SpawnOptions};
+use crate::blocks;
 use crate::colors::{self, Palette};
 use crate::keys;
 
@@ -726,6 +727,7 @@ fn paint_grid(
     let grid = backend.size();
     let default_bg = palette.background();
     let mut rows: Vec<Vec<PaintCell>> = vec![Vec::with_capacity(grid.cols); grid.rows];
+    let mut block_rows: Vec<blocks::Row> = Vec::new();
     let cursor;
     let cursor_color;
     {
@@ -735,6 +737,22 @@ fn paint_grid(
         let offset = content.display_offset as i32;
         let selection = content.selection;
         let prompt_line = hide_prompt.then(|| term.grid().cursor.point.line);
+        // Prompts become block headers, also while a command runs. The
+        // alternate screen (vim, agents) is drawn untouched.
+        if !term.mode().contains(TermMode::ALT_SCREEN) {
+            let top = Line(-offset);
+            let bottom = Line(-offset + grid.rows as i32 - 1);
+            block_rows = blocks::layout(&*term, top, bottom);
+            // Typing straight into the shell: keep its live prompt visible.
+            let cursor_row = term.grid().cursor.point.line.0 + offset;
+            if !hide_prompt
+                && let Some(row) = usize::try_from(cursor_row)
+                    .ok()
+                    .and_then(|r| block_rows.get_mut(r))
+            {
+                *row = blocks::Row::Plain;
+            }
+        }
         cursor = content.cursor;
         cursor_color = palette.resolve(
             alacritty_terminal::vte::ansi::Color::Named(
@@ -748,6 +766,13 @@ fn paint_grid(
             }
             let row = cell.point.line.0 + offset;
             if row < 0 || row as usize >= rows.len() {
+                continue;
+            }
+            // Prompt rows are replaced by headers (painted below) or left empty.
+            if block_rows
+                .get(row as usize)
+                .is_some_and(|kind| *kind != blocks::Row::Plain)
+            {
                 continue;
             }
             let flags = cell.flags;
@@ -900,6 +925,14 @@ fn paint_grid(
         }
     }
 
+    for (r, kind) in block_rows.iter().enumerate() {
+        if let blocks::Row::Header(header) = kind {
+            paint_block_header(
+                header, r, grid.cols, palette, g, &base_font, font_size, window, cx,
+            );
+        }
+    }
+
     // Non-block cursors.
     let visible_row = cursor_row >= 0 && (cursor_row as usize) < grid.rows;
     // No cursor at all (focused or hollow) on a hidden prompt.
@@ -923,6 +956,102 @@ fn paint_grid(
             ),
         };
         window.paint_quad(quad);
+    }
+}
+
+/// Draws a command's header in place of its prompt row: a rule above it, the
+/// command on the left and folder · duration · status on the right.
+#[allow(clippy::too_many_arguments)]
+fn paint_block_header(
+    header: &blocks::Header,
+    row: usize,
+    cols: usize,
+    palette: &Palette,
+    g: Geom,
+    base_font: &Font,
+    font_size: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    use alacritty_terminal::vte::ansi::{Color, NamedColor};
+    let no_overrides = alacritty_terminal::term::color::Colors::default();
+    let named = |c| palette.resolve(Color::Named(c), &no_overrides);
+    let fg = named(NamedColor::Foreground);
+    let muted = colors::to_hsla(fg).opacity(0.55);
+    let failed = header
+        .result
+        .is_some_and(|r| r.exit.is_some_and(|e| e != 0));
+    let y = g.origin.y + g.line_height * row as f32;
+    let width = g.cell_width * cols as f32;
+    if failed {
+        window.paint_quad(fill(
+            Bounds::new(point(g.origin.x, y), size(width, g.line_height)),
+            colors::to_hsla(named(NamedColor::Red)).opacity(0.10),
+        ));
+    }
+    window.paint_quad(fill(
+        Bounds::new(point(g.origin.x, y), size(width, px(1.))),
+        colors::to_hsla(fg).opacity(0.12),
+    ));
+    let shape = |text: String, color: Hsla, bold: bool, window: &mut Window| {
+        let mut font = base_font.clone();
+        if bold {
+            font.weight = FontWeight::BOLD;
+        }
+        let run = TextRun {
+            len: text.len(),
+            font,
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window
+            .text_system()
+            .shape_line(SharedString::from(text), font_size, &[run], None)
+    };
+    let command = shape(header.command.clone(), colors::to_hsla(fg), true, window);
+    let _ = command.paint(point(g.origin.x, y), g.line_height, window, cx);
+
+    let mut meta = Vec::new();
+    if let Some(cwd) = &header.cwd {
+        meta.push(display_dir(cwd));
+    }
+    if let Some(ms) = header.result.and_then(|r| r.ms) {
+        meta.push(format_duration(ms));
+    }
+    let (status, status_color) = match header.result {
+        None => ("running".to_string(), muted),
+        Some(r) if failed => (
+            format!("✗ exit {}", r.exit.unwrap_or_default()),
+            colors::to_hsla(named(NamedColor::Red)),
+        ),
+        Some(_) => ("✓".to_string(), colors::to_hsla(named(NamedColor::Green))),
+    };
+    let meta = shape(format!("{}  ", meta.join(" · ")), muted, false, window);
+    let status = shape(status, status_color, false, window);
+    // Right-aligned, but never over the command.
+    let right = g.origin.x + width - g.cell_width - status.width;
+    let meta_x = (right - meta.width).max(g.origin.x + command.width + g.cell_width * 2.);
+    let _ = meta.paint(point(meta_x, y), g.line_height, window, cx);
+    let _ = status.paint(point(meta_x + meta.width, y), g.line_height, window, cx);
+}
+
+/// `~` for the home folder, like most prompts.
+fn display_dir(cwd: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && cwd == home => "~".into(),
+        Ok(home) if !home.is_empty() && cwd.starts_with(&format!("{home}/")) => {
+            format!("~{}", &cwd[home.len()..])
+        }
+        _ => cwd.to_string(),
+    }
+}
+
+fn format_duration(ms: u64) -> String {
+    match ms {
+        0..=59_999 => format!("{:.2}s", ms as f64 / 1000.),
+        _ => format!("{}m {}s", ms / 60_000, ms % 60_000 / 1000),
     }
 }
 

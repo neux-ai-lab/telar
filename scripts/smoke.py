@@ -182,6 +182,25 @@ def check_custom_blur():
     print("PASS: independent native blur radius and opacity, preserved across theme switch and restart")
 
 
+def check_command_blocks():
+    """Each composer command becomes a block with its result, in every shell."""
+    for shell in ("/bin/zsh", "/bin/bash", "/opt/homebrew/bin/fish"):
+        if not Path(shell).exists():
+            continue
+        with tempfile.TemporaryDirectory(prefix="telar-blocks-", dir="/tmp") as directory:
+            env = dict(os.environ, SHELL=shell, TELAR_DATA_DIR=directory, TELAR_TEST_HIDDEN="1",
+                       TELAR_NO_UPDATE_CHECK="1", TELAR_DUMP_AFTER="7000",
+                       TELAR_DEBUG_OPS="input:echo block-one,input:false")
+            env.pop("TELAR_AUTORUN", None)
+            output = subprocess.run([str(ROOT / "target/debug/telar")], cwd=ROOT, env=env,
+                                    check=True, text=True, capture_output=True, timeout=30).stdout
+            blocks = [line for line in output.splitlines() if line.startswith("block[")]
+            assert len(blocks) == 2, (shell, output)
+            assert 'command="echo block-one"' in blocks[0] and "Some((Some(0)," in blocks[0], blocks
+            assert 'command="false"' in blocks[1] and "Some((Some(1)," in blocks[1], blocks
+    print("PASS: composer commands become blocks with exit status in zsh, bash and fish")
+
+
 def check_cmd_close():
     """A plain click on × asks first; ⌘-click closes and stops the job."""
 
@@ -287,3 +306,4 @@ if __name__ == "__main__":
     check_settings_keyboard()
     check_custom_blur()
     check_cmd_close()
+    check_command_blocks()
