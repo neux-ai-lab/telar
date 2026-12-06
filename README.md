@@ -67,6 +67,7 @@ the agent you want and sign in using its own instructions first.
 | **Split terminals** | Keep your agent, shell, and dev server visible at the same time. |
 | **Git worktrees** | See which checkout a terminal belongs to and switch between branches without mixing their sessions. |
 | **Agent activity** | Spot agents that are running, waiting for input, or finished. Open the inspector for token usage, context, and other details when the agent reports them. |
+| **Command blocks** | Type in the composer and each command appears once above, as a block with its folder, how long it took and whether it failed. Full-screen programs such as `vim` look as usual. |
 | **Command suggestions** | Get suggestions from your history and current project. Press **Tab** to see choices and **→** to fill in the selected suggestion without running it. |
 | **Project ports** | See which local ports are open and which terminals belong to them. |
 | **Appearance** | Use Settings to switch themes, adjust window blur and opacity, and choose a color for each agent type. |
