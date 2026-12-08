@@ -283,6 +283,19 @@ impl Telar {
         }
         let before = entry.tracker.state;
         entry.tracker.on_hook(&msg.source, &msg.event);
+        if let (Some(agent), Some(session)) = (
+            entry.tracker.agent_id.as_deref(),
+            msg.event["session_id"].as_str(),
+        ) {
+            if self
+                .store
+                .save_recent_session(msg.term_id, agent, session)
+                .is_ok()
+            {
+                entry.rec.recent_agent = Some(agent.to_owned());
+                entry.rec.recent_session = Some(session.to_owned());
+            }
+        }
         let after = entry.tracker.state;
         self.observe_agent_usage(msg.term_id, &msg.source, &msg.event);
         self.observe_agent_quotas(msg.term_id, &msg.source);

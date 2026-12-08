@@ -29,6 +29,9 @@ pub struct TerminalRecord {
     pub cwd: PathBuf,
     pub name: Option<String>,
     pub sort: i64,
+    /// Most recently observed CLI session; only explicit resume actions use it.
+    pub recent_agent: Option<String>,
+    pub recent_session: Option<String>,
 }
 
 pub struct Store {
@@ -134,6 +137,16 @@ impl Store {
             }
         }
         Self::migrate_stable_ids(&mut conn)?;
+        for (col, def) in [("recent_agent", "TEXT"), ("recent_session", "TEXT")] {
+            let exists = conn
+                .prepare(&format!(
+                    "SELECT 1 FROM pragma_table_info('terminals') WHERE name='{col}'"
+                ))?
+                .exists([])?;
+            if !exists {
+                conn.execute_batch(&format!("ALTER TABLE terminals ADD COLUMN {col} {def};"))?;
+            }
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS project_runtime_references(
                 workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -401,7 +414,7 @@ impl Store {
 
     pub fn terminals(&self, workspace_id: i64) -> Result<Vec<TerminalRecord>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id,workspace_id,home,cwd,name,sort FROM terminals WHERE workspace_id=?1 ORDER BY sort,id",
+            "SELECT id,workspace_id,home,cwd,name,sort,recent_agent,recent_session FROM terminals WHERE workspace_id=?1 ORDER BY sort,id",
         )?;
         let rows = stmt.query_map([workspace_id], |r| {
             Ok(TerminalRecord {
@@ -411,6 +424,8 @@ impl Store {
                 cwd: read_path(r, 3)?,
                 name: r.get(4)?,
                 sort: r.get(5)?,
+                recent_agent: r.get(6)?,
+                recent_session: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -439,7 +454,25 @@ impl Store {
             cwd: home.into(),
             name: name.map(Into::into),
             sort,
+            recent_agent: None,
+            recent_session: None,
         })
+    }
+
+    pub fn save_recent_session(&self, id: i64, agent: &str, session: &str) -> Result<()> {
+        if agent.is_empty()
+            || agent.len() > 64
+            || session.is_empty()
+            || session.len() > 256
+            || session.chars().any(char::is_control)
+        {
+            return Ok(());
+        }
+        self.conn.execute(
+            "UPDATE terminals SET recent_agent=?1,recent_session=?2 WHERE id=?3",
+            params![agent, session, id],
+        )?;
+        Ok(())
     }
 
     pub fn update_terminal_cwd(&self, id: i64, cwd: &Path) -> Result<()> {
@@ -925,6 +958,35 @@ mod tests {
         assert!(
             s.terminals(4).unwrap().is_empty(),
             "cascade still works after migration"
+        );
+    }
+
+    #[test]
+    fn recent_session_migration_preserves_workspace_layout_and_terminal() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE workspaces(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,sort INTEGER NOT NULL DEFAULT 0,closed INTEGER NOT NULL DEFAULT 0,panes TEXT NOT NULL DEFAULT '',focused_pane INTEGER NOT NULL DEFAULT 0); CREATE TABLE terminals(id INTEGER PRIMARY KEY AUTOINCREMENT,workspace_id INTEGER NOT NULL REFERENCES workspaces(id),home TEXT NOT NULL,cwd TEXT NOT NULL,name TEXT,sort INTEGER NOT NULL DEFAULT 0); INSERT INTO workspaces VALUES(12,'kept',3,0,'31',0); INSERT INTO terminals VALUES(31,12,'/repo','/repo/sub','shell',2);") .unwrap();
+        let store = Store::init(conn).unwrap();
+        let ws = store.workspaces().unwrap().remove(0);
+        assert_eq!(
+            (ws.id, ws.name.as_str(), ws.sort, ws.panes),
+            (12, "kept", 3, vec![31])
+        );
+        let before = store.terminals(12).unwrap().remove(0);
+        assert_eq!(
+            (before.id, before.cwd.clone(), before.name.as_deref()),
+            (31, PathBuf::from("/repo/sub"), Some("shell"))
+        );
+        assert_eq!((before.recent_agent, before.recent_session), (None, None));
+        store
+            .save_recent_session(31, "claude", "session-abc")
+            .unwrap();
+        let after = store.terminals(12).unwrap().remove(0);
+        assert_eq!(
+            (
+                after.recent_agent.as_deref(),
+                after.recent_session.as_deref()
+            ),
+            (Some("claude"), Some("session-abc"))
         );
     }
 }

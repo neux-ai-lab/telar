@@ -254,7 +254,7 @@ impl Telar {
             .filter(|id| {
                 self.terms
                     .get(id)
-                    .is_some_and(|e| e.tracker.agent_id.is_some())
+                    .is_some_and(|e| e.tracker.agent_id.is_some() || e.rec.recent_session.is_some())
             })
             .or_else(|| self.ws_agents(ws).first().map(|(id, _)| *id))
     }
@@ -501,6 +501,17 @@ impl Telar {
         let limits = (!quotas.is_empty()).then(|| panel_card("Limits").children(quotas));
 
         let nothing_reported = context.is_none() && usage_card.is_none() && limits.is_none();
+        let can_resume = entry
+            .rec
+            .recent_agent
+            .as_deref()
+            .and_then(|agent| self.registry.get(agent))
+            .is_some_and(|agent| agent.resume.as_deref() == Some("claude"))
+            && entry
+                .rec
+                .recent_session
+                .as_deref()
+                .is_some_and(|s| !s.is_empty());
         let subs: Vec<_> = tracker.visible_subagents().collect();
 
         let body =
@@ -510,6 +521,16 @@ impl Telar {
                 .gap_3()
                 .children(hook_notice)
                 .child(header)
+                .when(can_resume, |d| {
+                    d.child(
+                        button(("resume-session", id as u64), "Resume recent session")
+                            .h(px(28.))
+                            .text_xs()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.resume_recent_session(id, cx)
+                            })),
+                    )
+                })
                 .when(nothing_reported, |d| {
                     d.child(panel_card("Usage").child(
                         div().text_size(px(12.)).text_color(c(ui::text2())).child(

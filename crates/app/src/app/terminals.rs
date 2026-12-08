@@ -2,6 +2,35 @@
 use super::*;
 
 impl Telar {
+    /// Explicitly resume a known session in its owning terminal; never runs during restore.
+    pub fn resume_recent_session(&mut self, id: i64, cx: &mut Context<Self>) {
+        let Some(entry) = self.terms.get(&id) else {
+            return;
+        };
+        let (Some(agent_id), Some(session)) = (&entry.rec.recent_agent, &entry.rec.recent_session)
+        else {
+            return;
+        };
+        let supported = self
+            .registry
+            .get(agent_id)
+            .and_then(|a| a.resume.as_deref())
+            == Some("claude");
+        if !supported {
+            return;
+        }
+        let escaped = session.replace('\\', "\\\\").replace('\'', "'\\''");
+        let command = format!("claude --resume '{escaped}'\r");
+        let ok = entry.view.update(cx, |view, _| view.write_str(&command));
+        if !ok {
+            self.banner = Some((
+                true,
+                "Could not send the resume command; session details were kept.".into(),
+            ));
+        }
+        cx.notify();
+    }
+
     // ---------- terminals ----------
 
     pub fn spawn_terminal(

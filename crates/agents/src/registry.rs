@@ -15,6 +15,9 @@ pub struct AgentDef {
     /// Hook integration available: "claude" | "codex" | "opencode".
     #[serde(default)]
     pub hook: Option<String>,
+    /// Reliable explicit resume mechanism, e.g. `claude`. Absent means no UI action.
+    #[serde(default)]
+    pub resume: Option<String>,
     /// Screen text that means the agent is working.
     #[serde(default)]
     pub busy_patterns: Vec<String>,

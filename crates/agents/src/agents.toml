@@ -7,6 +7,7 @@ name = "Claude Code"
 binaries = ["claude"]
 color = "#d9c2ff"
 hook = "claude"
+resume = "claude"
 busy_patterns = ["esc to interrupt", "· thinking"]
 waiting_patterns = ["Do you want to", "❯ 1. Yes", "Would you like to proceed", "Esc to cancel"]
 
