@@ -128,8 +128,8 @@ impl Telar {
                 destructive: false,
                 hint: "Choose an action · Esc to cancel",
             },
-            ModalKind::OpenPort(port) => Confirm {
-                body: format!("Open http://localhost:{port} in your default browser?"),
+            ModalKind::OpenPort { port, detail } => Confirm {
+                body: format!("Open http://localhost:{port} in your default browser?\n\n{detail}"),
                 secondary: "Cancel",
                 primary: "Open browser",
                 tertiary: None,

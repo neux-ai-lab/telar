@@ -22,27 +22,82 @@ pub struct ProcInfo {
 }
 
 impl ProcInfo {
-    /// Lowercase executable basenames from the name and the first two argv entries
-    /// (covers `node /path/to/codex.js` and similar launchers).
+    /// Lowercase names the program may be known by: the executable, and for an
+    /// interpreter (`node /path/to/codex.js`) the script it runs. Other arguments
+    /// are never names, so `vim claude` is not an agent.
     pub fn candidate_names(&self) -> Vec<String> {
-        let mut out = vec![self.name.to_lowercase()];
-        for a in self.args.iter().take(3) {
-            if a.starts_with('-') {
-                continue;
+        let mut out = Vec::new();
+        let mut push = |name: &str| {
+            let name = name.to_lowercase();
+            if !name.is_empty() && !out.contains(&name) {
+                out.push(name);
             }
-            if let Some(base) = std::path::Path::new(a).file_name().and_then(|s| s.to_str()) {
-                let base = base.to_lowercase();
-                let base = base
-                    .trim_end_matches(".js")
-                    .trim_end_matches(".mjs")
-                    .trim_end_matches(".cjs");
-                if !out.iter().any(|o| o == base) {
-                    out.push(base.to_string());
-                }
+        };
+        push(&self.name);
+        let Some(program) = self.args.first() else {
+            return out;
+        };
+        for name in path_names(program) {
+            push(&name);
+        }
+        let interpreter = is_interpreter(&self.name)
+            || std::path::Path::new(program)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(is_interpreter);
+        if interpreter && let Some(script) = self.args.iter().skip(1).find(|a| !a.starts_with('-'))
+        {
+            for name in path_names(script) {
+                push(&name);
             }
         }
         out
     }
+}
+
+const INTERPRETERS: &[&str] = &["node", "bun", "deno", "python", "python3", "ruby"];
+
+fn is_interpreter(name: &str) -> bool {
+    INTERPRETERS.contains(&name)
+}
+
+/// Names a program path stands for: its basename without a JS extension, the
+/// tool behind a versioned install (`…/claude/versions/2.1.3` is `claude`) and the
+/// npm package that ships the script (`…/@anthropic-ai/claude-code/cli.js`).
+fn path_names(path: &str) -> Vec<String> {
+    let parts: Vec<&str> = std::path::Path::new(path)
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    let Some((base, dirs)) = parts.split_last() else {
+        return vec![];
+    };
+    let mut out = vec![
+        base.trim_end_matches(".js")
+            .trim_end_matches(".mjs")
+            .trim_end_matches(".cjs")
+            .to_string(),
+    ];
+    let is_version = base.contains('.')
+        && base
+            .split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+    if is_version && let [.., tool, "versions"] = dirs {
+        out.push((*tool).to_string());
+    }
+    if let Some(at) = dirs.iter().rposition(|d| *d == "node_modules") {
+        let package = match dirs.get(at + 1) {
+            Some(scope) if scope.starts_with('@') => dirs.get(at + 2),
+            other => other,
+        };
+        if let Some(package) = package.filter(|p| !p.starts_with('.')) {
+            out.push((*package).to_string());
+        }
+    }
+    out
 }
 
 pub fn ppid(pid: u32) -> Option<u32> {
@@ -72,11 +127,17 @@ pub fn name(pid: u32) -> Option<String> {
 
 pub fn info(pid: u32) -> Option<ProcInfo> {
     let bsd = pidinfo::<BSDInfo>(pid as i32, 0).ok()?;
+    let mut argv = args(pid);
+    if argv.is_empty() {
+        // argv can be unreadable for a moment (exec in progress); the executable
+        // path still identifies versioned installs such as `…/claude/versions/2.1.3`.
+        argv.extend(libproc::proc_pid::pidpath(pid as i32).ok());
+    }
     Some(ProcInfo {
         pid,
         ppid: bsd.pbi_ppid,
         name: name(pid)?,
-        args: args(pid),
+        args: argv,
     })
 }
 
@@ -339,6 +400,44 @@ pub fn kill_term(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names(name: &str, args: &[&str]) -> Vec<String> {
+        ProcInfo {
+            pid: 1,
+            ppid: 0,
+            name: name.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+        }
+        .candidate_names()
+    }
+
+    #[test]
+    fn candidate_names_cover_installs_but_not_arguments() {
+        // Native Claude Code reports its version as the process name.
+        assert!(names("2.1.339", &["claude"]).contains(&"claude".into()));
+        assert!(
+            names(
+                "2.1.339",
+                &["/Users/x/.local/share/claude/versions/2.1.339"]
+            )
+            .contains(&"claude".into())
+        );
+        assert!(
+            names(
+                "node",
+                &[
+                    "node",
+                    "/n/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+                ]
+            )
+            .contains(&"claude-code".into())
+        );
+        assert!(names("node", &["node", "/x/bin/codex.js"]).contains(&"codex".into()));
+        // Arguments that are not a program never name it.
+        assert!(!names("vim", &["vim", "claude"]).contains(&"claude".into()));
+        assert!(!names("2.1.3", &["claude", "--resume", "codex"]).contains(&"codex".into()));
+        assert_eq!(names("ngrok", &["ngrok", "http", "3010"]), ["ngrok"]);
+    }
 
     #[test]
     fn stale_process_identity_cannot_signal_a_replacement() {
