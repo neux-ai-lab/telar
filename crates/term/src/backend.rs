@@ -62,6 +62,11 @@ impl Backend {
         env.entry("COLORTERM".into())
             .or_insert_with(|| "truecolor".into());
         env.insert("TERM_PROGRAM".into(), "Telar".into());
+        // Telar opens OSC 8 links, but `TERM_PROGRAM=Telar` is unknown to the usual
+        // detection, so Node CLIs (Claude Code among them) would print bare URLs that
+        // their own wrapping cuts across rows.
+        env.entry("FORCE_HYPERLINK".into())
+            .or_insert_with(|| "1".into());
 
         // alacritty's default macOS spawn (no program) also goes through login.
         let via_login = opts

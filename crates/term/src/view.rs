@@ -117,6 +117,11 @@ pub struct TerminalView {
     /// Button held while a TUI receives mouse reports, and the last reported cell.
     mouse_held: Option<u8>,
     mouse_cell_last: Option<(usize, usize)>,
+    /// Last pointer position, and the cell under it while links react to hover
+    /// (always, or with ⌘ held when a TUI takes the mouse).
+    mouse_pos: Option<Point<Pixels>>,
+    link_hover: Option<GridPoint>,
+    hovering_link: bool,
     marked_text: Option<String>,
     /// While locked the PTY gets no keyboard input (the shell is idle at its prompt and
     /// the app's composer owns typing); copy and scrolling still work.
@@ -164,6 +169,9 @@ impl TerminalView {
             selecting: false,
             mouse_held: None,
             mouse_cell_last: None,
+            mouse_pos: None,
+            link_hover: None,
+            hovering_link: false,
             marked_text: None,
             input_locked: false,
             _events: events,
@@ -468,6 +476,15 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
+        // ⌘-click opens a link even when a TUI takes the mouse.
+        if ev.button == MouseButton::Left
+            && ev.modifiers.platform
+            && let Some(link) = self.link_under(ev.position)
+        {
+            open_url(link.url);
+            cx.stop_propagation();
+            return;
+        }
         if self.reports_mouse(&ev.modifiers) {
             if let Some(button) = button_code(ev.button) {
                 self.mouse_held = Some(button);
@@ -491,6 +508,8 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        self.mouse_pos = Some(ev.position);
+        self.update_link_hover(&ev.modifiers, ev.pressed_button.is_some(), cx);
         let mode = self.mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !self.selecting {
             // Drags (1002) while a button is held; any motion with 1003.
@@ -535,12 +554,9 @@ impl TerminalView {
                 term.selection = None;
             }
             let url = clicked
-                .then(|| {
-                    let row = &term.grid()[point.line];
-                    let line: String = row.into_iter().map(|cell| cell.c).collect();
-                    url_at_column(&line, point.column.0)
-                })
-                .flatten();
+                .then(|| crate::links::link_at(&*term, point))
+                .flatten()
+                .map(|link| link.url);
             // A plain click in a program's input line moves its cursor there.
             if clicked
                 && url.is_none()
@@ -558,9 +574,7 @@ impl TerminalView {
             url
         };
         if let Some(url) = clicked {
-            std::thread::spawn(move || {
-                let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
-            });
+            open_url(url);
         }
         if let Some(arrows) = arrows.filter(|a| !a.is_empty()) {
             self.backend.write(arrows);
@@ -604,7 +618,51 @@ impl TerminalView {
                 .lock()
                 .scroll_display(Scroll::Delta(lines));
         }
+        self.update_link_hover(&ev.modifiers, false, cx);
         cx.notify();
+    }
+
+    /// Links react to the pointer unless a TUI takes the mouse; then only with ⌘,
+    /// which is also what opens them there.
+    fn links_active(&self, modifiers: &gpui::Modifiers) -> bool {
+        modifiers.platform || !self.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    fn link_under(&self, position: Point<Pixels>) -> Option<crate::links::Link> {
+        let (point, _) = self.grid_point(position);
+        crate::links::link_at(&*self.backend.term.lock(), point)
+    }
+
+    fn update_link_hover(
+        &mut self,
+        modifiers: &gpui::Modifiers,
+        dragging: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let point = self
+            .mouse_pos
+            .filter(|_| !dragging && self.links_active(modifiers))
+            .map(|pos| self.grid_point(pos).0);
+        let hovering = self
+            .mouse_pos
+            .filter(|_| point.is_some())
+            .and_then(|pos| self.link_under(pos))
+            .is_some();
+        let point = point.filter(|_| hovering);
+        if point != self.link_hover || hovering != self.hovering_link {
+            self.link_hover = point;
+            self.hovering_link = hovering;
+            cx.notify();
+        }
+    }
+
+    fn on_modifiers_changed(
+        &mut self,
+        ev: &gpui::ModifiersChangedEvent,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_link_hover(&ev.modifiers, false, cx);
     }
 
     /// Mouse reports use viewport coordinates, not the scrollback-adjusted grid line.
@@ -621,69 +679,10 @@ impl TerminalView {
     }
 }
 
-fn url_at_column(line: &str, column: usize) -> Option<String> {
-    let chars: Vec<char> = line.chars().collect();
-    let range = url_range_at_column(&chars, column)?;
-    Some(chars[range].iter().collect())
-}
-
-fn url_range_at_column(chars: &[char], column: usize) -> Option<std::ops::Range<usize>> {
-    let mut start = column.min(chars.len());
-    let mut end = start;
-    let is_url_char = |ch: char| !ch.is_whitespace() && !ch.is_control();
-    while start > 0 && is_url_char(chars[start - 1]) {
-        start -= 1;
-    }
-    while end < chars.len() && is_url_char(chars[end]) {
-        end += 1;
-    }
-    let candidate: String = chars[start..end].iter().collect();
-    let candidate = candidate.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
-    if !(candidate.starts_with("https://") || candidate.starts_with("http://")) {
-        return None;
-    }
-    let end = start + candidate.chars().count();
-    (column >= start && column < end).then_some(start..end)
-}
-
-fn linked_url_ranges(line: &str) -> Vec<std::ops::Range<usize>> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut ranges = Vec::new();
-    let mut column = 0;
-    while column < chars.len() {
-        if let Some(range) = url_range_at_column(&chars, column) {
-            column = range.end;
-            ranges.push(range);
-        } else {
-            column += 1;
-        }
-    }
-    ranges
-}
-
-#[cfg(test)]
-mod url_tests {
-    use super::{linked_url_ranges, url_at_column};
-
-    #[test]
-    fn clicked_http_urls_open_without_trailing_punctuation() {
-        let line = "Visit https://example.com/path, then continue";
-        let col = line.find("example").unwrap();
-        assert_eq!(
-            url_at_column(line, col).as_deref(),
-            Some("https://example.com/path")
-        );
-    }
-
-    #[test]
-    fn arbitrary_terminal_text_is_not_opened() {
-        assert_eq!(url_at_column("run server.js", 5), None);
-    }
-
-    #[test]
-    fn visible_link_ranges_exclude_trailing_punctuation() {
-        assert_eq!(linked_url_ranges("See https://example.com/test!")[0], 4..28);
-    }
+fn open_url(url: String) {
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    });
 }
 
 /// xterm button code: 0 left, 1 middle, 2 right.
@@ -915,6 +914,7 @@ impl Render for TerminalView {
         let block_style = self.block_style;
         let highlight_commands = self.highlight_commands;
         let branches = self.branches.clone();
+        let link_hover = self.link_hover;
         let entity = cx.entity();
 
         div()
@@ -930,6 +930,16 @@ impl Render for TerminalView {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.mouse_pos = None;
+                    this.link_hover = None;
+                    this.hovering_link = false;
+                    cx.notify();
+                }
+            }))
+            .when(self.hovering_link, |d| d.cursor_pointer())
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
@@ -986,6 +996,7 @@ impl Render for TerminalView {
                             font_size,
                             focused,
                             locked,
+                            link_hover,
                             window,
                             cx,
                         );
@@ -1008,6 +1019,7 @@ fn paint_grid(
     font_size: Pixels,
     focused: bool,
     hide_prompt: bool,
+    link_hover: Option<GridPoint>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -1017,8 +1029,18 @@ fn paint_grid(
     let mut block_rows: Vec<blocks::Row> = Vec::new();
     let cursor;
     let cursor_color;
+    // Underlined cells of the hovered link, by viewport row.
+    let mut link_cells: Vec<(usize, Range<usize>)> = Vec::new();
     {
         let term = backend.term.lock();
+        if let Some(link) = link_hover.and_then(|point| crate::links::link_at(&*term, point)) {
+            let offset = term.grid().display_offset() as i32;
+            link_cells = link
+                .spans
+                .into_iter()
+                .filter_map(|(line, cols)| Some((usize::try_from(line.0 + offset).ok()?, cols)))
+                .collect();
+        }
         let content = term.renderable_content();
         let overrides = content.colors;
         let offset = content.display_offset as i32;
@@ -1103,9 +1125,11 @@ fn paint_grid(
 
     for (r, cells) in rows.iter_mut().enumerate() {
         let y = g.origin.y + lh * r as f32;
-        let line_text: String = cells.iter().map(|cell| cell.c).collect();
-        let linked = linked_url_ranges(&line_text);
-        let is_link = |column: usize| linked.iter().any(|range| range.contains(&column));
+        let is_link = |column: usize| {
+            link_cells
+                .iter()
+                .any(|(row, cols)| *row == r && cols.contains(&column))
+        };
 
         // Block cursor: invert the cell under it before painting.
         if block_cursor
