@@ -419,7 +419,7 @@ impl Render for MenuTooltip {
     }
 }
 
-fn menu_tooltip(name: &'static str, cx: &mut App) -> gpui::AnyView {
+pub(crate) fn menu_tooltip(name: &'static str, cx: &mut App) -> gpui::AnyView {
     cx.new(|_| MenuTooltip(name)).into()
 }
 

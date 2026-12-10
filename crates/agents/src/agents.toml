@@ -4,7 +4,7 @@
 [[agent]]
 id = "claude"
 name = "Claude Code"
-binaries = ["claude"]
+binaries = ["claude", "claude-code"]
 color = "#d9c2ff"
 hook = "claude"
 resume = "claude --resume {session}"

@@ -193,7 +193,7 @@ impl Telar {
                                 "",
                                 Cmd::GoToPort(port.clone()),
                             );
-                            entry.detail = Some(port.cmd.clone());
+                            entry.detail = Some(super::ports::port_summary(port));
                             entry
                         })
                         .collect();
@@ -524,30 +524,17 @@ impl Telar {
             Cmd::OpenInZed => self.open_active_in_zed(cx),
             Cmd::GoToTerminal(id) => self.show_terminal(id, window, cx),
             Cmd::GoToPort(port) => {
-                let terminal = port
-                    .owner
-                    .or_else(|| {
-                        self.port_agent_owners
-                            .get(&(port.port, port.pid))
-                            .map(|(id, _)| *id)
-                    })
-                    .or_else(|| {
-                        let cwd = port.cwd.as_ref()?;
-                        self.workspaces
-                            .iter()
-                            .flat_map(|workspace| workspace.terminals.iter())
-                            .filter_map(|id| {
-                                let terminal_cwd = &self.terms.get(id)?.cwd;
-                                cwd.starts_with(terminal_cwd)
-                                    .then_some((*id, terminal_cwd.components().count()))
-                            })
-                            .max_by_key(|(_, depth)| *depth)
-                            .map(|(id, _)| id)
-                    });
+                // Only a terminal whose process tree holds the listener; a folder
+                // match would pick an arbitrary terminal of a monorepo.
+                let terminal = port.owner.or_else(|| {
+                    self.port_agent_owners
+                        .get(&(port.port, port.pid))
+                        .map(|(id, _)| *id)
+                });
                 if let Some(id) = terminal {
                     self.show_terminal(id, window, cx);
                 } else {
-                    self.open_port_modal(port.port, window, cx);
+                    self.open_port_modal(port.port, super::ports::port_summary(&port), window, cx);
                 }
             }
             Cmd::InstallHooks => self.install_hooks(window, cx),

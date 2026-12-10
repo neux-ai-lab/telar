@@ -52,7 +52,11 @@ fn short_cmd(p: &ProcInfo) -> String {
 }
 
 /// Show only an executable name and known, literal subcommands. Never copy free-form argv.
-fn running_command(process: &ProcInfo) -> Option<String> {
+/// A known agent shows its name: native Claude Code's process is named by its version.
+fn running_command(process: &ProcInfo, registry: &Registry) -> Option<String> {
+    if let Some(agent) = registry.match_process(process) {
+        return Some(agent.name.clone());
+    }
     let executable = process.name.trim();
     if executable.is_empty() || is_shell(executable) {
         return None;
@@ -157,12 +161,17 @@ pub fn scan(targets: &[ScanTarget], registry: &Registry) -> ScanResult {
         let agent_cwd = registry
             .detect(&fg)
             .and_then(|(_, agent)| sys::cwd(agent.pid));
-        let running_command = fg.iter().find_map(running_command).or_else(|| {
-            if is_login {
-                return None;
-            }
-            sys::info(t.shell_pid).as_ref().and_then(running_command)
-        });
+        let running_command = fg
+            .iter()
+            .find_map(|p| running_command(p, registry))
+            .or_else(|| {
+                if is_login {
+                    return None;
+                }
+                sys::info(t.shell_pid)
+                    .as_ref()
+                    .and_then(|p| running_command(p, registry))
+            });
         res.terms.insert(
             t.term_id,
             TermScan {
@@ -228,14 +237,27 @@ mod tests {
 
     #[test]
     fn running_labels_include_only_known_subcommands() {
+        let registry = Registry::builtin();
         let label = |name: &str, args: &[&str]| {
-            running_command(&ProcInfo {
-                pid: 1,
-                ppid: 1,
-                name: name.to_owned(),
-                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
-            })
+            running_command(
+                &ProcInfo {
+                    pid: 1,
+                    ppid: 1,
+                    name: name.to_owned(),
+                    args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                },
+                &registry,
+            )
         };
+        // Native Claude Code's process is named by its version.
+        assert_eq!(
+            label("2.1.341", &["claude"]).as_deref(),
+            Some("Claude Code")
+        );
+        assert_eq!(
+            label("2.1.341", &["claude", "--resume", "id"]).as_deref(),
+            Some("Claude Code")
+        );
         assert_eq!(
             label("cargo", &["cargo", "test", "--token=secret"]).as_deref(),
             Some("cargo test")

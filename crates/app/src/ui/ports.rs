@@ -132,6 +132,16 @@ fn port_location(cwd: Option<&std::path::Path>) -> String {
     )
 }
 
+/// One line naming a listener, e.g. `apps/web · node · PID 5069`.
+pub(super) fn port_summary(p: &PortInfo) -> String {
+    format!(
+        "{} · {} · PID {}",
+        port_location(p.cwd.as_deref()),
+        p.name,
+        p.pid
+    )
+}
+
 impl Telar {
     fn agent_for_port(&self, p: &PortInfo) -> Option<(i64, String)> {
         self.port_agent_owners
@@ -160,6 +170,7 @@ impl Telar {
             owner_entry.or_else(|| agent_entry.as_ref().and_then(|(id, _)| self.terms.get(id)));
         let command = source_entry.and_then(|entry| entry.running_command.clone());
         let pinfo = p.clone();
+        let summary = port_summary(p);
         let location = port_location(p.cwd.as_deref());
         let agent = agent_entry.as_ref().map(|(_, id)| {
             (
@@ -186,7 +197,6 @@ impl Telar {
         };
         let key = ((p.port as u64) << 32) | p.pid as u64;
         let hover_key = format!("port:{key}");
-        let popup_hover_key = hover_key.clone();
         let location_for_row = location.clone();
         let popover = (self.hovered_row.as_deref() == Some(hover_key.as_str())).then(|| {
             let card = cx.new(|_| PortHoverCard {
@@ -208,13 +218,9 @@ impl Telar {
                 .left(relative(1.))
                 .child(deferred(
                     anchored().snap_to_window_with_margin(px(8.)).child(
-                        div()
-                            .id(("port-popover-hit", key))
-                            .ml(px(10.))
-                            .child(card)
-                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                set_port_hover(this, &popup_hover_key, *hovered, cx)
-                            })),
+                        // Informational only: it must not keep itself open, or a
+                        // stale card describes another row than the one hovered.
+                        div().ml(px(10.)).child(card),
                     ),
                 ))
                 .into_any_element()
@@ -291,17 +297,26 @@ impl Telar {
                         this.kill_port(pinfo.clone(), window, cx);
                     })),
             )
-            .child(icon(icons::SQUARE_TERMINAL, 14., c(ui::muted())))
+            .when_some(terminal_target, |row, terminal| {
+                row.child(
+                    icon_button(("port-terminal", key), icons::SQUARE_TERMINAL, 20.)
+                        .tooltip(|_, cx| workspace_menu::menu_tooltip("Go to terminal", cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.hovered_row = None;
+                            this.show_terminal(terminal, window, cx);
+                        })),
+                )
+            })
             .children(popover)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 set_port_hover(this, &hover_key, *hovered, cx)
             }))
+            // The row is the server: clicking it offers that server, never the
+            // terminal (often an agent's) that happens to own it.
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                if let Some(terminal) = terminal_target {
-                    this.show_terminal(terminal, window, cx);
-                } else {
-                    this.open_port_modal(port, window, cx);
-                }
+                this.hovered_row = None;
+                this.open_port_modal(port, summary.clone(), window, cx);
             }));
         self.reorder_row(
             row,

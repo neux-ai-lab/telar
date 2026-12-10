@@ -9,6 +9,17 @@ fn keep_port_agent_owner(
     owners.entry(key).or_insert(owner);
 }
 
+/// The agent a listener belongs to: the one running in the terminal whose process
+/// tree contains it. Kept once seen, so a server that outlives its parent stays
+/// attributed while it listens.
+fn port_agent_owner(
+    terminal: Option<i64>,
+    agent_in: impl Fn(i64) -> Option<String>,
+) -> Option<(i64, String)> {
+    let terminal = terminal?;
+    Some((terminal, agent_in(terminal)?))
+}
+
 impl Telar {
     // ---------- background loops ----------
 
@@ -194,7 +205,7 @@ impl Telar {
         if self.pending_hook_nudge.is_none() {
             self.pending_hook_nudge = hook_candidates.into_iter().next();
         }
-        self.update_port_agent_owners(&result.ports, cx);
+        self.update_port_agent_owners(&result.ports);
         self.refresh_agent_usage();
         self.refresh_codex_usage(cx);
         self.publish_processes(cx);
@@ -218,7 +229,7 @@ impl Telar {
         cx.notify();
     }
 
-    fn update_port_agent_owners(&mut self, ports: &[PortInfo], cx: &Context<Self>) {
+    fn update_port_agent_owners(&mut self, ports: &[PortInfo]) {
         let live: std::collections::HashSet<(u16, u32)> =
             ports.iter().map(|port| (port.port, port.pid)).collect();
         self.port_agent_owners.retain(|key, _| live.contains(key));
@@ -228,30 +239,13 @@ impl Telar {
             if self.port_agent_owners.contains_key(&key) {
                 continue;
             }
-            let direct_owner = port.owner.and_then(|id| {
-                let entry = self.terms.get(&id)?;
-                Some((id, entry.tracker.agent_id.as_ref()?.clone()))
+            // Only the process tree says who started a server. A shared folder does
+            // not: in a monorepo an agent at the root would otherwise claim every
+            // server below it, including ones started in other terminals.
+            let owner = port_agent_owner(port.owner, |id| {
+                self.terms.get(&id)?.tracker.agent_id.clone()
             });
-            let inferred_owner = direct_owner.or_else(|| {
-                let cwd = port.cwd.as_ref()?;
-                self.terms
-                    .iter()
-                    .filter_map(|(id, entry)| {
-                        let agent_id = entry.tracker.agent_id.as_ref()?;
-                        let agent_cwd = entry.agent_cwd.as_ref().unwrap_or(&entry.cwd);
-                        cwd.starts_with(agent_cwd).then(|| {
-                            (
-                                agent_cwd.components().count(),
-                                entry.view.read(cx).last_output,
-                                *id,
-                                agent_id.clone(),
-                            )
-                        })
-                    })
-                    .max_by_key(|(depth, last_output, _, _)| (*depth, *last_output))
-                    .map(|(_, _, id, agent_id)| (id, agent_id))
-            });
-            if let Some(owner) = inferred_owner {
+            if let Some(owner) = owner {
                 keep_port_agent_owner(&mut self.port_agent_owners, key, owner);
             }
         }
@@ -436,5 +430,17 @@ mod tests {
         let mut owners = HashMap::from([(key, (1, "opencode".to_string()))]);
         super::keep_port_agent_owner(&mut owners, key, (2, "codex".to_string()));
         assert_eq!(owners.get(&key), Some(&(1, "opencode".to_string())));
+    }
+
+    #[test]
+    fn ports_belong_to_an_agent_only_through_their_terminal() {
+        let agents = |id: i64| (id == 1).then(|| "claude".to_string());
+        assert_eq!(
+            super::port_agent_owner(Some(1), agents),
+            Some((1, "claude".to_string()))
+        );
+        // A server in a plain terminal, or outside Telar, is never an agent's.
+        assert_eq!(super::port_agent_owner(Some(2), agents), None);
+        assert_eq!(super::port_agent_owner(None, agents), None);
     }
 }
