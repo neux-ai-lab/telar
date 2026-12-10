@@ -15,7 +15,8 @@ pub struct AgentDef {
     /// Hook integration available: "claude" | "codex" | "opencode".
     #[serde(default)]
     pub hook: Option<String>,
-    /// Reliable explicit resume mechanism, e.g. `claude`. Absent means no UI action.
+    /// Optional shell command template for resuming a session. `{session}` is
+    /// replaced with a shell-quoted session id. Configure in agents.toml.
     #[serde(default)]
     pub resume: Option<String>,
     /// Screen text that means the agent is working.
@@ -52,6 +53,17 @@ fn default_color() -> String {
 impl AgentDef {
     pub fn color_u32(&self) -> u32 {
         u32::from_str_radix(self.color.trim_start_matches('#'), 16).unwrap_or(0xa6adc8)
+    }
+
+    /// Build the configured resume command without interpreting the session id
+    /// as shell syntax. A template without `{session}` is not actionable.
+    pub fn resume_command(&self, session: &str) -> Option<String> {
+        let template = self.resume.as_deref()?;
+        if !template.contains("{session}") {
+            return None;
+        }
+        let quoted = format!("'{}'", session.replace('\'', "'\\''"));
+        Some(template.replace("{session}", &quoted))
     }
 }
 
@@ -181,5 +193,25 @@ mod tests {
         r.merge(Registry::parse("[[agent]]\nid='claude'\nname='C'\nbinaries=['claude','cc']\n[[agent]]\nid='mine'\nname='Mine'\nbinaries=['mine']").unwrap());
         assert_eq!(r.agents.len(), n + 1);
         assert_eq!(r.get("claude").unwrap().binaries, vec!["claude", "cc"]);
+    }
+
+    #[test]
+    fn resume_command_quotes_session_ids_and_requires_placeholder() {
+        let agent = Registry::parse("[[agent]]\nid='custom'\nname='Custom'\nbinaries=['custom']\nresume='custom --load {session}'").unwrap();
+        assert_eq!(
+            agent
+                .get("custom")
+                .unwrap()
+                .resume_command("id'$(touch nope)"),
+            Some("custom --load 'id'\\''$(touch nope)'".into())
+        );
+        let no_placeholder = Registry::parse(
+            "[[agent]]\nid='custom'\nname='Custom'\nbinaries=['custom']\nresume='custom --resume'",
+        )
+        .unwrap();
+        assert_eq!(
+            no_placeholder.get("custom").unwrap().resume_command("id"),
+            None
+        );
     }
 }

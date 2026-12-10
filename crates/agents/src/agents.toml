@@ -7,7 +7,7 @@ name = "Claude Code"
 binaries = ["claude"]
 color = "#d9c2ff"
 hook = "claude"
-resume = "claude"
+resume = "claude --resume {session}"
 busy_patterns = ["esc to interrupt", "· thinking"]
 waiting_patterns = ["Do you want to", "❯ 1. Yes", "Would you like to proceed", "Esc to cancel"]
 
@@ -22,6 +22,7 @@ name = "Codex"
 binaries = ["codex"]
 color = "#f9b27a"
 hook = "codex"
+resume = "codex resume {session}"
 busy_patterns = ["esc to interrupt", "Working ("]
 waiting_patterns = ["Allow command?", "Approve", "[y/n]", "Yes, proceed"]
 

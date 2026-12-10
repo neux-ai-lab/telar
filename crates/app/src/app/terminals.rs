@@ -11,16 +11,14 @@ impl Telar {
         else {
             return;
         };
-        let supported = self
+        let command = self
             .registry
             .get(agent_id)
-            .and_then(|a| a.resume.as_deref())
-            == Some("claude");
-        if !supported {
+            .and_then(|agent| agent.resume_command(session));
+        let Some(command) = command else {
             return;
-        }
-        let escaped = session.replace('\\', "\\\\").replace('\'', "'\\''");
-        let command = format!("claude --resume '{escaped}'\r");
+        };
+        let command = format!("{command}\r");
         let ok = entry.view.update(cx, |view, _| view.write_str(&command));
         if !ok {
             self.banner = Some((

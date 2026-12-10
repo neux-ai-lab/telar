@@ -506,7 +506,7 @@ impl Telar {
             .recent_agent
             .as_deref()
             .and_then(|agent| self.registry.get(agent))
-            .is_some_and(|agent| agent.resume.as_deref() == Some("claude"))
+            .is_some_and(|agent| agent.resume_command("session").is_some())
             && entry
                 .rec
                 .recent_session
