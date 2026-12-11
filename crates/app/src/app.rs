@@ -174,8 +174,8 @@ pub struct Telar {
     tree_flash_seq: u64,
     pub attachment_focus: gpui::FocusHandle,
     next_toast: u64,
-    /// Last notified state per terminal, to drop duplicates.
-    last_notified: HashMap<i64, (AgentState, std::time::Instant)>,
+    /// Notification deduplication and per-workspace overrides.
+    pub(crate) attention: crate::attention::Attention,
     pub hooks_status: HooksStatus,
     pub show_hook_picker: bool,
     pub installing_hook: bool,
@@ -360,6 +360,7 @@ impl Telar {
             Ok(rows) => reorder.restore_worktrees(rows),
             Err(error) => eprintln!("telar: could not load worktree order: {error}"),
         }
+        let attention = crate::attention::Attention::load(&store, all.iter().map(|w| w.id));
         let (closed, recs): (Vec<_>, Vec<_>) = all.into_iter().partition(|w| w.closed);
         let active_id: Option<i64> = store.get("active_workspace").and_then(|v| v.parse().ok());
         let workspaces: Vec<WorkspaceState> = recs
@@ -497,7 +498,7 @@ impl Telar {
             tree_flash_seq: 0,
             attachment_focus: cx.focus_handle(),
             next_toast: 0,
-            last_notified: HashMap::new(),
+            attention,
             ports: vec![],
             port_agent_owners: HashMap::new(),
             show_other_ports: false,

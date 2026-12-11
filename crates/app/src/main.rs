@@ -1,6 +1,7 @@
 mod app;
 mod app_icon;
 mod assets;
+mod attention;
 mod input;
 mod monitor;
 mod notify;
@@ -38,6 +39,23 @@ fn configure_development_profile() {
     unsafe { std::env::set_var("TELAR_DATA_DIR", data_dir) };
 }
 
+/// Notification clicks open `telar://focus` URLs (see `attention`); they reach
+/// the window through this channel.
+trait ForwardUrls {
+    fn forward_urls(self, sender: futures::channel::mpsc::UnboundedSender<String>) -> Self;
+}
+
+impl ForwardUrls for Application {
+    fn forward_urls(self, sender: futures::channel::mpsc::UnboundedSender<String>) -> Self {
+        self.on_open_urls(move |urls| {
+            for url in urls {
+                let _ = sender.unbounded_send(url);
+            }
+        });
+        self
+    }
+}
+
 pub fn run() -> anyhow::Result<()> {
     configure_development_profile();
     let config = telarterm_config::Config::load();
@@ -45,8 +63,10 @@ pub fn run() -> anyhow::Result<()> {
         &telarterm_workspace::default_db_path(),
         &telarterm_hooks::default_socket_path(),
     )?;
+    let (url_sender, urls) = futures::channel::mpsc::unbounded();
     Application::new()
         .with_assets(assets::Assets)
+        .forward_urls(url_sender)
         .run(move |cx: &mut App| {
             if let Err(error) = app_icon::install() {
                 eprintln!("telar: {error:#}");
@@ -136,7 +156,11 @@ pub fn run() -> anyhow::Result<()> {
                     ..Default::default()
                 },
                 |window, cx| {
-                    let view = cx.new(|cx| Telar::new(config.clone(), startup, window, cx));
+                    let view = cx.new(|cx| {
+                        let mut telar = Telar::new(config.clone(), startup, window, cx);
+                        telar.start_url_listener(urls, window, cx);
+                        telar
+                    });
                     debug_hooks(&view, cx);
                     debug_workspace_ops(&view, window, cx);
                     view
@@ -229,6 +253,7 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                             t.reopen_worktree(std::path::PathBuf::from(path), window, cx)
                         }
                         ("new_ws", name) => t.add_workspace(name, window, cx),
+                        ("open_url", url) => t.open_url(url, window, cx),
                         // A close button click on the active terminal; `cmd` holds ⌘.
                         ("close_term", keys) => {
                             if let Some(id) = t.active_ws().and_then(|ws| ws.active_terminal()) {

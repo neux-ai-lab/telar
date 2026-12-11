@@ -161,6 +161,12 @@ impl Telar {
         self.save_appearance(prefs, cx);
     }
 
+    pub(crate) fn toggle_quiet_mode(&mut self, cx: &mut Context<Self>) {
+        let mut prefs = self.appearance.clone();
+        prefs.notifications.quiet = !prefs.notifications.quiet;
+        self.save_appearance(prefs, cx);
+    }
+
     fn import_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_blur_preview(window);
         let Some(panel) = self.settings_panel.as_mut() else {
@@ -493,6 +499,26 @@ impl Telar {
                         }),
                     ),
             )
+            .child({
+                let on = self.appearance.notifications.quiet;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(32.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child("Quiet mode (pause all agent notifications)"),
+                    )
+                    .child(
+                        settings_button("quiet-mode", if on { "✓ On" } else { "Off" })
+                            .when(on, |d| {
+                                d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .activate(cx, |this, _, cx| this.toggle_quiet_mode(cx)),
+                    )
+            })
             .child(
                 div().text_sm().text_color(c(ui::muted())).child(
                     "Change opens a picker: ↑↓ or Tab preview live · Enter apply · Esc cancel",

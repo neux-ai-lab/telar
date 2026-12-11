@@ -99,6 +99,8 @@ pub struct NotifyPrefs {
     pub done: bool,
     pub waiting: bool,
     pub error: bool,
+    /// Quiet mode: no agent notifications at all, whatever the kinds above say.
+    pub quiet: bool,
 }
 
 impl Default for NotifyPrefs {
@@ -107,6 +109,7 @@ impl Default for NotifyPrefs {
             done: true,
             waiting: true,
             error: true,
+            quiet: false,
         }
     }
 }

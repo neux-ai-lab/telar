@@ -15,6 +15,39 @@ pub struct Notification {
     pub body: String,
     /// Replaces an earlier notification with the same group instead of stacking.
     pub group: String,
+    /// `telar://` URL opened when the notification is clicked.
+    pub open: Option<String>,
+}
+
+/// terminal-notifier arguments. `-sender` makes the notification appear as
+/// Telar, but then the click goes straight to Telar and terminal-notifier never
+/// sees it, so `-open` would be ignored. A click target therefore posts as
+/// terminal-notifier and opens the URL, which LaunchServices hands to the
+/// running Telar (see `Service::new`).
+fn notifier_args(n: &Notification, click_urls: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["-title", &n.title, "-message", &n.body, "-group", &n.group]
+        .map(str::to_owned)
+        .into();
+    match n.open.as_deref().filter(|_| click_urls) {
+        Some(url) => args.extend(["-open", url, "-activate", BUNDLE_ID].map(str::to_owned)),
+        None => args.extend(["-activate", BUNDLE_ID, "-sender", BUNDLE_ID].map(str::to_owned)),
+    }
+    args
+}
+
+/// True when running as the packaged app, whose Info.plist declares the
+/// `telar` URL scheme. Development builds are not registered with
+/// LaunchServices, so a click URL could reach another installed copy.
+#[cfg(target_os = "macos")]
+fn handles_click_urls() -> bool {
+    objc2_foundation::NSBundle::mainBundle()
+        .bundleIdentifier()
+        .is_some_and(|id| id.to_string() == BUNDLE_ID)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn handles_click_urls() -> bool {
+    false
 }
 
 pub struct Service {
@@ -33,12 +66,12 @@ impl Service {
         .into_iter()
         .map(std::path::PathBuf::from)
         .find(|path| path.is_file());
+        let click_urls = handles_click_urls();
         Self::start(move |n, cancel| {
             let mut cmd = match &notifier {
                 Some(bin) => {
                     let mut cmd = std::process::Command::new(bin);
-                    cmd.args(["-title", &n.title, "-message", &n.body, "-group", &n.group])
-                        .args(["-activate", BUNDLE_ID, "-sender", BUNDLE_ID]);
+                    cmd.args(notifier_args(&n, click_urls));
                     cmd
                 }
                 None => {
@@ -73,13 +106,14 @@ impl Service {
             worker: Some(worker),
         })
     }
-    pub fn send(&self, title: &str, body: &str, group: &str) -> bool {
+    pub fn send(&self, title: &str, body: &str, group: &str, open: Option<&str>) -> bool {
         self.sender.as_ref().is_some_and(|sender| {
             sender
                 .try_send(Notification {
                     title: title.chars().take(1024).collect(),
                     body: body.chars().take(1024).collect(),
                     group: group.chars().take(64).collect(),
+                    open: open.map(str::to_owned),
                 })
                 .is_ok()
         })
@@ -128,12 +162,39 @@ mod tests {
             }
         })
         .unwrap();
-        assert!(service.send("title", "body", "g"));
+        assert!(service.send("title", "body", "g", None));
         receiver.recv_timeout(Duration::from_secs(2)).unwrap();
         for _ in 0..16 {
-            assert!(service.send("title", "body", "g"));
+            assert!(service.send("title", "body", "g", None));
         }
-        assert!(!service.send("overflow", "body", "g"));
+        assert!(!service.send("overflow", "body", "g", None));
         drop(service);
+    }
+
+    fn note(open: Option<&str>) -> Notification {
+        Notification {
+            title: "Claude needs your input".into(),
+            body: "Allow Bash?".into(),
+            group: "telar-7".into(),
+            open: open.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn click_targets_open_a_url_only_in_the_packaged_app() {
+        let url = "telar://focus?terminal=7&workspace=2";
+        let args = notifier_args(&note(Some(url)), true);
+        assert!(args.windows(2).any(|w| w == ["-open", url]), "{args:?}");
+        assert!(!args.iter().any(|a| a == "-sender"), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["-group", "telar-7"]));
+
+        // Unregistered builds and notifications without a target keep posting as Telar.
+        for args in [
+            notifier_args(&note(Some(url)), false),
+            notifier_args(&note(None), true),
+        ] {
+            assert!(!args.iter().any(|a| a == "-open"), "{args:?}");
+            assert!(args.windows(2).any(|w| w == ["-sender", BUNDLE_ID]));
+        }
     }
 }
