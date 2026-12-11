@@ -1,5 +1,6 @@
 //! Ports section; no process or persistence I/O.
 use super::*;
+use crate::app::port_actions::Blocked;
 use gpui::{InteractiveElement, anchored, deferred, relative};
 
 struct PortHoverCard {
@@ -13,6 +14,8 @@ struct PortHoverCard {
     shell: Option<String>,
     running: Option<String>,
     cwd: Option<String>,
+    /// Why Telar will not signal this process, for listeners it cannot verify.
+    control: Option<&'static str>,
 }
 
 fn port_detail(icon_path: &'static str, label: &'static str, value: String) -> Div {
@@ -108,6 +111,9 @@ impl gpui::Render for PortHoverCard {
             .when_some(self.cwd.clone(), |card, cwd| {
                 card.child(port_detail(icons::FOLDER, "Directory", cwd))
             })
+            .when_some(self.control, |card, control| {
+                card.child(port_detail(icons::SERVER, "Control", control.into()))
+            })
     }
 }
 
@@ -170,6 +176,7 @@ impl Telar {
             owner_entry.or_else(|| agent_entry.as_ref().and_then(|(id, _)| self.terms.get(id)));
         let command = source_entry.and_then(|entry| entry.running_command.clone());
         let pinfo = p.clone();
+        let actions = self.port_actions(p);
         let summary = port_summary(p);
         let location = port_location(p.cwd.as_deref());
         let agent = agent_entry.as_ref().map(|(_, id)| {
@@ -198,7 +205,8 @@ impl Telar {
         let key = ((p.port as u64) << 32) | p.pid as u64;
         let hover_key = format!("port:{key}");
         let location_for_row = location.clone();
-        let popover = (self.hovered_row.as_deref() == Some(hover_key.as_str())).then(|| {
+        let hovered = self.hovered_row.as_deref() == Some(hover_key.as_str());
+        let popover = hovered.then(|| {
             let card = cx.new(|_| PortHoverCard {
                 port,
                 location: location.clone(),
@@ -210,6 +218,11 @@ impl Telar {
                 shell: shell.clone(),
                 running: command.clone(),
                 cwd: p.cwd.as_ref().map(|cwd| cwd.display().to_string()),
+                control: actions
+                    .stop
+                    .err()
+                    .filter(|blocked| matches!(blocked, Blocked::External | Blocked::Unverified))
+                    .map(Blocked::reason),
             });
             div()
                 .id(("port-popover", key))
@@ -228,7 +241,6 @@ impl Telar {
         let green = c(ui::green());
         let row = div()
             .id(("port", key))
-            .group("port-row")
             .flex()
             .items_center()
             .gap_2()
@@ -277,7 +289,8 @@ impl Telar {
                     .text_size(px(12.))
                     .child(location_for_row),
             )
-            .when_some(agent.clone(), |row, (agent, color)| {
+            // The actions take the agent label's place while the row is hovered.
+            .when_some(agent.clone().filter(|_| !hovered), |row, (agent, color)| {
                 row.child(
                     div()
                         .max_w(px(84.))
@@ -288,15 +301,67 @@ impl Telar {
                         .child(agent),
                 )
             })
-            .child(
-                icon_button(("port-kill", key), icons::X, 20.)
-                    .invisible()
-                    .group_hover("port-row", |s| s.visible())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        this.kill_port(pinfo.clone(), window, cx);
-                    })),
-            )
+            .when(hovered, |row| {
+                // Unsafe actions stay visible but disabled, with the reason as
+                // their tooltip.
+                row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            port_action(
+                                ("port-open", key),
+                                icons::GLOBE,
+                                "Open in browser",
+                                Ok(()),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_in_browser(port, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            port_action(("port-copy", key), icons::COPY, "Copy URL", Ok(()))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.copy_port_url(port, cx);
+                                })),
+                        )
+                        .child(
+                            port_action(
+                                ("port-restart", key),
+                                icons::ROTATE_CW,
+                                "Restart server",
+                                actions.restart,
+                            )
+                            .on_click(cx.listener({
+                                let port = pinfo.clone();
+                                move |this, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.hovered_row = None;
+                                    this.restart_port(port.clone(), window, cx);
+                                }
+                            })),
+                        )
+                        .child(
+                            port_action(
+                                ("port-stop", key),
+                                icons::SQUARE,
+                                "Stop server",
+                                actions.stop,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.hovered_row = None;
+                                    this.stop_port(pinfo.clone(), window, cx);
+                                },
+                            )),
+                        ),
+                )
+            })
             .when_some(terminal_target, |row, terminal| {
                 row.child(
                     icon_button(("port-terminal", key), icons::SQUARE_TERMINAL, 20.)
@@ -406,6 +471,26 @@ impl Telar {
                 )
             })
             .children(other_rows)
+    }
+}
+
+/// Row action button; a blocked one is dimmed and explains why in its tooltip.
+fn port_action(
+    id: (&'static str, u64),
+    path: &'static str,
+    label: &'static str,
+    available: Result<(), Blocked>,
+) -> Stateful<Div> {
+    let tip = match available {
+        Ok(()) => label,
+        Err(blocked) => blocked.reason(),
+    };
+    let button =
+        icon_button(id, path, 20.).tooltip(move |_, cx| workspace_menu::menu_tooltip(tip, cx));
+    if available.is_ok() {
+        button
+    } else {
+        button.opacity(0.35).cursor_default().hover(|s| s)
     }
 }
 

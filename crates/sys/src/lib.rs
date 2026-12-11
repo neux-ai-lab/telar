@@ -360,6 +360,37 @@ pub fn terminate_listener(expected: ProcessIdentity, port: u16) -> std::io::Resu
     signal_if_same(expected, libc::SIGTERM)
 }
 
+/// Whether the captured process still runs (a reused PID is another process).
+pub fn is_alive(expected: ProcessIdentity) -> bool {
+    identity(expected.pid) == Some(expected)
+}
+
+/// Whether `pid` is `ancestor` itself or one of its descendants.
+pub fn descends_from(pid: u32, ancestor: u32) -> bool {
+    owning_root(pid, &HashMap::from([(ancestor, ())])).is_some()
+}
+
+/// Ctrl-C for a whole job: SIGINT to the process group that `leader` leads, only
+/// while the leader keeps its captured identity and still leads that group.
+pub fn interrupt_job(leader: ProcessIdentity) -> std::io::Result<()> {
+    let Some(signed) = i32::try_from(leader.pid).ok().filter(|pid| *pid > 1) else {
+        return Err(std::io::Error::other("invalid process group"));
+    };
+    if identity(leader.pid) != Some(leader) {
+        return Err(std::io::Error::other("process identity changed"));
+    }
+    let leads = pidinfo::<BSDInfo>(signed, 0).is_ok_and(|bsd| bsd.pbi_pgid == leader.pid);
+    if !leads {
+        return Err(std::io::Error::other("process no longer leads its job"));
+    }
+    // SAFETY: a strictly positive PGID that the verified leader leads.
+    if unsafe { libc::killpg(signed, libc::SIGINT) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// Sends SIGTERM only if the PID still refers to the captured process identity.
 pub fn terminate_process(expected: ProcessIdentity) -> std::io::Result<()> {
     signal_if_same(expected, libc::SIGTERM)
@@ -465,6 +496,49 @@ mod tests {
         let expected = identity(child.id()).unwrap();
         terminate_process(expected).unwrap();
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn interrupt_job_signals_only_a_verified_group_leader() {
+        use std::os::unix::process::CommandExt;
+        // Shares the test runner's group: never signaled as a job.
+        let mut member = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert!(interrupt_job(identity(member.id()).unwrap()).is_err());
+        assert!(member.try_wait().unwrap().is_none());
+        member.kill().unwrap();
+        member.wait().unwrap();
+
+        let mut leader = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let expected = identity(leader.id()).unwrap();
+        let stale = ProcessIdentity {
+            started_micros: expected.started_micros + 1,
+            ..expected
+        };
+        assert!(interrupt_job(stale).is_err());
+        assert!(is_alive(expected));
+        interrupt_job(expected).unwrap();
+        assert!(!leader.wait().unwrap().success());
+        assert!(!is_alive(expected));
+    }
+
+    #[test]
+    fn descendants_are_found_through_the_process_tree() {
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        assert!(descends_from(child.id(), std::process::id()));
+        assert!(descends_from(child.id(), child.id()));
+        assert!(!descends_from(std::process::id(), child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]

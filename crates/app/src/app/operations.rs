@@ -388,33 +388,6 @@ impl Telar {
         );
     }
 
-    pub fn kill_port(&mut self, port: PortInfo, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Stop :{} ({})?", port.port, port.cmd),
-            Some(&format!("Sends SIGTERM to PID {}.", port.pid)),
-            &["Stop", "Cancel"],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await != Ok(0) {
-                return;
-            }
-            let result = cx
-                .background_executor()
-                .spawn(async move { telarterm_sys::terminate_listener(port.identity, port.port) })
-                .await;
-            let _ = this.update(cx, |t, cx| {
-                t.banner = Some(match result {
-                    Ok(()) => (false, "Stop requested; waiting for process scan".into()),
-                    Err(err) => (true, format!("Could not stop listener: {err}")),
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     // ---------- hooks ----------
 
     pub fn install_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -635,7 +608,7 @@ impl Telar {
                 .spawn(async move {
                     telarterm_sys::command::run(
                         std::process::Command::new("/usr/bin/open")
-                            .arg(format!("http://localhost:{port}")),
+                            .arg(port_actions::port_url(port)),
                         Duration::from_secs(5),
                         &telarterm_sys::command::Cancellation::default(),
                     )
