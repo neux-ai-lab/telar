@@ -54,7 +54,9 @@ impl Telar {
     }
 
     /// Opens the right panel on the inbox (command palette, toolbar badge).
-    pub(super) fn open_inbox(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The dashboard covers the right panel, so leave it first.
+        self.close_dashboard(window, cx);
         self.show_inbox(true, cx);
         self.set_inspector(true, cx);
     }
@@ -70,9 +72,9 @@ impl Telar {
                 .right(px(-4.))
                 .cursor_pointer()
                 .child(count_badge(count))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     cx.stop_propagation();
-                    this.open_inbox(cx);
+                    this.open_inbox(window, cx);
                 }))
         })
     }

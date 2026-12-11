@@ -508,7 +508,7 @@ impl Telar {
             Cmd::TabsGrouped => self.set_tabs_grouped(true, cx),
             Cmd::ToggleSidebar => self.toggle_sidebar(cx),
             Cmd::ToggleAgentPanel => self.toggle_inspector(cx),
-            Cmd::OpenInbox => self.open_inbox(cx),
+            Cmd::OpenInbox => self.open_inbox(window, cx),
             Cmd::ToggleDashboard => self.toggle_dashboard(window, cx),
             Cmd::WorkspaceColor => {
                 if !self.show_sidebar {
