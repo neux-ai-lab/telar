@@ -33,6 +33,9 @@ pub struct PortInfo {
     /// Telar terminal that owns the process (None = external).
     pub owner: Option<i64>,
     pub cwd: Option<PathBuf>,
+    /// Leader of the owner terminal's foreground job, when that job was started by
+    /// the terminal's own shell and the listener belongs to it.
+    pub job: Option<sys::ProcessIdentity>,
 }
 
 #[derive(Default)]
@@ -127,6 +130,8 @@ pub fn is_shell(name: &str) -> bool {
 pub fn scan(targets: &[ScanTarget], registry: &Registry) -> ScanResult {
     let mut res = ScanResult::default();
     let mut pid_owner: HashMap<u32, i64> = HashMap::new();
+    // Listener PID -> (terminal, leader of the foreground job it belongs to).
+    let mut pid_job: HashMap<u32, (i64, u32)> = HashMap::new();
     for t in targets {
         let tree = sys::tree(t.shell_pid);
         for pid in &tree {
@@ -149,6 +154,13 @@ pub fn scan(targets: &[ScanTarget], registry: &Registry) -> ScanResult {
             }
             _ => vec![],
         };
+        // Only a job the terminal's own shell started; one started by a nested
+        // shell or another program is not what that shell would run again.
+        if let Some(leader) = fg.first().filter(|leader| leader.ppid == shell) {
+            for process in &fg {
+                pid_job.insert(process.pid, (t.term_id, leader.pid));
+            }
+        }
         // A nested shell in the foreground (e.g. `bash`) counts as idle too.
         let fg = if fg
             .first()
@@ -203,6 +215,10 @@ pub fn scan(targets: &[ScanTarget], registry: &Registry) -> ScanResult {
         let Some(identity) = sys::identity(lp.pid) else {
             continue;
         };
+        let job = pid_job
+            .get(&lp.pid)
+            .filter(|(term, _)| owner == Some(*term))
+            .and_then(|(_, leader)| sys::identity(*leader));
         res.ports.push(PortInfo {
             port: lp.port,
             pid: lp.pid,
@@ -211,6 +227,7 @@ pub fn scan(targets: &[ScanTarget], registry: &Registry) -> ScanResult {
             cmd: short_cmd(&info),
             owner,
             cwd: sys::cwd(lp.pid),
+            job,
         });
     }
     // Same port can be bound by several pids (prefork servers): keep the first per port+owner.
@@ -323,5 +340,52 @@ mod tests {
             ],
         };
         assert_eq!(short_cmd(&process), "agent");
+    }
+
+    #[test]
+    fn listeners_in_a_foreground_job_started_by_the_shell_keep_its_leader() {
+        use std::os::unix::process::CommandExt;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        // The test process stands in for the terminal's shell; `nc` is a job
+        // it started in its own process group, as a shell does.
+        let mut server = std::process::Command::new("/usr/bin/nc")
+            .args(["-l", "127.0.0.1", &port.to_string()])
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let listening = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            sys::listening_ports(server.id())
+                .iter()
+                .any(|l| l.port == port)
+        });
+        let registry = Registry::builtin();
+        let target = |fg_pid| ScanTarget {
+            term_id: 7,
+            shell_pid: std::process::id(),
+            fg_pid,
+        };
+        let find = |result: ScanResult| result.ports.into_iter().find(|p| p.port == port);
+        let in_job = find(scan(&[target(Some(server.id()))], &registry));
+        let idle = find(scan(&[target(None)], &registry));
+        let leader = sys::identity(server.id());
+        server.kill().unwrap();
+        server.wait().unwrap();
+        assert!(listening, "nc never listened on {port}");
+        let in_job = in_job.unwrap();
+        assert_eq!(in_job.owner, Some(7));
+        assert!(leader.is_some());
+        assert_eq!(in_job.job, leader);
+        // Owned, but not the foreground job: nothing Telar could run again.
+        let idle = idle.unwrap();
+        assert_eq!(idle.owner, Some(7));
+        assert_eq!(idle.job, None);
     }
 }

@@ -42,6 +42,9 @@ icons!(
     "file",
     "image",
     "circle",
+    "copy",
+    "rotate-cw",
+    "square",
 );
 
 pub struct Assets;

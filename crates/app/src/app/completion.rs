@@ -85,8 +85,8 @@ pub struct Completion {
     /// ↑/↓ history browsing: index into recent commands and the draft to restore.
     browse: Option<(usize, String)>,
     keep_browse: bool,
-    /// Submitted commands waiting for their exit status: terminal → (row, command, sent).
-    awaiting_exit: HashMap<i64, (i64, String, SystemTime)>,
+    /// Submitted commands waiting for their exit status, per terminal.
+    awaiting_exit: HashMap<i64, Submission>,
     pub mode: ComposerMode,
     /// Programs in Telar terminals, read by the `kill` provider.
     pub processes: SharedProcesses,
@@ -230,6 +230,23 @@ impl Completion {
     pub fn awaiting_exit_remove(&mut self, id: i64) {
         self.awaiting_exit.remove(&id);
     }
+
+    /// The command Telar sent to terminal `id` that has not reached a prompt yet:
+    /// with shell integration, it is still the terminal's running command.
+    pub(crate) fn running_submission(&self, id: i64) -> Option<&Submission> {
+        self.awaiting_exit.get(&id)
+    }
+}
+
+/// A command line Telar wrote to a terminal from the composer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Submission {
+    /// History row, unique per submission.
+    pub row: i64,
+    pub command: String,
+    /// Shell directory the command was submitted in.
+    pub cwd: PathBuf,
+    pub sent: SystemTime,
 }
 
 impl Telar {
@@ -281,11 +298,12 @@ impl Telar {
             .completion
             .awaiting_exit
             .get(&id)
-            .is_none_or(|(_, _, sent)| written < *sent)
+            .is_none_or(|submission| written < submission.sent)
         {
             return;
         }
-        let Some((row, command, _)) = self.completion.awaiting_exit.remove(&id) else {
+        let Some(Submission { row, command, .. }) = self.completion.awaiting_exit.remove(&id)
+        else {
             return;
         };
         if let Err(err) = self.store.set_history_exit(row, code) {
@@ -310,9 +328,15 @@ impl Telar {
         let ts = complete::engine::now();
         match self.store.add_history(command, Some(&cwd), Some(id), ts) {
             Ok(row) => {
-                self.completion
-                    .awaiting_exit
-                    .insert(id, (row, command.to_string(), SystemTime::now()));
+                self.completion.awaiting_exit.insert(
+                    id,
+                    Submission {
+                        row,
+                        command: command.to_string(),
+                        cwd: cwd.clone(),
+                        sent: SystemTime::now(),
+                    },
+                );
             }
             Err(err) => eprintln!("telar: could not save history: {err}"),
         }

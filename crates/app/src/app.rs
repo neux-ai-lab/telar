@@ -5,6 +5,7 @@ pub(crate) mod attachments;
 pub(crate) mod background;
 pub mod completion;
 mod operations;
+pub(crate) mod port_actions;
 mod project_runtimes;
 mod repositories;
 mod terminals;
@@ -156,6 +157,8 @@ pub struct Telar {
     /// Stable agent attribution for listeners whose PID is not a terminal descendant.
     pub(crate) port_agent_owners: HashMap<(u16, u32), (i64, String)>,
     pub show_other_ports: bool,
+    /// Terminals with a port stop or restart in progress.
+    pub(crate) port_busy: std::collections::HashSet<i64>,
     pub modal: Option<Modal>,
     pub banner: Option<(bool, String)>,
     pub toasts: Vec<background::Toast>,
@@ -498,6 +501,7 @@ impl Telar {
             ports: vec![],
             port_agent_owners: HashMap::new(),
             show_other_ports: false,
+            port_busy: Default::default(),
             modal: None,
             banner: None,
             hooks_status: HooksStatus::read(&hook_bin),
