@@ -8,6 +8,7 @@ enum Cmd {
     TabsGrouped,
     ToggleSidebar,
     ToggleAgentPanel,
+    OpenInbox,
     WorkspaceColor,
     NewWorkspace,
     RenameWorkspace,
@@ -301,6 +302,15 @@ impl Telar {
                 "⌘⌥I",
                 Cmd::ToggleAgentPanel,
             ),
+            e(
+                &match self.inbox.inbox.open_count() {
+                    0 => "Open agent inbox".to_string(),
+                    n => format!("Open agent inbox ({n} open)"),
+                },
+                "Agents",
+                "",
+                Cmd::OpenInbox,
+            ),
             e("New workspace", "Workspace", "⌘N", Cmd::NewWorkspace),
         ];
         if commands_mode && let Some(ws) = ws {
@@ -487,6 +497,7 @@ impl Telar {
             Cmd::TabsGrouped => self.set_tabs_grouped(true, cx),
             Cmd::ToggleSidebar => self.toggle_sidebar(cx),
             Cmd::ToggleAgentPanel => self.toggle_inspector(cx),
+            Cmd::OpenInbox => self.open_inbox(cx),
             Cmd::WorkspaceColor => {
                 if !self.show_sidebar {
                     self.toggle_sidebar(cx);

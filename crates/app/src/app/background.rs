@@ -228,6 +228,7 @@ impl Telar {
         self.attention
             .dedup
             .retain(|id| self.terms.contains_key(&id));
+        self.inbox_scan(&transitions);
         for (id, _, to) in transitions {
             self.notify_transition(id, to, window, cx);
         }
@@ -302,6 +303,7 @@ impl Telar {
         self.observe_agent_usage(msg.term_id, &msg.source, &msg.event);
         self.observe_agent_quotas(msg.term_id, &msg.source);
         if before != after && after.needs_attention() {
+            self.inbox_record(msg.term_id, after);
             self.notify_transition(msg.term_id, after, window, cx);
         }
         cx.notify();
