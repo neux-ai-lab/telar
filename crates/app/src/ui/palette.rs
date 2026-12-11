@@ -557,7 +557,7 @@ impl Telar {
                 if let Some(id) = terminal {
                     self.show_terminal(id, window, cx);
                 } else {
-                    self.open_port_modal(port.port, super::ports::port_summary(&port), window, cx);
+                    self.open_port_modal(port, None, window, cx);
                 }
             }
             Cmd::InstallHooks => self.install_hooks(window, cx),

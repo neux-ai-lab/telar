@@ -2,7 +2,7 @@
 use super::*;
 
 /// Pick a foreground with WCAG AA contrast against the (possibly user-themed) accent.
-fn accent_foreground(color: u32) -> u32 {
+pub(super) fn accent_foreground(color: u32) -> u32 {
     let linear = |channel: u32| {
         let value = channel as f32 / 255.0;
         if value <= 0.04045 {
@@ -128,14 +128,6 @@ impl Telar {
                 destructive: false,
                 hint: "Choose an action · Esc to cancel",
             },
-            ModalKind::OpenPort { port, detail } => Confirm {
-                body: format!("Open http://localhost:{port} in your default browser?\n\n{detail}"),
-                secondary: "Cancel",
-                primary: "Open browser",
-                tertiary: None,
-                destructive: false,
-                hint: "Enter to open · Esc to cancel",
-            },
             ModalKind::InstallAgentHook { agent, usage } => {
                 let update = self.hook_update_available(*agent, *usage);
                 Confirm {
@@ -175,6 +167,14 @@ impl Telar {
         let has_saved_matches =
             is_new_workspace && !self.saved_workspace_matches(&query).is_empty();
         let selected_workspace = self.saved_workspace_selection;
+        let port_menu = match &m.kind {
+            ModalKind::OpenPort(menu) => Some(menu.as_ref().clone()),
+            _ => None,
+        };
+        let title = port_menu
+            .as_ref()
+            .map(port_dialog::title)
+            .unwrap_or_else(|| m.title.clone());
         Some(
             gpui::deferred(
             div()
@@ -206,6 +206,12 @@ impl Telar {
                         .border_color(theme::glass(0.14))
                         .shadow_lg()
                         .on_click(|_, _, cx| cx.stop_propagation())
+                        // The port dialog's keys run before its hidden input's.
+                        .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                            if this.port_menu_key(ev, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
                         .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                             if ev.keystroke.key.as_str() == "tab" {
                                 this.move_saved_workspace_selection(!ev.keystroke.modifiers.shift, cx);
@@ -217,8 +223,13 @@ impl Telar {
                             div()
                                 .text_size(px(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(m.title.clone()),
+                                .child(title),
                         )
+                        .when_some(port_menu, |d, menu| {
+                            d.child(self.render_port_dialog(&menu, cx))
+                                // Hidden input: keeps keyboard focus inside the dialog.
+                                .child(div().size(px(1.)).opacity(0.).child(m.input.clone()))
+                        })
                         .when_some(confirm, |d, confirm| {
                             let primary_color = if confirm.destructive {
                                 ui::red()
@@ -305,7 +316,7 @@ impl Telar {
                                     .child(confirm.hint),
                             )
                         })
-                        .when(self.confirm_of(&m.kind).is_none(), |d| {
+                        .when(self.confirm_of(&m.kind).is_none() && !matches!(&m.kind, ModalKind::OpenPort(_)), |d| {
                             d.when(is_new_workspace, |d| {
                                 d.child(
                                     div()

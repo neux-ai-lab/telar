@@ -1,6 +1,6 @@
 //! Ports section; no process or persistence I/O.
 use super::*;
-use crate::app::port_actions::Blocked;
+use crate::app::port_actions::{Blocked, PortAction};
 use gpui::{InteractiveElement, anchored, deferred, relative};
 
 struct PortHoverCard {
@@ -176,8 +176,8 @@ impl Telar {
             owner_entry.or_else(|| agent_entry.as_ref().and_then(|(id, _)| self.terms.get(id)));
         let command = source_entry.and_then(|entry| entry.running_command.clone());
         let pinfo = p.clone();
+        let dialog_port = p.clone();
         let actions = self.port_actions(p);
-        let summary = port_summary(p);
         let location = port_location(p.cwd.as_deref());
         let agent = agent_entry.as_ref().map(|(_, id)| {
             (
@@ -341,7 +341,12 @@ impl Telar {
                                 move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.hovered_row = None;
-                                    this.restart_port(port.clone(), window, cx);
+                                    this.open_port_modal(
+                                        port.clone(),
+                                        Some(PortAction::Restart),
+                                        window,
+                                        cx,
+                                    );
                                 }
                             })),
                         )
@@ -356,7 +361,12 @@ impl Telar {
                                 move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.hovered_row = None;
-                                    this.stop_port(pinfo.clone(), window, cx);
+                                    this.open_port_modal(
+                                        pinfo.clone(),
+                                        Some(PortAction::Stop),
+                                        window,
+                                        cx,
+                                    );
                                 },
                             )),
                         ),
@@ -381,7 +391,7 @@ impl Telar {
             // terminal (often an agent's) that happens to own it.
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.hovered_row = None;
-                this.open_port_modal(port, summary.clone(), window, cx);
+                this.open_port_modal(dialog_port.clone(), None, window, cx);
             }));
         self.reorder_row(
             row,
