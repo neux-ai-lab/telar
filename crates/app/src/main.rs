@@ -64,10 +64,13 @@ pub fn run() -> anyhow::Result<()> {
         &telarterm_hooks::default_socket_path(),
     )?;
     let (url_sender, urls) = futures::channel::mpsc::unbounded();
+    let click_sender = url_sender.clone();
     Application::new()
         .with_assets(assets::Assets)
         .forward_urls(url_sender)
         .run(move |cx: &mut App| {
+            // Before launch completes, so a click that launched Telar arrives too.
+            notify::install_click_handler(click_sender.clone());
             if let Err(error) = app_icon::install() {
                 eprintln!("telar: {error:#}");
             }

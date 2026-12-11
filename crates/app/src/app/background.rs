@@ -392,6 +392,13 @@ impl Telar {
             eprintln!("telar: notification queue saturated");
         }
         notify::request_attention(to == AgentState::Waiting);
+        if notify::take_denied_notice() {
+            self.banner = Some((
+                true,
+                "macOS notifications are off for Telar. Allow them in System Settings › Notifications › Telar.".into(),
+            ));
+            cx.notify();
+        }
     }
 
     /// Delivers `telar://` URLs (notification clicks) to the window.
