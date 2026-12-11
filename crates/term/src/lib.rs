@@ -4,6 +4,7 @@ pub mod colors;
 mod events;
 pub mod header;
 pub mod keys;
+mod links;
 pub mod shell_integration;
 pub mod view;
 
