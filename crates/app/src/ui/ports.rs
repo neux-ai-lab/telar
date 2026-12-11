@@ -495,13 +495,14 @@ fn port_action(
         Ok(()) => label,
         Err(blocked) => blocked.reason(),
     };
-    let button =
-        icon_button(id, path, 20.).tooltip(move |_, cx| workspace_menu::menu_tooltip(tip, cx));
-    if available.is_ok() {
-        button
+    let button = if available.is_ok() {
+        icon_button(id, path, 20.)
     } else {
-        button.opacity(0.35).cursor_default().hover(|s| s)
-    }
+        icon_button_shape(id, path, 20.)
+            .opacity(0.35)
+            .cursor_default()
+    };
+    button.tooltip(move |_, cx| workspace_menu::menu_tooltip(tip, cx))
 }
 
 fn set_port_hover(this: &mut Telar, key: &str, hovered: bool, cx: &mut Context<Telar>) {
