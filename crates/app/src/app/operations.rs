@@ -149,7 +149,7 @@ impl Telar {
                     let _ = index;
                 }
             }
-            ModalKind::OpenPort { port, .. } => self.open_in_browser(port, cx),
+            ModalKind::OpenPort(menu) => self.open_in_browser(menu.port.port, cx),
             ModalKind::InstallAgentHook { agent, usage } => {
                 self.execute_agent_hook_install(agent, usage, window, cx)
             }
@@ -355,7 +355,7 @@ impl Telar {
             kind @ (ModalKind::CloseTerminal(_)
             | ModalKind::CloseWorkspace(_)
             | ModalKind::DeleteClosedWorkspace(_)
-            | ModalKind::OpenPort { .. }
+            | ModalKind::OpenPort(_)
             | ModalKind::InstallAgentHook { .. }
             | ModalKind::UninstallAgentHook(_)
             | ModalKind::QuitApp
@@ -367,25 +367,6 @@ impl Telar {
         }
         self.focus_active_pane(window, cx);
         cx.notify();
-    }
-
-    // ---------- ports ----------
-
-    pub(crate) fn open_port_modal(
-        &mut self,
-        port: u16,
-        detail: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_modal(
-            ModalKind::OpenPort { port, detail },
-            "Open port in browser?",
-            "",
-            "",
-            window,
-            cx,
-        );
     }
 
     // ---------- hooks ----------

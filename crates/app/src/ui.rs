@@ -5,6 +5,7 @@ pub(crate) mod onboarding;
 mod overlays;
 mod palette;
 mod panes;
+mod port_dialog;
 mod ports;
 pub(crate) mod reorder;
 pub(crate) mod settings;

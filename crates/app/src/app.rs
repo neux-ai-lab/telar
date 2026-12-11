@@ -106,12 +106,9 @@ pub enum ModalKind {
     CloseTerminal(i64),
     CloseWorkspace(i64),
     DeleteClosedWorkspace(i64),
-    /// `detail` names the listener (folder, process, PID) so the user knows which
-    /// server opens; several apps of a monorepo can listen at once.
-    OpenPort {
-        port: u16,
-        detail: String,
-    },
+    /// A listening server and what can be done with it: open, copy, go to its
+    /// terminal, restart or stop (those two ask first, in the same dialog).
+    OpenPort(Box<port_actions::PortMenu>),
     InstallAgentHook {
         agent: install::Agent,
         usage: bool,
