@@ -39,6 +39,23 @@ fn configure_development_profile() {
     unsafe { std::env::set_var("TELAR_DATA_DIR", data_dir) };
 }
 
+/// Notification clicks open `telar://focus` URLs (see `attention`); they reach
+/// the window through this channel.
+trait ForwardUrls {
+    fn forward_urls(self, sender: futures::channel::mpsc::UnboundedSender<String>) -> Self;
+}
+
+impl ForwardUrls for Application {
+    fn forward_urls(self, sender: futures::channel::mpsc::UnboundedSender<String>) -> Self {
+        self.on_open_urls(move |urls| {
+            for url in urls {
+                let _ = sender.unbounded_send(url);
+            }
+        });
+        self
+    }
+}
+
 pub fn run() -> anyhow::Result<()> {
     configure_development_profile();
     let config = telarterm_config::Config::load();
@@ -46,121 +63,117 @@ pub fn run() -> anyhow::Result<()> {
         &telarterm_workspace::default_db_path(),
         &telarterm_hooks::default_socket_path(),
     )?;
-    let (url_sender, urls) = futures::channel::mpsc::unbounded::<String>();
-    let application = Application::new().with_assets(assets::Assets);
-    // Notification clicks open `telar://focus` URLs (see `attention`).
-    application.on_open_urls(move |opened| {
-        for url in opened {
-            let _ = url_sender.unbounded_send(url);
-        }
-    });
-    application.run(move |cx: &mut App| {
-        if let Err(error) = app_icon::install() {
-            eprintln!("telar: {error:#}");
-        }
-        cx.bind_keys([
-            KeyBinding::new("cmd-t", NewTerminal, None),
-            KeyBinding::new("cmd-w", CloseTerminal, None),
-            KeyBinding::new("cmd-d", SplitRight, None),
-            KeyBinding::new("cmd-shift-]", NextTab, None),
-            KeyBinding::new("cmd-shift-[", PrevTab, None),
-            KeyBinding::new("ctrl-tab", NextTab, None),
-            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
-            KeyBinding::new("cmd-alt-down", NextWorkspace, None),
-            KeyBinding::new("cmd-alt-up", PrevWorkspace, None),
-            KeyBinding::new("cmd-n", AddWorkspace, None),
-            KeyBinding::new("cmd-o", OpenFolder, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-,", OpenSettings, None),
-            KeyBinding::new("cmd-p", OpenCommands, None),
-            KeyBinding::new("cmd-shift-p", OpenCommands, None),
-            KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
-            KeyBinding::new("cmd-alt-i", ToggleInspector, None),
-            KeyBinding::new("cmd-shift-e", OpenInZed, None),
-            KeyBinding::new("cmd-shift-i", ToggleRawInput, None),
-        ]);
-        // Fallback when no Telar window handles Quit (see `Telar::request_quit`).
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.set_menus(vec![
-            Menu {
-                name: "Telar".into(),
-                items: vec![
-                    MenuItem::action("Settings…", OpenSettings),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit Telar", Quit),
-                ],
-            },
-            Menu {
-                name: "Terminal".into(),
-                items: vec![
-                    MenuItem::action("New terminal", NewTerminal),
-                    MenuItem::action("Split right", SplitRight),
-                    MenuItem::action("Close terminal", CloseTerminal),
-                    MenuItem::action("Toggle raw shell input", ToggleRawInput),
-                    MenuItem::separator(),
-                    MenuItem::action("Next tab", NextTab),
-                    MenuItem::action("Previous tab", PrevTab),
-                ],
-            },
-            Menu {
-                name: "Workspace".into(),
-                items: vec![
-                    MenuItem::action("New workspace", AddWorkspace),
-                    MenuItem::action("Open folder in a terminal…", OpenFolder),
-                    MenuItem::action("Next workspace", NextWorkspace),
-                    MenuItem::action("Previous workspace", PrevWorkspace),
-                ],
-            },
-            Menu {
-                name: "View".into(),
-                items: vec![
-                    MenuItem::action("Go to…", OpenCommands),
-                    MenuItem::separator(),
-                    MenuItem::action("Toggle sidebar", ToggleSidebar),
-                    MenuItem::action("Toggle agent panel", ToggleInspector),
-                    MenuItem::separator(),
-                    MenuItem::action("Open in Zed", OpenInZed),
-                ],
-            },
-        ]);
+    let (url_sender, urls) = futures::channel::mpsc::unbounded();
+    Application::new()
+        .with_assets(assets::Assets)
+        .forward_urls(url_sender)
+        .run(move |cx: &mut App| {
+            if let Err(error) = app_icon::install() {
+                eprintln!("telar: {error:#}");
+            }
+            cx.bind_keys([
+                KeyBinding::new("cmd-t", NewTerminal, None),
+                KeyBinding::new("cmd-w", CloseTerminal, None),
+                KeyBinding::new("cmd-d", SplitRight, None),
+                KeyBinding::new("cmd-shift-]", NextTab, None),
+                KeyBinding::new("cmd-shift-[", PrevTab, None),
+                KeyBinding::new("ctrl-tab", NextTab, None),
+                KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+                KeyBinding::new("cmd-alt-down", NextWorkspace, None),
+                KeyBinding::new("cmd-alt-up", PrevWorkspace, None),
+                KeyBinding::new("cmd-n", AddWorkspace, None),
+                KeyBinding::new("cmd-o", OpenFolder, None),
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("cmd-,", OpenSettings, None),
+                KeyBinding::new("cmd-p", OpenCommands, None),
+                KeyBinding::new("cmd-shift-p", OpenCommands, None),
+                KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
+                KeyBinding::new("cmd-alt-i", ToggleInspector, None),
+                KeyBinding::new("cmd-shift-e", OpenInZed, None),
+                KeyBinding::new("cmd-shift-i", ToggleRawInput, None),
+            ]);
+            // Fallback when no Telar window handles Quit (see `Telar::request_quit`).
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            cx.set_menus(vec![
+                Menu {
+                    name: "Telar".into(),
+                    items: vec![
+                        MenuItem::action("Settings…", OpenSettings),
+                        MenuItem::separator(),
+                        MenuItem::action("Quit Telar", Quit),
+                    ],
+                },
+                Menu {
+                    name: "Terminal".into(),
+                    items: vec![
+                        MenuItem::action("New terminal", NewTerminal),
+                        MenuItem::action("Split right", SplitRight),
+                        MenuItem::action("Close terminal", CloseTerminal),
+                        MenuItem::action("Toggle raw shell input", ToggleRawInput),
+                        MenuItem::separator(),
+                        MenuItem::action("Next tab", NextTab),
+                        MenuItem::action("Previous tab", PrevTab),
+                    ],
+                },
+                Menu {
+                    name: "Workspace".into(),
+                    items: vec![
+                        MenuItem::action("New workspace", AddWorkspace),
+                        MenuItem::action("Open folder in a terminal…", OpenFolder),
+                        MenuItem::action("Next workspace", NextWorkspace),
+                        MenuItem::action("Previous workspace", PrevWorkspace),
+                    ],
+                },
+                Menu {
+                    name: "View".into(),
+                    items: vec![
+                        MenuItem::action("Go to…", OpenCommands),
+                        MenuItem::separator(),
+                        MenuItem::action("Toggle sidebar", ToggleSidebar),
+                        MenuItem::action("Toggle agent panel", ToggleInspector),
+                        MenuItem::separator(),
+                        MenuItem::action("Open in Zed", OpenInZed),
+                    ],
+                },
+            ]);
 
-        let hidden = std::env::var_os("TELAR_TEST_HIDDEN").is_some();
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let result = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                show: !hidden,
-                focus: !hidden,
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Telar".into()),
-                    // Let the app content continue beneath the native titlebar;
-                    // the window backdrop itself remains opaque unless blur is opted into.
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(14.))),
-                }),
-                window_min_size: Some(size(px(960.), px(560.))),
-                window_background: WindowBackgroundAppearance::Opaque,
-                ..Default::default()
-            },
-            |window, cx| {
-                let view = cx.new(|cx| {
-                    let mut telar = Telar::new(config.clone(), startup, window, cx);
-                    telar.start_url_listener(urls, window, cx);
-                    telar
-                });
-                debug_hooks(&view, cx);
-                debug_workspace_ops(&view, window, cx);
-                view
-            },
-        );
-        if let Err(err) = result {
-            eprintln!("telar: could not open window: {err}");
-            cx.quit();
-        }
-        if !hidden {
-            cx.activate(true);
-        }
-    });
+            let hidden = std::env::var_os("TELAR_TEST_HIDDEN").is_some();
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            let result = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    show: !hidden,
+                    focus: !hidden,
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Telar".into()),
+                        // Let the app content continue beneath the native titlebar;
+                        // the window backdrop itself remains opaque unless blur is opted into.
+                        appears_transparent: true,
+                        traffic_light_position: Some(point(px(14.), px(14.))),
+                    }),
+                    window_min_size: Some(size(px(960.), px(560.))),
+                    window_background: WindowBackgroundAppearance::Opaque,
+                    ..Default::default()
+                },
+                |window, cx| {
+                    let view = cx.new(|cx| {
+                        let mut telar = Telar::new(config.clone(), startup, window, cx);
+                        telar.start_url_listener(urls, window, cx);
+                        telar
+                    });
+                    debug_hooks(&view, cx);
+                    debug_workspace_ops(&view, window, cx);
+                    view
+                },
+            );
+            if let Err(err) = result {
+                eprintln!("telar: could not open window: {err}");
+                cx.quit();
+            }
+            if !hidden {
+                cx.activate(true);
+            }
+        });
     Ok(())
 }
 
