@@ -1,6 +1,15 @@
-//! Bounded notification actor. Every subprocess is deadline-bound and reaped;
-//! dropping the service cancels active delivery and joins its worker.
+//! Bounded notification actor. The packaged app posts native macOS
+//! notifications (UserNotifications), credited to Telar, whose clicks come back
+//! as `telar://focus` URLs through `install_click_handler`. Unbundled builds
+//! cannot use them and fall back to terminal-notifier or osascript; every such
+//! subprocess is deadline-bound and reaped. Dropping the service cancels
+//! active delivery and joins its worker.
+#[cfg(target_os = "macos")]
+mod native;
+
 use std::io;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -19,35 +28,53 @@ pub struct Notification {
     pub open: Option<String>,
 }
 
-/// terminal-notifier arguments. `-sender` makes the notification appear as
-/// Telar, but then the click goes straight to Telar and terminal-notifier never
-/// sees it, so `-open` would be ignored. A click target therefore posts as
-/// terminal-notifier and opens the URL, which LaunchServices hands to the
-/// running Telar (see `Service::new`).
-fn notifier_args(n: &Notification, click_urls: bool) -> Vec<String> {
+/// terminal-notifier arguments for unbundled builds. A click only brings Telar
+/// forward: the binary is not an app LaunchServices can hand a URL to.
+fn notifier_args(n: &Notification) -> Vec<String> {
     let mut args: Vec<String> = ["-title", &n.title, "-message", &n.body, "-group", &n.group]
         .map(str::to_owned)
         .into();
-    match n.open.as_deref().filter(|_| click_urls) {
-        Some(url) => args.extend(["-open", url, "-activate", BUNDLE_ID].map(str::to_owned)),
-        None => args.extend(["-activate", BUNDLE_ID, "-sender", BUNDLE_ID].map(str::to_owned)),
-    }
+    args.extend(["-activate", BUNDLE_ID, "-sender", BUNDLE_ID].map(str::to_owned));
     args
 }
 
-/// True when running as the packaged app, whose Info.plist declares the
-/// `telar` URL scheme. Development builds are not registered with
-/// LaunchServices, so a click URL could reach another installed copy.
+/// True when running as the packaged app. Only an app bundle can post native
+/// notifications (UserNotifications raises without one) and receive their clicks.
 #[cfg(target_os = "macos")]
-fn handles_click_urls() -> bool {
+fn is_packaged() -> bool {
     objc2_foundation::NSBundle::mainBundle()
         .bundleIdentifier()
         .is_some_and(|id| id.to_string() == BUNDLE_ID)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn handles_click_urls() -> bool {
+fn is_packaged() -> bool {
     false
+}
+
+/// Routes clicks on native notifications to `sender` as their `telar://focus`
+/// URL. Call once on the main thread at startup; does nothing outside the
+/// packaged app.
+pub fn install_click_handler(sender: futures::channel::mpsc::UnboundedSender<String>) {
+    #[cfg(target_os = "macos")]
+    if is_packaged() {
+        native::install_delegate(sender);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = sender;
+}
+
+/// True once, after macOS refused Telar's notifications (the user turned
+/// them off or declined the prompt), so the app can say where to allow them.
+pub fn take_denied_notice() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        native::take_denied_notice()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 pub struct Service {
@@ -57,8 +84,13 @@ pub struct Service {
 }
 impl Service {
     pub fn new() -> io::Result<Self> {
-        // terminal-notifier credits Telar and brings it forward on click;
-        // osascript works everywhere but shows as Script Editor.
+        #[cfg(target_os = "macos")]
+        if is_packaged() {
+            // Native posting does not block: no subprocess, nothing to cancel.
+            return Self::start(|n, _| native::post(&n));
+        }
+        // Unbundled builds: terminal-notifier credits Telar and brings it
+        // forward on click; osascript works everywhere but shows as Script Editor.
         let notifier = [
             "/opt/homebrew/bin/terminal-notifier",
             "/usr/local/bin/terminal-notifier",
@@ -66,12 +98,11 @@ impl Service {
         .into_iter()
         .map(std::path::PathBuf::from)
         .find(|path| path.is_file());
-        let click_urls = handles_click_urls();
         Self::start(move |n, cancel| {
             let mut cmd = match &notifier {
                 Some(bin) => {
                     let mut cmd = std::process::Command::new(bin);
-                    cmd.args(notifier_args(&n, click_urls));
+                    cmd.args(notifier_args(&n));
                     cmd
                 }
                 None => {
@@ -181,20 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn click_targets_open_a_url_only_in_the_packaged_app() {
-        let url = "telar://focus?terminal=7&workspace=2";
-        let args = notifier_args(&note(Some(url)), true);
-        assert!(args.windows(2).any(|w| w == ["-open", url]), "{args:?}");
-        assert!(!args.iter().any(|a| a == "-sender"), "{args:?}");
+    fn terminal_notifier_posts_as_telar() {
+        let args = notifier_args(&note(Some("telar://focus?terminal=7&workspace=2")));
+        assert!(!args.iter().any(|a| a == "-open"), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["-sender", BUNDLE_ID]));
         assert!(args.windows(2).any(|w| w == ["-group", "telar-7"]));
-
-        // Unregistered builds and notifications without a target keep posting as Telar.
-        for args in [
-            notifier_args(&note(Some(url)), false),
-            notifier_args(&note(None), true),
-        ] {
-            assert!(!args.iter().any(|a| a == "-open"), "{args:?}");
-            assert!(args.windows(2).any(|w| w == ["-sender", BUNDLE_ID]));
-        }
     }
 }
