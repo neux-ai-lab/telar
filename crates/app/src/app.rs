@@ -49,6 +49,7 @@ actions!(
         OpenSettings,
         ToggleSidebar,
         ToggleInspector,
+        ToggleDashboard,
         OpenInZed,
         ToggleRawInput,
         Quit,
@@ -242,6 +243,8 @@ pub struct Telar {
     pub local_warp_themes: Option<Vec<crate::settings::Theme>>,
     pub local_warp_scan_pending: bool,
     pub settings_panel: Option<crate::ui::settings::SettingsPanel>,
+    /// Cross-workspace agent dashboard, drawn over the terminal area when open.
+    pub(crate) dashboard: Option<crate::ui::dashboard::Dashboard>,
     pub(crate) onboarding: Option<crate::ui::onboarding::Onboarding>,
     /// The tour was considered for this launch (shown at most once).
     pub(crate) onboarding_checked: bool,
@@ -563,6 +566,7 @@ impl Telar {
             local_warp_themes: None,
             local_warp_scan_pending: false,
             settings_panel: None,
+            dashboard: None,
             onboarding: None,
             onboarding_checked: false,
             sock,

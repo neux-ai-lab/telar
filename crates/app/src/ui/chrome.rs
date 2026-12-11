@@ -306,6 +306,15 @@ impl Telar {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
             )
             .child(
+                Self::toolbar_toggle(
+                    "toggle-agent-dashboard",
+                    icons::LAYOUT_DASHBOARD,
+                    self.dashboard_open(),
+                )
+                .tooltip(|_, cx| workspace_menu::menu_tooltip("Agent dashboard  ⌘⌥A", cx))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_dashboard(window, cx))),
+            )
+            .child(
                 button("commands", "")
                     .flex_shrink_0()
                     .child(icon(icons::SEARCH, 14., c(ui::text2())))

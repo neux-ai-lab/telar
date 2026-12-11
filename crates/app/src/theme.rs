@@ -349,6 +349,7 @@ pub mod svg {
     pub const PLUS: &str = "icons/plus.svg";
     pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
     pub const LAYOUT_GRID: &str = "icons/layout-grid.svg";
+    pub const LAYOUT_DASHBOARD: &str = "icons/layout-dashboard.svg";
     pub const CHEVRONS_UP_DOWN: &str = "icons/chevrons-up-down.svg";
     pub const COLUMNS_2: &str = "icons/columns-2.svg";
     pub const BOT: &str = "icons/bot.svg";

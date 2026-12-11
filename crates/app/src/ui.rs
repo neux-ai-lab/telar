@@ -16,6 +16,7 @@ mod workspaces;
 
 mod chrome;
 mod completions;
+pub(crate) mod dashboard;
 mod inbox;
 mod inspector;
 
@@ -460,6 +461,11 @@ impl Render for Telar {
                     this.toggle_inspector(cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &ToggleDashboard, window, cx| {
+                if this.settings_panel.is_none() {
+                    this.toggle_dashboard(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenInZed, _, cx| {
                 if this.settings_panel.is_none() {
                     this.open_active_in_zed(cx);
@@ -488,6 +494,7 @@ impl Render for Telar {
                     }),
             )
             .child(self.render_statusbar(cx))
+            .children(self.render_dashboard(cx))
             .children(self.render_workspace_menu(cx))
             .children(self.render_workspace_context_menu(window, cx))
             .children(self.render_commands(cx))

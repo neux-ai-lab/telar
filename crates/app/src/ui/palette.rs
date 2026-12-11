@@ -9,6 +9,7 @@ enum Cmd {
     ToggleSidebar,
     ToggleAgentPanel,
     OpenInbox,
+    ToggleDashboard,
     WorkspaceColor,
     NewWorkspace,
     RenameWorkspace,
@@ -311,6 +312,16 @@ impl Telar {
                 "",
                 Cmd::OpenInbox,
             ),
+            e(
+                if self.dashboard_open() {
+                    "Close agent dashboard"
+                } else {
+                    "Open agent dashboard"
+                },
+                "View",
+                "⌘⌥A",
+                Cmd::ToggleDashboard,
+            ),
             e("New workspace", "Workspace", "⌘N", Cmd::NewWorkspace),
         ];
         if commands_mode && let Some(ws) = ws {
@@ -498,6 +509,7 @@ impl Telar {
             Cmd::ToggleSidebar => self.toggle_sidebar(cx),
             Cmd::ToggleAgentPanel => self.toggle_inspector(cx),
             Cmd::OpenInbox => self.open_inbox(cx),
+            Cmd::ToggleDashboard => self.toggle_dashboard(window, cx),
             Cmd::WorkspaceColor => {
                 if !self.show_sidebar {
                     self.toggle_sidebar(cx);
