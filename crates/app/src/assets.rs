@@ -16,6 +16,7 @@ icons!(
     "plus",
     "chevron-down",
     "layout-grid",
+    "layout-dashboard",
     "chevrons-up-down",
     "columns-2",
     "bot",

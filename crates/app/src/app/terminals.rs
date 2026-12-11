@@ -247,6 +247,8 @@ impl Telar {
         else {
             return;
         };
+        // Going to a terminal leaves the agent dashboard.
+        self.dashboard = None;
         if self.active_ws().and_then(|ws| ws.active_terminal()) != Some(id) {
             self.command_input.update(cx, |input, cx| {
                 input.clear(cx);
@@ -461,6 +463,11 @@ impl Telar {
             || self.show_workspace_menu
             || self.workspace_menu.is_some()
         {
+            return;
+        }
+        // The open dashboard keeps the keyboard; the panes under it stay as they were.
+        if let Some(focus) = self.dashboard_focus() {
+            window.focus(&focus);
             return;
         }
         let Some(id) = self.active_ws().and_then(|w| w.active_terminal()) else {

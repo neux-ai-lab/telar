@@ -21,6 +21,8 @@ impl Telar {
             return;
         }
         self.workspace_menu = None;
+        // Switching workspace leaves the agent dashboard.
+        self.dashboard = None;
         self.active = idx;
         self.show_workspace_menu = false;
         self.command_input.update(cx, |input, cx| {

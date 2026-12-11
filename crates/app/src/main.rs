@@ -89,6 +89,7 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-shift-p", OpenCommands, None),
                 KeyBinding::new("cmd-alt-b", ToggleSidebar, None),
                 KeyBinding::new("cmd-alt-i", ToggleInspector, None),
+                KeyBinding::new("cmd-alt-a", ToggleDashboard, None),
                 KeyBinding::new("cmd-shift-e", OpenInZed, None),
                 KeyBinding::new("cmd-shift-i", ToggleRawInput, None),
             ]);
@@ -131,6 +132,7 @@ pub fn run() -> anyhow::Result<()> {
                         MenuItem::separator(),
                         MenuItem::action("Toggle sidebar", ToggleSidebar),
                         MenuItem::action("Toggle agent panel", ToggleInspector),
+                        MenuItem::action("Toggle agent dashboard", ToggleDashboard),
                         MenuItem::separator(),
                         MenuItem::action("Open in Zed", OpenInZed),
                     ],
@@ -318,6 +320,7 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                 let t = view.read(cx);
                 println!("appearance id={} bg=#{:06x} settings_open={}", t.appearance.active, t.config.background.hex(), t.settings_panel.is_some());
                 println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text().is_empty());
+                println!("dashboard_open={}", t.dashboard_open());
                 println!("window_blur={:?} opacity={:.2} radius={:?}", t.appearance.blur, t.config.background_opacity, t.window_material.applied_radius());
                 let r = &t.completion.response;
                 println!("composer text={:?} menu_open={} selected={} ghost={:?} pending={} items={:?}", t.command_input.read(cx).text(), t.completion.menu.open, t.completion.menu.selected, r.ghost, r.pending, r.items.iter().take(6).map(|s| (s.group(), s.candidate.replacement.as_str(), s.candidate.description.as_deref())).collect::<Vec<_>>());
