@@ -501,12 +501,15 @@ impl Telar {
         let limits = (!quotas.is_empty()).then(|| panel_card("Limits").children(quotas));
 
         let nothing_reported = context.is_none() && usage_card.is_none() && limits.is_none();
-        let can_resume = entry
-            .rec
-            .recent_agent
-            .as_deref()
-            .and_then(|agent| self.registry.get(agent))
-            .is_some_and(|agent| agent.resume_command("session").is_some())
+        // Only offer to resume once the agent has exited; while it runs the
+        // session is already live in this terminal.
+        let can_resume = tracker.agent_id.is_none()
+            && entry
+                .rec
+                .recent_agent
+                .as_deref()
+                .and_then(|agent| self.registry.get(agent))
+                .is_some_and(|agent| agent.resume_command("session").is_some())
             && entry
                 .rec
                 .recent_session
