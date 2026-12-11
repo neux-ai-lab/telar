@@ -2,6 +2,7 @@
 use gpui::{App, KeyDownEvent, MouseDownEvent, Pixels, Point, anchored, deferred};
 
 use super::*;
+use crate::attention::WorkspaceNotify;
 
 // Keep the stored workspace slugs stable. "branch" and "bolt" map to
 // Lucide's git-branch and zap without rewriting saved preferences.
@@ -37,6 +38,7 @@ enum Command {
     Close,
     Color(Option<u32>),
     Icon(Option<&'static str>),
+    Notify(WorkspaceNotify),
     Back,
 }
 
@@ -126,9 +128,10 @@ impl Telar {
                 "Move Right",
                 idx + 1 < self.workspaces.len(),
             ),
-            (Command::Close, "Close Workspace", true),
         ]
         .into_iter()
+        .chain(WorkspaceNotify::ALL.map(|level| (Command::Notify(level), level.label(), true)))
+        .chain(std::iter::once((Command::Close, "Close Workspace", true)))
         .chain(std::iter::once((
             Command::Color(None),
             "Default Color",
@@ -205,6 +208,7 @@ impl Telar {
             Command::Icon(None) => self.store.unset(&format!("ws_icon:{id}")).map(|()| {
                 self.ws_icons.remove(&id);
             }),
+            Command::Notify(level) => self.attention.set_workspace(&self.store, id, level),
             _ => Ok(()),
         };
         if let Err(error) = result {
@@ -302,6 +306,7 @@ impl Telar {
                     .get(&state.workspace)
                     .is_some_and(|saved| saved == slug),
                 Command::Icon(None) => !self.ws_icons.contains_key(&state.workspace),
+                Command::Notify(level) => self.attention.workspace(Some(state.workspace)) == level,
                 _ => false,
             };
             let row = div()
@@ -352,7 +357,12 @@ impl Telar {
                     }
                 }
                 _ => {
-                    if matches!(command, Command::MoveLeft | Command::Close) {
+                    if matches!(
+                        command,
+                        Command::MoveLeft
+                            | Command::Close
+                            | Command::Notify(WorkspaceNotify::Inherit)
+                    ) {
                         panel =
                             panel.child(div().h(px(1.)).flex_shrink_0().bg(ui::divider()).my_1());
                     }

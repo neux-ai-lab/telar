@@ -368,8 +368,12 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM workspaces WHERE id=?1", params![id])?;
         tx.execute(
-            "DELETE FROM kv WHERE key IN (?1,?2)",
-            params![format!("ws_color:{id}"), format!("ws_icon:{id}")],
+            "DELETE FROM kv WHERE key IN (?1,?2,?3)",
+            params![
+                format!("ws_color:{id}"),
+                format!("ws_icon:{id}"),
+                format!("ws_notify:{id}")
+            ],
         )?;
         tx.commit()?;
         Ok(())
@@ -804,6 +808,7 @@ mod tests {
         store.rename_workspace(first, "Renamed").unwrap();
         store.set(&format!("ws_color:{first}"), "#2bb5a8").unwrap();
         store.set(&format!("ws_icon:{first}"), "folder").unwrap();
+        store.set(&format!("ws_notify:{first}"), "off").unwrap();
         store.save_workspace_order(&[second, first]).unwrap();
         store.save_terminal_order(first, &[t2, t1]).unwrap();
         store.save_worktree_order(first, &repo, &paths).unwrap();
@@ -855,6 +860,7 @@ mod tests {
         assert!(store.get(&format!("ws_color:{first}")).is_none());
         store.remove_workspace(first).unwrap();
         assert!(store.get(&format!("ws_icon:{first}")).is_none());
+        assert!(store.get(&format!("ws_notify:{first}")).is_none());
         assert!(store.worktree_order().unwrap().is_empty());
     }
 

@@ -1,5 +1,6 @@
 //! Background scans and authenticated hook application.
 use super::*;
+use crate::attention;
 
 fn keep_port_agent_owner(
     owners: &mut HashMap<(u16, u32), (i64, String)>,
@@ -189,6 +190,9 @@ impl Telar {
             if window_active && focused_term == Some(id) {
                 entry.tracker.acknowledge();
             }
+            self.attention
+                .dedup
+                .observe(id, entry.tracker.state, entry.tracker.hooks_active);
             if let Some(cwd) = scan.cwd {
                 entry.cwd = cwd;
                 if entry.rec.cwd != entry.cwd {
@@ -221,6 +225,9 @@ impl Telar {
         self.refresh_project_runtimes(cx);
         self.refresh_repos(false, cx);
         self.save_layouts();
+        self.attention
+            .dedup
+            .retain(|id| self.terms.contains_key(&id));
         for (id, _, to) in transitions {
             self.notify_transition(id, to, window, cx);
         }
@@ -291,6 +298,7 @@ impl Telar {
             }
         }
         let after = entry.tracker.state;
+        self.attention.dedup.observe(msg.term_id, after, true);
         self.observe_agent_usage(msg.term_id, &msg.source, &msg.event);
         self.observe_agent_quotas(msg.term_id, &msg.source);
         if before != after && after.needs_attention() {
@@ -329,27 +337,36 @@ impl Telar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let prefs = self.appearance.notifications;
-        let enabled = match to {
-            AgentState::Done => prefs.done,
-            AgentState::Waiting => prefs.waiting,
-            AgentState::Error => prefs.error,
-            _ => false,
+        // The terminal may have closed between the report and now.
+        let Some(entry) = self.terms.get(&id) else {
+            return;
         };
+        let session = attention::session_key(
+            entry.tracker.agent_id.as_deref(),
+            entry.tracker.session_id(),
+            entry.tracker.pid,
+        );
+        let workspace = self
+            .workspaces
+            .iter()
+            .find(|w| w.terminals.contains(&id))
+            .map(|w| w.rec.id);
+        let level = self.attention.workspace(workspace);
+        if !attention::wants(self.appearance.notifications, level, to) {
+            return;
+        }
         let active = window.is_window_active();
-        if !enabled || (active && self.focused_terminal(window, cx) == Some(id)) {
+        if active && self.focused_terminal(window, cx) == Some(id) {
             return;
         }
         // The screen fallback and hooks can both report the same change.
-        let now = std::time::Instant::now();
-        if self
-            .last_notified
-            .get(&id)
-            .is_some_and(|(state, at)| *state == to && now.duration_since(*at) < NOTIFY_DEDUP)
+        if !self
+            .attention
+            .dedup
+            .admit(id, &session, to, std::time::Instant::now())
         {
             return;
         }
-        self.last_notified.insert(id, (to, now));
         let Some((title, body)) = self.notification_text(id, to) else {
             return;
         };
@@ -357,17 +374,81 @@ impl Telar {
             self.push_toast(id, to, title, body, cx);
             return;
         }
+        let target = attention::Target {
+            terminal: id,
+            workspace,
+        }
+        .url();
         if std::env::var_os("TELAR_TEST_HIDDEN").is_some() {
             // Headless runs report instead of posting to the user's desktop.
-            println!("notification {title:?} {body:?}");
+            println!("notification {title:?} {body:?} target={target}");
             return;
         }
         if let Some(notifications) = &self.notifications
-            && !notifications.send(&title, &body, &format!("telar-{id}"))
+            && !notifications.send(&title, &body, &format!("telar-{id}"), Some(&target))
         {
             eprintln!("telar: notification queue saturated");
         }
         notify::request_attention(to == AgentState::Waiting);
+    }
+
+    /// Delivers `telar://` URLs (notification clicks) to the window.
+    pub(crate) fn start_url_listener(
+        &mut self,
+        mut urls: futures::channel::mpsc::UnboundedReceiver<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Some(url) = urls.next().await {
+                if this
+                    .update_in(cx, |t, window, cx| t.open_url(&url, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Handles a `telar://focus` URL; anything else is ignored. The worst a
+    /// crafted URL can do is bring a terminal forward.
+    pub(crate) fn open_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match attention::Target::parse(url) {
+            Some(target) => self.focus_notification_target(target, window, cx),
+            None => eprintln!("telar: ignored unsupported URL"),
+        }
+    }
+
+    /// Brings forward the terminal a notification was about, or its workspace if
+    /// the terminal has closed since, or just the window.
+    pub(crate) fn focus_notification_target(
+        &mut self,
+        target: attention::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if std::env::var_os("TELAR_TEST_HIDDEN").is_none() {
+            cx.activate(true);
+            window.activate_window();
+        }
+        let open = self
+            .workspaces
+            .iter()
+            .map(|w| (w.rec.id, w.terminals.as_slice()));
+        match attention::resolve(target, open) {
+            attention::Focus::Terminal(id) => self.show_terminal(id, window, cx),
+            attention::Focus::Workspace(idx) => {
+                self.activate_workspace(idx, window, cx);
+                // Loading the workspace may have restored the terminal.
+                if self.terms.contains_key(&target.terminal) {
+                    self.show_terminal(target.terminal, window, cx);
+                }
+            }
+            attention::Focus::Window => {}
+        }
+        self.toasts.retain(|t| t.terminal != target.terminal);
+        cx.notify();
     }
 
     /// In-app notice for an agent in another terminal; it closes by itself.
@@ -407,7 +488,6 @@ impl Telar {
     }
 }
 
-const NOTIFY_DEDUP: Duration = Duration::from_secs(10);
 const TOAST_FOR: Duration = Duration::from_secs(6);
 const MAX_TOASTS: usize = 3;
 
