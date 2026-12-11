@@ -42,6 +42,14 @@ fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
 
 /// Square, borderless icon button (toolbar / row actions).
 fn icon_button(id: impl Into<ElementId>, path: &'static str, size: f32) -> Stateful<Div> {
+    icon_button_shape(id, path, size)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::text())))
+}
+
+/// An icon button's look without its hover and pointer, for disabled actions:
+/// GPUI allows one hover style per element, so it cannot be removed later.
+fn icon_button_shape(id: impl Into<ElementId>, path: &'static str, size: f32) -> Stateful<Div> {
     div()
         .id(id.into())
         .flex()
@@ -50,9 +58,7 @@ fn icon_button(id: impl Into<ElementId>, path: &'static str, size: f32) -> State
         .justify_center()
         .size(px(size))
         .rounded(px(7.))
-        .cursor_pointer()
         .text_color(c(ui::muted()))
-        .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::text())))
         .child(
             svg()
                 .path(path)
