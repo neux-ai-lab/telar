@@ -16,6 +16,7 @@ mod workspaces;
 
 mod chrome;
 mod completions;
+mod inbox;
 mod inspector;
 
 use gpui::{
@@ -483,7 +484,7 @@ impl Render for Telar {
                     // terminal tint and masking the native window blur.
                     .child(main.bg(theme::surface(ui::glass())))
                     .when(self.show_inspector, |d| {
-                        d.children(self.render_inspector(cx))
+                        d.children(self.render_right_panel(cx))
                     }),
             )
             .child(self.render_statusbar(cx))

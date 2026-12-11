@@ -301,6 +301,8 @@ impl Telar {
             )
             .child(
                 Self::toolbar_toggle("toggle-agent-panel", icons::BOT, self.show_inspector)
+                    .relative()
+                    .children(self.render_inbox_badge(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
             )
             .child(

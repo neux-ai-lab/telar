@@ -4,6 +4,7 @@ mod appearance;
 pub(crate) mod attachments;
 pub(crate) mod background;
 pub mod completion;
+pub(crate) mod inbox;
 mod operations;
 pub(crate) mod port_actions;
 mod project_runtimes;
@@ -197,6 +198,8 @@ pub struct Telar {
     pub saved_workspace_selection: Option<usize>,
     pub show_sidebar: bool,
     pub show_inspector: bool,
+    /// Agent needs-you inbox and whether the right panel shows it.
+    pub inbox: inbox::InboxState,
     pub show_commands: bool,
     pub show_workspace_menu: bool,
     /// Top bar: one tab per workspace (false) or a single grouped selector (true).
@@ -475,6 +478,7 @@ impl Telar {
             integration.prune(&[]);
         }
         let show_closed = !closed.is_empty();
+        let inbox = inbox::InboxState::load(&store);
         let mut this = Self {
             store,
             git: git::Client::default(),
@@ -518,6 +522,7 @@ impl Telar {
             saved_workspace_selection: None,
             show_sidebar,
             show_inspector,
+            inbox,
             show_commands: false,
             show_workspace_menu: false,
             tabs_grouped,

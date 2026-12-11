@@ -236,6 +236,7 @@ impl Telar {
                     .tooltip(move |_, cx| cx.new(|_| AgentHoverCard(summary.clone())).into())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_inspector(true, cx);
+                        this.show_inbox(false, cx);
                         this.show_terminal(id, window, cx)
                     }));
                 self.reorder_row(
@@ -641,6 +642,7 @@ impl Telar {
                 .bg(theme::panel_surface())
                 .border_l_1()
                 .border_color(ui::divider())
+                .child(self.render_panel_tabs(cx))
                 .child(body)
                 .child(div().flex_1())
                 .child(
