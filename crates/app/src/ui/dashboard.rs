@@ -19,18 +19,30 @@ pub(crate) enum StateFilter {
     #[default]
     All,
     Working,
-    /// Waiting for input, done and not yet seen, or stopped with an error.
-    Attention,
+    /// Waiting for input (a question or a permission).
+    Waiting,
+    /// Finished its turn and not yet seen.
+    Done,
+    /// Stopped with an error.
+    Failed,
 }
 
 impl StateFilter {
-    const ALL: [Self; 3] = [Self::All, Self::Working, Self::Attention];
+    const ALL: [Self; 5] = [
+        Self::All,
+        Self::Working,
+        Self::Waiting,
+        Self::Done,
+        Self::Failed,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::All => "All",
             Self::Working => "Working",
-            Self::Attention => "Needs attention",
+            Self::Waiting => "Waiting",
+            Self::Done => "Done",
+            Self::Failed => "Failed",
         }
     }
 
@@ -38,7 +50,9 @@ impl StateFilter {
         match self {
             Self::All => true,
             Self::Working => state == AgentState::Running,
-            Self::Attention => state.needs_attention(),
+            Self::Waiting => state == AgentState::Waiting,
+            Self::Done => state == AgentState::Done,
+            Self::Failed => state == AgentState::Error,
         }
     }
 }
@@ -1001,12 +1015,11 @@ mod tests {
         let working = group_agents(items(), StateFilter::Working);
         assert_eq!(flatten(&working), [1]);
         assert_eq!(working.len(), 1);
-        let attention = group_agents(items(), StateFilter::Attention);
-        assert_eq!(flatten(&attention), [2, 4, 5]);
-        assert_eq!(
-            attention.iter().map(|g| g.workspace).collect::<Vec<_>>(),
-            [0, 2]
-        );
+        assert_eq!(flatten(&group_agents(items(), StateFilter::Waiting)), [2]);
+        assert_eq!(flatten(&group_agents(items(), StateFilter::Done)), [5]);
+        let failed = group_agents(items(), StateFilter::Failed);
+        assert_eq!(flatten(&failed), [4]);
+        assert_eq!(failed.iter().map(|g| g.workspace).collect::<Vec<_>>(), [2]);
         assert!(group_agents(Vec::<Item<i64>>::new(), StateFilter::All).is_empty());
     }
 
@@ -1016,12 +1029,12 @@ mod tests {
             item(0, main_checkout(), AgentState::Running, 1),
             item(0, main_checkout(), AgentState::Running, 2),
         ];
-        assert!(group_agents(items, StateFilter::Attention).is_empty());
+        assert!(group_agents(items, StateFilter::Waiting).is_empty());
         let items = vec![
             item(0, main_checkout(), AgentState::Waiting, 1),
             item(0, main_checkout(), AgentState::Running, 2),
         ];
-        assert_eq!(flatten(&group_agents(items, StateFilter::Attention)), [1]);
+        assert_eq!(flatten(&group_agents(items, StateFilter::Waiting)), [1]);
     }
 
     #[test]
