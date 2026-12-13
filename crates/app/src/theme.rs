@@ -373,6 +373,7 @@ pub mod svg {
     pub const COPY: &str = "icons/copy.svg";
     pub const ROTATE_CW: &str = "icons/rotate-cw.svg";
     pub const SQUARE: &str = "icons/square.svg";
+    pub const COFFEE: &str = "icons/coffee.svg";
 }
 
 #[cfg(test)]

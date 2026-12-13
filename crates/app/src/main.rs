@@ -3,6 +3,7 @@ mod app_icon;
 mod assets;
 mod attention;
 mod input;
+mod keep_awake;
 mod monitor;
 mod notify;
 mod pasteboard;

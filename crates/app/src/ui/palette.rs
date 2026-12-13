@@ -10,6 +10,7 @@ enum Cmd {
     ToggleAgentPanel,
     OpenInbox,
     ToggleDashboard,
+    ToggleKeepAwake,
     WorkspaceColor,
     NewWorkspace,
     RenameWorkspace,
@@ -322,6 +323,16 @@ impl Telar {
                 "⌘⌥A",
                 Cmd::ToggleDashboard,
             ),
+            e(
+                if self.keep_awake.is_some() {
+                    "Allow screen to sleep"
+                } else {
+                    "Keep screen awake"
+                },
+                "Telar",
+                "",
+                Cmd::ToggleKeepAwake,
+            ),
             e("New workspace", "Workspace", "⌘N", Cmd::NewWorkspace),
         ];
         if commands_mode && let Some(ws) = ws {
@@ -510,6 +521,7 @@ impl Telar {
             Cmd::ToggleAgentPanel => self.toggle_inspector(cx),
             Cmd::OpenInbox => self.open_inbox(window, cx),
             Cmd::ToggleDashboard => self.toggle_dashboard(window, cx),
+            Cmd::ToggleKeepAwake => self.toggle_keep_awake(cx),
             Cmd::WorkspaceColor => {
                 if !self.show_sidebar {
                     self.toggle_sidebar(cx);

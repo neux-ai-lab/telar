@@ -46,6 +46,7 @@ icons!(
     "copy",
     "rotate-cw",
     "square",
+    "coffee",
 );
 
 pub struct Assets;

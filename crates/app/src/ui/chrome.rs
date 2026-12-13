@@ -119,6 +119,31 @@ impl Telar {
         cx.notify();
     }
 
+    pub(super) fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
+        let next = self.keep_awake.is_none();
+        let awake = if next {
+            match crate::keep_awake::KeepAwake::start() {
+                Ok(awake) => Some(awake),
+                Err(err) => {
+                    self.banner = Some((true, format!("Could not keep the screen awake: {err}")));
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        // The new state applies even if saving fails; it just won't survive a relaunch.
+        if let Err(err) = self
+            .store
+            .set("keep_awake", if next { "true" } else { "false" })
+        {
+            self.banner = Some((true, format!("Could not save keep-awake preference: {err}")));
+        }
+        self.keep_awake = awake;
+        cx.notify();
+    }
+
     pub(super) fn single_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ws) = self.workspaces.get_mut(self.active)
             && let Some(id) = ws.active_terminal()
@@ -231,6 +256,7 @@ impl Telar {
         let ws = self.active_ws();
         let grouped = self.tabs_grouped;
         let split = ws.is_some_and(|w| w.panes.len() > 1);
+        let awake = self.keep_awake.is_some();
         let tabs: Vec<AnyElement> = if grouped {
             ws.map(|ws| self.render_ws_selector(ws, cx).into_any_element())
                 .into_iter()
@@ -304,6 +330,20 @@ impl Telar {
                     .relative()
                     .children(self.render_inbox_badge(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
+            )
+            .child(
+                Self::toolbar_toggle("toggle-keep-awake", icons::COFFEE, awake)
+                    .tooltip(move |_, cx| {
+                        workspace_menu::menu_tooltip(
+                            if awake {
+                                "Keeping screen awake · click to allow sleep"
+                            } else {
+                                "Keep screen awake"
+                            },
+                            cx,
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_keep_awake(cx))),
             )
             .child(
                 Self::toolbar_toggle(
