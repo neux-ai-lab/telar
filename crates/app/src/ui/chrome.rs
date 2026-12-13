@@ -252,6 +252,37 @@ impl Telar {
             ))
     }
 
+    /// Lit in amber while on, so it is obvious the Mac will not sleep.
+    fn keep_awake_toggle(on: bool) -> Stateful<Div> {
+        let amber = c(ui::orange());
+        div()
+            .id("toggle-keep-awake")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .w(px(32.))
+            .h(px(30.))
+            .rounded(px(8.))
+            .border_1()
+            .cursor_pointer()
+            .map(|d| {
+                if on {
+                    d.border_color(amber.opacity(0.45))
+                        .bg(amber.opacity(0.18))
+                        .hover(move |s| s.bg(amber.opacity(0.26)))
+                } else {
+                    d.border_color(gpui::transparent_black())
+                        .hover(|s| s.bg(theme::glass(0.08)))
+                }
+            })
+            .child(icon(
+                icons::COFFEE,
+                17.,
+                if on { amber } else { c(ui::text2()) },
+            ))
+    }
+
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws = self.active_ws();
         let grouped = self.tabs_grouped;
@@ -332,7 +363,7 @@ impl Telar {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
             )
             .child(
-                Self::toolbar_toggle("toggle-keep-awake", icons::COFFEE, awake)
+                Self::keep_awake_toggle(awake)
                     .tooltip(move |_, cx| {
                         workspace_menu::menu_tooltip(
                             if awake {

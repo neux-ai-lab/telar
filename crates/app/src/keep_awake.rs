@@ -86,12 +86,16 @@ mod tests {
     #[test]
     fn assertion_is_held_until_dropped() {
         let awake = KeepAwake::start().expect("power assertion");
+        // Only this process: the telar and telar-dev test binaries run in parallel.
+        let ours = format!("pid {}(", std::process::id());
         let held = || {
-            std::process::Command::new("pmset")
+            let out = std::process::Command::new("pmset")
                 .args(["-g", "assertions"])
                 .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).contains("Telar: keep screen awake"))
-                .unwrap_or(false)
+                .expect("pmset");
+            String::from_utf8_lossy(&out.stdout).lines().any(|l| {
+                l.trim_start().starts_with(&ours) && l.contains("Telar: keep screen awake")
+            })
         };
         assert!(held());
         drop(awake);
