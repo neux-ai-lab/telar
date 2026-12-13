@@ -20,6 +20,7 @@ mod completions;
 pub(crate) mod dashboard;
 mod inbox;
 mod inspector;
+mod keep_awake;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, MouseButton, SharedString,

@@ -324,7 +324,7 @@ impl Telar {
                 Cmd::ToggleDashboard,
             ),
             e(
-                if self.keep_awake.is_some() {
+                if self.awake.is_on() {
                     "Allow screen to sleep"
                 } else {
                     "Keep screen awake"

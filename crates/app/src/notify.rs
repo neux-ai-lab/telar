@@ -170,6 +170,25 @@ pub fn request_attention(critical: bool) {
 #[cfg(not(target_os = "macos"))]
 pub fn request_attention(_critical: bool) {}
 
+/// Plays the system "Glass" alert sound (main thread only, like all AppKit).
+#[cfg(target_os = "macos")]
+pub fn play_alert_sound() {
+    use objc2_app_kit::NSSound;
+    use objc2_foundation::NSString;
+    if objc2::MainThreadMarker::new().is_none() {
+        return;
+    }
+    // soundNamed: keeps the instance in AppKit's cache, so it can finish
+    // playing after this handle is dropped.
+    if let Some(sound) = NSSound::soundNamed(&NSString::from_str("Glass")) {
+        sound.stop();
+        sound.play();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn play_alert_sound() {}
+
 impl Drop for Service {
     fn drop(&mut self) {
         self.cancel.cancel();

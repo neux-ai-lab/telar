@@ -230,8 +230,12 @@ impl Telar {
             .retain(|id| self.terms.contains_key(&id));
         self.inbox_scan(&transitions);
         for (id, _, to) in transitions {
+            if to == AgentState::Waiting {
+                self.waiting_sound(id, window, cx);
+            }
             self.notify_transition(id, to, window, cx);
         }
+        self.check_keep_awake(cx);
         self.track_tree_moves(cx);
         self.check_agent_clash(window, cx);
         cx.notify();
@@ -304,8 +308,12 @@ impl Telar {
         self.observe_agent_quotas(msg.term_id, &msg.source);
         if before != after && after.needs_attention() {
             self.inbox_record(msg.term_id, after);
+            if after == AgentState::Waiting {
+                self.waiting_sound(msg.term_id, window, cx);
+            }
             self.notify_transition(msg.term_id, after, window, cx);
         }
+        self.check_keep_awake(cx);
         cx.notify();
     }
 

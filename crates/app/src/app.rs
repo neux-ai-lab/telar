@@ -196,8 +196,8 @@ pub struct Telar {
     pub saved_workspace_selection: Option<usize>,
     pub show_sidebar: bool,
     pub show_inspector: bool,
-    /// Held while the user keeps the screen awake (toolbar toggle, saved across launches).
-    pub(crate) keep_awake: Option<crate::keep_awake::KeepAwake>,
+    /// Keep-screen-awake toggle and its options (saved across launches).
+    pub(crate) awake: crate::keep_awake::Awake,
     /// Agent needs-you inbox and whether the right panel shows it.
     pub inbox: inbox::InboxState,
     pub show_commands: bool,
@@ -461,13 +461,17 @@ impl Telar {
         );
         let show_sidebar = store.get("show_sidebar").as_deref() != Some("false");
         let show_inspector = store.get("show_inspector").as_deref() != Some("false");
-        let keep_awake = (store.get("keep_awake").as_deref() == Some("true"))
-            .then(|| {
-                crate::keep_awake::KeepAwake::start()
-                    .map_err(|err| eprintln!("telar: could not keep the screen awake: {err}"))
-                    .ok()
-            })
-            .flatten();
+        let awake = crate::keep_awake::Awake::new(
+            (store.get("keep_awake").as_deref() == Some("true"))
+                .then(|| {
+                    crate::keep_awake::KeepAwake::start()
+                        .map_err(|err| eprintln!("telar: could not keep the screen awake: {err}"))
+                        .ok()
+                })
+                .flatten(),
+            store.get("keep_awake_auto_off").as_deref() == Some("true"),
+            store.get("waiting_sound").as_deref() == Some("true"),
+        );
         let tabs_grouped = store.get("tab_mode").as_deref() != Some("all");
         let notifications = notify::Service::new()
             .map_err(|err| eprintln!("telar: notifications unavailable: {err}"))
@@ -531,7 +535,7 @@ impl Telar {
             saved_workspace_selection: None,
             show_sidebar,
             show_inspector,
-            keep_awake,
+            awake,
             inbox,
             show_commands: false,
             show_workspace_menu: false,
