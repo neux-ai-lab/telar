@@ -209,6 +209,7 @@ impl Telar {
         if self.pending_hook_nudge.is_none() {
             self.pending_hook_nudge = hook_candidates.into_iter().next();
         }
+        self.home_sync();
         self.update_port_agent_owners(&result.ports);
         self.refresh_agent_usage();
         self.refresh_codex_usage(cx);
@@ -292,17 +293,20 @@ impl Telar {
         if let (Some(agent), Some(session)) = (
             entry.tracker.agent_id.as_deref(),
             msg.event["session_id"].as_str(),
-        ) {
-            if self
-                .store
-                .save_recent_session(msg.term_id, agent, session)
-                .is_ok()
-            {
-                entry.rec.recent_agent = Some(agent.to_owned());
-                entry.rec.recent_session = Some(session.to_owned());
-            }
+        ) && self
+            .store
+            .save_recent_session(msg.term_id, agent, session)
+            .is_ok()
+        {
+            entry.rec.recent_agent = Some(agent.to_owned());
+            entry.rec.recent_session = Some(session.to_owned());
         }
         let after = entry.tracker.state;
+        let reported = entry
+            .tracker
+            .agent_id
+            .clone()
+            .zip(msg.event["session_id"].as_str().map(str::to_owned));
         self.attention.dedup.observe(msg.term_id, after, true);
         self.observe_agent_usage(msg.term_id, &msg.source, &msg.event);
         self.observe_agent_quotas(msg.term_id, &msg.source);
@@ -313,6 +317,10 @@ impl Telar {
             }
             self.notify_transition(msg.term_id, after, window, cx);
         }
+        if let Some((agent, session)) = reported {
+            self.home_session_reported(msg.term_id, &agent, &session);
+        }
+        self.home_sync();
         self.check_keep_awake(cx);
         cx.notify();
     }

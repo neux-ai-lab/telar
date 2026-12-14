@@ -415,7 +415,7 @@ impl Telar {
     }
 }
 
-struct MenuTooltip(&'static str);
+struct MenuTooltip(SharedString);
 
 impl Render for MenuTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -425,11 +425,12 @@ impl Render for MenuTooltip {
             .rounded_md()
             .bg(theme::overlay_surface())
             .text_color(c(ui::text()))
-            .child(self.0)
+            .child(self.0.clone())
     }
 }
 
-pub(crate) fn menu_tooltip(name: &'static str, cx: &mut App) -> gpui::AnyView {
+pub(crate) fn menu_tooltip(name: impl Into<SharedString>, cx: &mut App) -> gpui::AnyView {
+    let name = name.into();
     cx.new(|_| MenuTooltip(name)).into()
 }
 

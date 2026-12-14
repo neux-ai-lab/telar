@@ -428,6 +428,20 @@ pub fn kill_term(pid: u32) -> bool {
     kill(pid, libc::SIGTERM)
 }
 
+/// Seconds east of UTC in the local time zone at Unix time `ts` (DST aware).
+pub fn local_utc_offset(ts: i64) -> i64 {
+    let time: libc::time_t = ts as libc::time_t;
+    // SAFETY: `tm` is plain data that `localtime_r` fills; both pointers are
+    // valid for the call, and the reentrant variant keeps no shared state.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&time, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

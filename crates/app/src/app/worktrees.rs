@@ -31,11 +31,15 @@ pub struct TreeMenu {
 }
 
 #[derive(Clone)]
-/// Worktree actions of the tree menu (never a delete).
+/// Actions of the tree menu (never a delete).
 pub enum TreeAction {
     New(PathBuf),
     Open(PathBuf),
     Close(PathBuf),
+    /// Move these terminals to an open workspace (by id).
+    Move(Vec<i64>, i64),
+    /// Move these terminals to a new workspace.
+    MoveToNew(Vec<i64>),
 }
 
 impl Telar {
@@ -321,6 +325,8 @@ impl Telar {
             ),
             TreeAction::Open(path) => self.reopen_worktree(path, window, cx),
             TreeAction::Close(path) => self.close_worktree(path, window, cx),
+            TreeAction::Move(ids, dest) => self.move_terminals(&ids, dest, window, cx),
+            TreeAction::MoveToNew(ids) => self.move_terminals_to_new_workspace(&ids, window, cx),
         }
         cx.notify();
     }

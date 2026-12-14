@@ -4,6 +4,7 @@ mod appearance;
 pub(crate) mod attachments;
 pub(crate) mod background;
 pub mod completion;
+pub(crate) mod home;
 pub(crate) mod inbox;
 mod operations;
 pub(crate) mod port_actions;
@@ -244,6 +245,8 @@ pub struct Telar {
     pub settings_panel: Option<crate::ui::settings::SettingsPanel>,
     /// Cross-workspace agent dashboard, drawn over the terminal area when open.
     pub(crate) dashboard: Option<crate::ui::dashboard::Dashboard>,
+    /// The Home tab: chats with agent CLIs and their history.
+    pub(crate) home: home::Home,
     pub(crate) onboarding: Option<crate::ui::onboarding::Onboarding>,
     /// The tour was considered for this launch (shown at most once).
     pub(crate) onboarding_checked: bool,
@@ -459,6 +462,7 @@ impl Telar {
                 _ => {}
             },
         );
+        let home = home::Home::new(&store, window, cx);
         let show_sidebar = store.get("show_sidebar").as_deref() != Some("false");
         let show_inspector = store.get("show_inspector").as_deref() != Some("false");
         let awake = crate::keep_awake::Awake::new(
@@ -578,6 +582,7 @@ impl Telar {
             local_warp_scan_pending: false,
             settings_panel: None,
             dashboard: None,
+            home,
             onboarding: None,
             onboarding_checked: false,
             sock,

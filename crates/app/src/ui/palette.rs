@@ -10,6 +10,9 @@ enum Cmd {
     ToggleAgentPanel,
     OpenInbox,
     ToggleDashboard,
+    OpenHome,
+    MoveTerminal(i64),
+    MoveTerminalToNew,
     ToggleKeepAwake,
     WorkspaceColor,
     NewWorkspace,
@@ -313,6 +316,7 @@ impl Telar {
                 "",
                 Cmd::OpenInbox,
             ),
+            e("Go to Home", "View", "", Cmd::OpenHome),
             e(
                 if self.dashboard_open() {
                     "Close agent dashboard"
@@ -416,6 +420,22 @@ impl Telar {
                 Cmd::ToggleShellIntegration,
             ));
             commands.push(e("Install agent hooks…", "Agents", "", Cmd::InstallHooks));
+            if let Some(id) = self.active_ws().and_then(|ws| ws.active_terminal()) {
+                for (name, dest) in self.move_menu_items(&[id]) {
+                    commands.push(e(
+                        &format!("Move terminal to «{name}»"),
+                        "Terminal",
+                        "",
+                        Cmd::MoveTerminal(dest),
+                    ));
+                }
+                commands.push(e(
+                    "Move terminal to a new workspace",
+                    "Terminal",
+                    "",
+                    Cmd::MoveTerminalToNew,
+                ));
+            }
             sections.push(PaletteSection {
                 title: "Commands".into(),
                 parent: None,
@@ -521,6 +541,17 @@ impl Telar {
             Cmd::ToggleAgentPanel => self.toggle_inspector(cx),
             Cmd::OpenInbox => self.open_inbox(window, cx),
             Cmd::ToggleDashboard => self.toggle_dashboard(window, cx),
+            Cmd::OpenHome => self.open_home(window, cx),
+            Cmd::MoveTerminal(dest) => {
+                if let Some(id) = self.active_ws().and_then(|ws| ws.active_terminal()) {
+                    self.move_terminals(&[id], dest, window, cx);
+                }
+            }
+            Cmd::MoveTerminalToNew => {
+                if let Some(id) = self.active_ws().and_then(|ws| ws.active_terminal()) {
+                    self.move_terminals_to_new_workspace(&[id], window, cx);
+                }
+            }
             Cmd::ToggleKeepAwake => self.toggle_keep_awake(cx),
             Cmd::WorkspaceColor => {
                 if !self.show_sidebar {

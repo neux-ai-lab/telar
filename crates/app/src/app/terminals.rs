@@ -247,8 +247,10 @@ impl Telar {
         else {
             return;
         };
-        // Going to a terminal leaves the agent dashboard.
+        // Going to a terminal leaves the agent dashboard and Home.
         self.dashboard = None;
+        self.home.open = false;
+        self.home.menu = None;
         if self.active_ws().and_then(|ws| ws.active_terminal()) != Some(id) {
             self.command_input.update(cx, |input, cx| {
                 input.clear(cx);
@@ -468,6 +470,12 @@ impl Telar {
         // The open dashboard keeps the keyboard; the panes under it stay as they were.
         if let Some(focus) = self.dashboard_focus() {
             window.focus(&focus);
+            return;
+        }
+        // So does Home: typing goes to its composer.
+        if self.home_open() {
+            let draft = self.home.draft.read(cx).focus_handle(cx);
+            window.focus(&draft);
             return;
         }
         let Some(id) = self.active_ws().and_then(|w| w.active_terminal()) else {
