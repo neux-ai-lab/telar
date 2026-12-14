@@ -28,6 +28,31 @@ pub struct AgentDef {
     /// Composer completions for the agent's CLI (beyond what Carapace knows).
     #[serde(default)]
     pub completions: AgentCompletions,
+    /// Badge text in the Home tab (e.g. "CC"); defaults to the name's initials.
+    #[serde(default)]
+    pub monogram: Option<String>,
+    /// Shell command template that starts a chat from the Home tab.
+    /// `{prompt}` is the first message (required); `{session}`, when present,
+    /// is a session id Telar generates so it can resume the chat later.
+    #[serde(default)]
+    pub launch: Option<String>,
+    /// Command that signs in, offered when no credentials are found.
+    #[serde(default)]
+    pub login: Option<String>,
+    /// Credential files; any match means signed in.
+    #[serde(default)]
+    pub auth: Vec<crate::launch::AuthCheck>,
+    /// Environment variables (API keys) that also mean signed in.
+    #[serde(default)]
+    pub auth_env: Vec<String>,
+    /// Where to find a new session's id when no hook reports it:
+    /// "codex" | "opencode" | "gemini".
+    #[serde(default)]
+    pub discover: Option<String>,
+    /// Where the agent keeps past sessions, listed in the Home tab:
+    /// "claude" | "codex" | "opencode".
+    #[serde(default)]
+    pub history: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -62,8 +87,7 @@ impl AgentDef {
         if !template.contains("{session}") {
             return None;
         }
-        let quoted = format!("'{}'", session.replace('\'', "'\\''"));
-        Some(template.replace("{session}", &quoted))
+        Some(template.replace("{session}", &crate::launch::shell_quote(session)))
     }
 }
 

@@ -14,6 +14,13 @@ macro_rules! icons {
 
 icons!(
     "plus",
+    "house",
+    "arrow-up",
+    "check",
+    "message-square",
+    "claude",
+    "codex",
+    "opencode",
     "chevron-down",
     "layout-grid",
     "layout-dashboard",

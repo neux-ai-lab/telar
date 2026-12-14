@@ -18,6 +18,7 @@ mod workspaces;
 mod chrome;
 mod completions;
 pub(crate) mod dashboard;
+mod home;
 mod inbox;
 mod inspector;
 mod keep_awake;
@@ -317,7 +318,9 @@ impl Render for Telar {
         self.maybe_start_onboarding(window, cx);
         self.sync_focused_pane(window, cx);
         self.remember_visible_sidebar_rows();
-        let main = match self.active_ws() {
+        // Home replaces the workspace body: skip building it (panes, composer
+        // and its completions) while Home is open.
+        let main = (!self.home_open()).then(|| match self.active_ws() {
             Some(ws) => div()
                 .flex_1()
                 .min_w_0()
@@ -356,7 +359,7 @@ impl Render for Telar {
                             .child("or reopen one from «Closed» in the workspace menu"),
                     )
                 }),
-        };
+        });
         div()
             .id("telar")
             .key_context("Telar")
@@ -485,22 +488,25 @@ impl Render for Telar {
                 }
             }))
             .child(self.render_toolbar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .overflow_hidden()
-                    .when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
-                    // Each column paints its own tint exactly once. Leaving the
-                    // root clear keeps the sidebar tints from stacking over the
-                    // terminal tint and masking the native window blur.
-                    .child(main.bg(theme::surface(ui::glass())))
-                    .when(self.show_inspector, |d| {
-                        d.children(self.render_right_panel(cx))
-                    }),
-            )
+            .children(self.render_home(cx))
+            .when_some(main, |d, main| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .overflow_hidden()
+                        .when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
+                        // Each column paints its own tint exactly once. Leaving the
+                        // root clear keeps the sidebar tints from stacking over the
+                        // terminal tint and masking the native window blur.
+                        .child(main.bg(theme::surface(ui::glass())))
+                        .when(self.show_inspector, |d| {
+                            d.children(self.render_right_panel(cx))
+                        }),
+                )
+            })
             .child(self.render_statusbar(cx))
             .children(self.render_dashboard(cx))
             .children(self.render_workspace_menu(cx))

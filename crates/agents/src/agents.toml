@@ -8,6 +8,15 @@ binaries = ["claude", "claude-code"]
 color = "#d9c2ff"
 hook = "claude"
 resume = "claude --resume {session}"
+monogram = "CC"
+launch = "claude --session-id {session} {prompt}"
+history = "claude"
+login = "claude"
+auth_env = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+auth = [
+    { file = "~/.claude.json", contains = "\"oauthAccount\"" },
+    { file = "~/.claude/.credentials.json" },
+]
 busy_patterns = ["esc to interrupt", "· thinking"]
 waiting_patterns = ["Do you want to", "❯ 1. Yes", "Would you like to proceed", "Esc to cancel"]
 
@@ -23,6 +32,13 @@ binaries = ["codex"]
 color = "#f9b27a"
 hook = "codex"
 resume = "codex resume {session}"
+monogram = "CX"
+launch = "codex {prompt}"
+login = "codex login"
+auth_env = ["OPENAI_API_KEY"]
+auth = [{ file = "~/.codex/auth.json" }]
+discover = "codex"
+history = "codex"
 busy_patterns = ["esc to interrupt", "Working ("]
 waiting_patterns = ["Allow command?", "Approve", "[y/n]", "Yes, proceed"]
 
@@ -63,6 +79,13 @@ name = "opencode"
 binaries = ["opencode"]
 color = "#fab283"
 hook = "opencode"
+resume = "opencode --session {session}"
+monogram = "OC"
+launch = "opencode --prompt {prompt}"
+login = "opencode auth login"
+auth = [{ file = "~/.local/share/opencode/auth.json" }]
+discover = "opencode"
+history = "opencode"
 busy_patterns = ["esc interrupt", "esc to interrupt", "Working..."]
 waiting_patterns = ["Permission required", "Allow once", "Accept"]
 
@@ -98,6 +121,13 @@ id = "gemini"
 name = "Gemini CLI"
 binaries = ["gemini"]
 color = "#4796e3"
+resume = "gemini --resume {session}"
+monogram = "GM"
+launch = "gemini --prompt-interactive {prompt}"
+login = "gemini"
+auth_env = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+auth = [{ file = "~/.gemini/oauth_creds.json" }]
+discover = "gemini"
 busy_patterns = ["esc to cancel"]
 waiting_patterns = ["Allow execution", "Apply this change?"]
 

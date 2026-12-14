@@ -162,7 +162,8 @@ impl Telar {
         ws: &WorkspaceState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let on = i == self.active;
+        // While Home is open it is the selected tab.
+        let on = i == self.active && !self.home_open();
         let color = self.ws_color(ws.rec.id);
         let id = ws.rec.id;
         let row = div()

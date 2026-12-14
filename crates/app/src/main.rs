@@ -190,7 +190,9 @@ fn main() -> anyhow::Result<()> {
 /// TELAR_DEBUG_OPS="split,new_ws:Docs,close,reopen" runs workspace operations at startup;
 /// `type:<text>` types into the composer, `key:<keystroke>` dispatches a key and
 /// `drop:<path>` drops a file on the active pane, `close_term[:cmd]` clicks the
-/// active terminal's close button (with ⌘).
+/// active terminal's close button (with ⌘). `home`, `home_agent:<id>`,
+/// `move_to:<workspace>` moves the active terminal, `home_chat_only`, `home_send:<text>`, `home_resume` (newest chat) and `home_open[:agent]` (newest history
+/// row) drive the Home tab.
 fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx: &mut App) {
     let Ok(ops) = std::env::var("TELAR_DEBUG_OPS") else {
         return;
@@ -259,6 +261,38 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                             t.reopen_worktree(std::path::PathBuf::from(path), window, cx)
                         }
                         ("new_ws", name) => t.add_workspace(name, window, cx),
+                        ("move_to", name) => {
+                            let term = t.active_ws().and_then(|ws| ws.active_terminal());
+                            let dest = t
+                                .workspaces
+                                .iter()
+                                .find(|w| w.rec.name == name)
+                                .map(|w| w.rec.id);
+                            if let (Some(term), Some(dest)) = (term, dest) {
+                                t.move_terminals(&[term], dest, window, cx);
+                            }
+                        }
+                        ("home", _) => t.open_home(window, cx),
+                        ("home_agent", id) => t.set_home_agent(id, cx),
+                        ("home_chat_only", _) => {
+                            t.set_home_target(app::home::HomeTarget::ChatOnly, cx)
+                        }
+                        ("home_send", text) => t.home_send(text, window, cx),
+                        ("home_open", agent) => {
+                            let key = t
+                                .home_history_entries()
+                                .iter()
+                                .find(|e| agent.is_empty() || e.agent == agent)
+                                .map(|e| e.key.clone());
+                            if let Some(key) = key {
+                                t.home_open_entry(&key, window, cx);
+                            }
+                        }
+                        ("home_resume", _) => {
+                            if let Some(id) = t.home.conversations.first().map(|c| c.id) {
+                                t.home_resume(id, window, cx);
+                            }
+                        }
                         ("open_url", url) => t.open_url(url, window, cx),
                         // A close button click on the active terminal; `cmd` holds ⌘.
                         ("close_term", keys) => {
@@ -325,6 +359,20 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                 println!("appearance id={} bg=#{:06x} settings_open={}", t.appearance.active, t.config.background.hex(), t.settings_panel.is_some());
                 println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text().is_empty());
                 println!("dashboard_open={}", t.dashboard_open());
+                println!("home_open={} target={:?} agent={:?} agents={:?}", t.home_open(), t.home.target, t.home_agent().map(|a| &a.id), t.home.agents.as_ref().map(|a| a.iter().map(|a| (a.id.as_str(), a.availability)).collect::<Vec<_>>()));
+                let started = std::time::Instant::now();
+                let rounds = 100;
+                let mut rows = 0;
+                for _ in 0..rounds {
+                    rows = t.home_history_entries().len();
+                }
+                println!("home_history rows={rows} build_us={}", started.elapsed().as_micros() / rounds);
+                for entry in t.home_history_entries().iter().take(std::env::var("TELAR_DUMP_HISTORY").ok().and_then(|v| v.parse().ok()).unwrap_or(8)) {
+                    println!("history {:?} {:?} agent={} ws={:?} cwd={} updated={}", entry.key, entry.title, entry.agent, entry.workspace, entry.cwd.display(), entry.updated);
+                }
+                for conv in &t.home.conversations {
+                    println!("conversation {} {:?} agent={} ws={:?} cwd={} session={:?} status={} live={:?}", conv.id, conv.title, conv.agent_id, conv.workspace_id, conv.cwd.display(), conv.session_id, conv.status, t.home.live_terminal(conv.id));
+                }
                 println!("window_blur={:?} opacity={:.2} radius={:?}", t.appearance.blur, t.config.background_opacity, t.window_material.applied_radius());
                 let r = &t.completion.response;
                 println!("composer text={:?} menu_open={} selected={} ghost={:?} pending={} items={:?}", t.command_input.read(cx).text(), t.completion.menu.open, t.completion.menu.selected, r.ghost, r.pending, r.items.iter().take(6).map(|s| (s.group(), s.candidate.replacement.as_str(), s.candidate.description.as_deref())).collect::<Vec<_>>());

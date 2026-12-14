@@ -21,8 +21,10 @@ impl Telar {
             return;
         }
         self.workspace_menu = None;
-        // Switching workspace leaves the agent dashboard.
+        // Switching workspace leaves the agent dashboard and Home.
         self.dashboard = None;
+        self.home.open = false;
+        self.home.menu = None;
         self.active = idx;
         self.show_workspace_menu = false;
         self.command_input.update(cx, |input, cx| {
@@ -61,6 +63,95 @@ impl Telar {
         }
         self.focus_active_pane(window, cx);
         cx.notify();
+    }
+
+    /// Moves terminals (with their running programs) to the open workspace
+    /// `dest`, then shows the last one there.
+    pub(crate) fn move_terminals(
+        &mut self,
+        ids: &[i64],
+        dest: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dest_idx) = self.workspaces.iter().position(|w| w.rec.id == dest) else {
+            return;
+        };
+        // Load the destination first: loading spawns its saved terminals, and
+        // the moved ones are already running.
+        if !self.workspaces[dest_idx].loaded {
+            self.activate_workspace(dest_idx, window, cx);
+        }
+        let mut moved = Vec::new();
+        for &id in ids {
+            let Some(src) = self
+                .workspaces
+                .iter()
+                .position(|w| w.terminals.contains(&id))
+            else {
+                continue;
+            };
+            if src == dest_idx {
+                continue;
+            }
+            if let Err(err) = self.store.move_terminal(id, dest) {
+                self.banner = Some((true, format!("Could not move the terminal: {err}")));
+                break;
+            }
+            self.workspaces[src].remove_terminal(id);
+            self.workspaces[dest_idx].terminals.push(id);
+            self.home_terminal_moved(id, dest);
+            moved.push(id);
+        }
+        let Some(&last) = moved.last() else {
+            cx.notify();
+            return;
+        };
+        self.save_layouts();
+        let name = self.workspaces[dest_idx].rec.name.clone();
+        self.banner = Some((
+            false,
+            match moved.len() {
+                1 => format!("Moved the terminal to «{name}»"),
+                n => format!("Moved {n} terminals to «{name}»"),
+            },
+        ));
+        self.show_terminal(last, window, cx);
+        cx.notify();
+    }
+
+    /// Moves terminals to a new workspace named after the folder of the first.
+    pub(crate) fn move_terminals_to_new_workspace(
+        &mut self,
+        ids: &[i64],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = ids
+            .first()
+            .and_then(|id| self.terms.get(id))
+            .and_then(|e| e.cwd.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| self.next_workspace_name());
+        if let Some(idx) = self.new_empty_workspace(&name) {
+            let dest = self.workspaces[idx].rec.id;
+            self.move_terminals(ids, dest, window, cx);
+        }
+    }
+
+    /// "Move to …" menu entries for terminals `ids`: every other open workspace,
+    /// then a new one.
+    pub(crate) fn move_menu_items(&self, ids: &[i64]) -> Vec<(String, i64)> {
+        let here: Vec<i64> = self
+            .workspaces
+            .iter()
+            .filter(|w| ids.iter().any(|id| w.terminals.contains(id)))
+            .map(|w| w.rec.id)
+            .collect();
+        self.workspaces
+            .iter()
+            .filter(|w| !here.contains(&w.rec.id))
+            .map(|w| (w.rec.name.clone(), w.rec.id))
+            .collect()
     }
 
     pub fn new_workspace_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -114,7 +205,7 @@ impl Telar {
         }
     }
 
-    fn unique_workspace_name(&self, requested: &str) -> String {
+    pub(super) fn unique_workspace_name(&self, requested: &str) -> String {
         let requested = requested.trim();
         let requested = if requested.is_empty() {
             "Workspace"

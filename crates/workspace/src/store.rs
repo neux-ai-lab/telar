@@ -34,6 +34,25 @@ pub struct TerminalRecord {
     pub recent_session: Option<String>,
 }
 
+/// A chat started from the Home tab: which agent CLI ran where, and the
+/// session it can be resumed from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationRecord {
+    pub id: i64,
+    pub title: String,
+    pub agent_id: String,
+    /// Workspace it was launched in (None once that workspace is deleted, or
+    /// never set for a chat without a workspace).
+    pub workspace_id: Option<i64>,
+    pub cwd: PathBuf,
+    /// The agent's own session id, once known.
+    pub session_id: Option<String>,
+    /// Last observed state: `idle`, `running`, `waiting`, `done`, `error` or `ended`.
+    pub status: String,
+    /// Unix seconds.
+    pub updated_at: i64,
+}
+
 pub struct Store {
     conn: Connection,
 }
@@ -54,6 +73,8 @@ pub fn default_data_dir() -> PathBuf {
 
 /// Most history rows kept on disk; older rows are pruned on insert.
 pub const HISTORY_LIMIT: i64 = 50_000;
+/// Most Home conversations kept on disk; the oldest are pruned on insert.
+pub const CONVERSATION_LIMIT: i64 = 1_000;
 const PROJECT_REFERENCE_LIMIT: i64 = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,7 +178,17 @@ impl Store {
              CREATE TABLE IF NOT EXISTS worktree_order(
                 workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
                 repo BLOB NOT NULL, path BLOB NOT NULL, position INTEGER NOT NULL,
-                 PRIMARY KEY(workspace_id, repo, path));",
+                 PRIMARY KEY(workspace_id, repo, path));
+             CREATE TABLE IF NOT EXISTS conversations(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                workspace_id INTEGER,
+                cwd BLOB NOT NULL,
+                session_id TEXT,
+                status TEXT NOT NULL,
+                updated_at INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(updated_at);",
         )?;
         Ok(Self { conn })
     }
@@ -495,6 +526,24 @@ impl Store {
         Ok(())
     }
 
+    /// Moves a terminal to the end of another workspace, keeping its folder,
+    /// name and recent session. Its old layout entry is dropped by the caller.
+    pub fn move_terminal(&self, id: i64, workspace_id: i64) -> Result<()> {
+        let sort: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort),0)+1 FROM terminals WHERE workspace_id=?1",
+            [workspace_id],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(
+            self.conn.execute(
+                "UPDATE terminals SET workspace_id=?1, sort=?2 WHERE id=?3",
+                params![workspace_id, sort, id],
+            )? == 1,
+            "The terminal no longer exists"
+        );
+        Ok(())
+    }
+
     pub fn remove_terminal(&self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM terminals WHERE id=?1", params![id])?;
@@ -570,9 +619,171 @@ impl Store {
     }
 }
 
+fn valid_session(session: &str) -> bool {
+    !session.is_empty() && session.len() <= 256 && !session.chars().any(char::is_control)
+}
+
+impl Store {
+    /// Home conversations, most recently updated first.
+    pub fn conversations(&self, limit: usize) -> Result<Vec<ConversationRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id,title,agent_id,workspace_id,cwd,session_id,status,updated_at
+             FROM conversations ORDER BY updated_at DESC, id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(ConversationRecord {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                agent_id: r.get(2)?,
+                workspace_id: r.get(3)?,
+                cwd: read_path(r, 4)?,
+                session_id: r.get(5)?,
+                status: r.get(6)?,
+                updated_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Saves `new` (its `id` is ignored) and returns it with its assigned id.
+    /// An invalid session id is dropped rather than stored.
+    pub fn add_conversation(&self, new: &ConversationRecord) -> Result<ConversationRecord> {
+        let session_id = new.session_id.as_deref().filter(|s| valid_session(s));
+        self.conn.execute(
+            "INSERT INTO conversations(title,agent_id,workspace_id,cwd,session_id,status,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                new.title,
+                new.agent_id,
+                new.workspace_id,
+                path_value(&new.cwd),
+                session_id,
+                new.status,
+                new.updated_at
+            ],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "DELETE FROM conversations WHERE id IN (
+                SELECT id FROM conversations ORDER BY updated_at DESC, id DESC
+                LIMIT -1 OFFSET ?1)",
+            params![CONVERSATION_LIMIT],
+        )?;
+        Ok(ConversationRecord {
+            id,
+            session_id: session_id.map(Into::into),
+            ..new.clone()
+        })
+    }
+
+    /// Records the agent's session id. Invalid ids are ignored, like
+    /// `save_recent_session`.
+    pub fn set_conversation_session(&self, id: i64, session: &str, now: i64) -> Result<bool> {
+        if !valid_session(session) {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "UPDATE conversations SET session_id=?1, updated_at=?2 WHERE id=?3",
+            params![session, now, id],
+        )?;
+        Ok(true)
+    }
+
+    pub fn set_conversation_status(&self, id: i64, status: &str, now: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE conversations SET status=?1, updated_at=?2 WHERE id=?3",
+            params![status, now, id],
+        )?;
+        Ok(())
+    }
+
+    /// Where a resumed conversation now runs.
+    pub fn set_conversation_workspace(&self, id: i64, workspace_id: Option<i64>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE conversations SET workspace_id=?1 WHERE id=?2",
+            params![workspace_id, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_conversation(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM conversations WHERE id=?1", [id])?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_terminals_join_the_end_of_their_new_workspace() {
+        let store = Store::in_memory().unwrap();
+        let from = store.add_workspace("From").unwrap().id;
+        let to = store.add_workspace("To").unwrap().id;
+        let home = Path::new("/tmp");
+        let moving = store.add_terminal(from, home, Some("api")).unwrap().id;
+        store.add_terminal(to, home, None).unwrap();
+        store.move_terminal(moving, to).unwrap();
+        assert!(store.terminals(from).unwrap().is_empty());
+        let moved = store.terminals(to).unwrap();
+        assert_eq!(moved.len(), 2);
+        assert_eq!(
+            (moved[1].id, moved[1].name.as_deref()),
+            (moving, Some("api"))
+        );
+        assert!(store.move_terminal(9_999, to).is_err());
+    }
+
+    #[test]
+    fn conversations_persist_newest_first_and_validate_sessions() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = temp.path().join("telar.db");
+        let cwd = temp.path().join("repo");
+        let (first, second) = {
+            let store = Store::open(&db).unwrap();
+            let new = |title: &str, agent: &str, ws, session: &str, status: &str, at| {
+                ConversationRecord {
+                    id: 0,
+                    title: title.into(),
+                    agent_id: agent.into(),
+                    workspace_id: ws,
+                    cwd: cwd.clone(),
+                    session_id: Some(session.into()),
+                    status: status.into(),
+                    updated_at: at,
+                }
+            };
+            let first = store
+                .add_conversation(&new("Plan", "claude", Some(3), "abc", "running", 10))
+                .unwrap();
+            let second = store
+                .add_conversation(&new("Debug", "codex", None, "bad\nid", "idle", 20))
+                .unwrap();
+            assert_eq!(second.session_id, None);
+            assert!(!store.set_conversation_session(second.id, "", 21).unwrap());
+            assert!(
+                store
+                    .set_conversation_session(second.id, "s-2", 22)
+                    .unwrap()
+            );
+            store.set_conversation_status(first.id, "done", 30).unwrap();
+            (first.id, second.id)
+        };
+        let store = Store::open(&db).unwrap();
+        let all = store.conversations(10).unwrap();
+        assert_eq!(
+            all.iter().map(|c| c.id).collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert_eq!(all[0].status, "done");
+        assert_eq!(all[0].workspace_id, Some(3));
+        assert_eq!(all[1].session_id.as_deref(), Some("s-2"));
+        assert_eq!(all[1].cwd, cwd);
+        store.delete_conversation(first).unwrap();
+        assert_eq!(store.conversations(10).unwrap().len(), 1);
+    }
 
     #[test]
     fn project_references_survive_restart_and_workspace_close_but_not_delete() {

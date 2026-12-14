@@ -374,6 +374,14 @@ pub mod svg {
     pub const ROTATE_CW: &str = "icons/rotate-cw.svg";
     pub const SQUARE: &str = "icons/square.svg";
     pub const COFFEE: &str = "icons/coffee.svg";
+    pub const HOUSE: &str = "icons/house.svg";
+    pub const ARROW_UP: &str = "icons/arrow-up.svg";
+    pub const CHECK: &str = "icons/check.svg";
+    pub const MESSAGE_SQUARE: &str = "icons/message-square.svg";
+    // Agent logos (Claude, Codex, OpenCode), filled shapes tinted at render time.
+    pub const CLAUDE: &str = "icons/claude.svg";
+    pub const CODEX: &str = "icons/codex.svg";
+    pub const OPENCODE: &str = "icons/opencode.svg";
 }
 
 #[cfg(test)]

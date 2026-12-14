@@ -3,7 +3,7 @@
 //! Every choice applies at once and is saved; the tour can be skipped.
 use super::*;
 use gpui::FocusHandle;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use telarterm_hooks::install::{self, Agent as HookAgent, Status};
 use telarterm_term::blocks::Style as BlockStyle;
 
@@ -83,37 +83,7 @@ fn hook_agent_id(agent: HookAgent) -> &'static str {
     }
 }
 
-/// The first of `names` that is an executable file in one of `dirs`.
-pub(crate) fn find_binary(names: &[String], dirs: &[PathBuf]) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    names.iter().find_map(|name| {
-        dirs.iter().map(|dir| dir.join(name)).find(|path| {
-            std::fs::metadata(path)
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-    })
-}
-
-/// Folders agents are usually installed in, beyond the shell's PATH.
-fn usual_dirs(home: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
-    if let Some(home) = home {
-        for dir in [
-            ".local/bin",
-            ".claude/local",
-            ".bun/bin",
-            ".npm-global/bin",
-            ".opencode/bin",
-            ".cargo/bin",
-        ] {
-            dirs.push(home.join(dir));
-        }
-    }
-    dirs
-}
+pub(crate) use telarterm_agents::launch::{find_binary, usual_dirs};
 
 impl Telar {
     /// Shows the tour once, on the first launch that has not finished it.
@@ -199,9 +169,9 @@ impl Telar {
         }
     }
 
-    /// Agents from the registry whose program is on the shell's PATH (as
-    /// the terminals report it), Telar's own PATH or a usual install folder.
-    fn installed_agents(&mut self) -> Vec<FoundAgent> {
+    /// Folders to look for agent programs in: the shell's PATH (as the
+    /// terminals report it), Telar's own PATH and the usual install folders.
+    pub(crate) fn agent_search_dirs(&mut self) -> Vec<PathBuf> {
         let ids: Vec<i64> = self.terms.keys().copied().collect();
         let mut dirs: Vec<PathBuf> = Vec::new();
         for id in ids {
@@ -213,6 +183,12 @@ impl Telar {
         dirs.extend(usual_dirs(dirs::home_dir().as_deref()));
         let mut seen = std::collections::HashSet::new();
         dirs.retain(|dir| seen.insert(dir.clone()));
+        dirs
+    }
+
+    /// Agents from the registry whose program is in [`Self::agent_search_dirs`].
+    fn installed_agents(&mut self) -> Vec<FoundAgent> {
+        let dirs = self.agent_search_dirs();
         self.registry
             .agents
             .iter()
@@ -902,25 +878,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_only_executable_agent_binaries() {
-        use std::os::unix::fs::PermissionsExt;
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
-        let script = b.path().join("codex");
-        std::fs::write(&script, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let plain = a.path().join("claude");
-        std::fs::write(&plain, "not executable").unwrap();
-        let dirs = vec![a.path().to_path_buf(), b.path().to_path_buf()];
-        let names = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(find_binary(&names(&["claude"]), &dirs), None);
-        assert_eq!(find_binary(&names(&["cc", "codex"]), &dirs), Some(script));
-        // A folder named like the agent is not a program.
-        std::fs::create_dir(a.path().join("opencode")).unwrap();
-        assert_eq!(find_binary(&names(&["opencode"]), &dirs), None);
-    }
-
-    #[test]
     fn steps_run_in_order_and_plugins_map_to_registry_ids() {
         assert_eq!(
             Step::ALL.map(Step::index),
@@ -931,7 +888,7 @@ mod tests {
             HookAgent::ALL.map(hook_agent_id),
             ["claude", "codex", "opencode"]
         );
-        let dirs = usual_dirs(Some(Path::new("/Users/me")));
+        let dirs = usual_dirs(Some(std::path::Path::new("/Users/me")));
         assert!(dirs.contains(&PathBuf::from("/Users/me/.local/bin")));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
     }

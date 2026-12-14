@@ -265,6 +265,7 @@ impl Telar {
                     cx.listener(move |this, _, _, cx| this.set_tabs_grouped(!grouped, cx)),
                 ),
             )
+            .child(self.render_home_tab(cx))
             .child(
                 div()
                     .id("ws-tabs")

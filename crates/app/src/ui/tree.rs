@@ -410,6 +410,7 @@ impl Telar {
         let menu_repo = (group.kind == GroupKind::Primary)
             .then(|| group.repo.clone())
             .flatten();
+        let move_ids: Vec<i64> = group.sessions.clone();
         let id_key = SharedString::from(format!("group:{}", group.path.display()));
         div()
             .id(id_key)
@@ -509,21 +510,39 @@ impl Telar {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                    let Some(repo) = menu_repo.clone() else {
-                        return;
-                    };
                     cx.stop_propagation();
-                    let mut items = vec![(
-                        "New worktree…".to_string(),
-                        worktrees::TreeAction::New(repo.clone()),
-                    )];
-                    items.extend(this.closed_worktrees_of(&repo).into_iter().map(
-                        |(path, label)| {
+                    let mut items = Vec::new();
+                    if let Some(repo) = menu_repo.clone() {
+                        items.push((
+                            "New worktree…".to_string(),
+                            worktrees::TreeAction::New(repo.clone()),
+                        ));
+                        items.extend(this.closed_worktrees_of(&repo).into_iter().map(
+                            |(path, label)| {
+                                (
+                                    format!("Open worktree {label}"),
+                                    worktrees::TreeAction::Open(path),
+                                )
+                            },
+                        ));
+                    }
+                    // Move the row's terminals (one, or all sessions of a folder).
+                    let what = if move_ids.len() == 1 {
+                        "Move to".to_string()
+                    } else {
+                        format!("Move {} sessions to", move_ids.len())
+                    };
+                    items.extend(this.move_menu_items(&move_ids).into_iter().map(
+                        |(name, dest)| {
                             (
-                                format!("Open worktree {label}"),
-                                worktrees::TreeAction::Open(path),
+                                format!("{what} «{name}»"),
+                                worktrees::TreeAction::Move(move_ids.clone(), dest),
                             )
                         },
+                    ));
+                    items.push((
+                        format!("{what} a new workspace"),
+                        worktrees::TreeAction::MoveToNew(move_ids.clone()),
                     ));
                     this.open_tree_menu(ev.position, items, cx);
                 }),
