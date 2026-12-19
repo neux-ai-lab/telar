@@ -169,12 +169,13 @@ impl Telar {
     }
 
     fn render_awake_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let item = |id: &'static str, label: &'static str, hint: &'static str, checked: bool| {
+        let item = |id: &'static str, label: &'static str, checked: bool| {
             div()
                 .id(id)
                 .flex()
-                .items_start()
-                .gap(px(8.))
+                .items_center()
+                .gap(px(6.))
+                .whitespace_nowrap()
                 .px(px(9.))
                 .py(px(6.))
                 .rounded(px(5.))
@@ -187,14 +188,7 @@ impl Telar {
                         .text_color(c(ui::orange()))
                         .child(if checked { "✓" } else { "" }),
                 )
-                .child(
-                    div().flex().flex_col().gap(px(2.)).child(label).child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(c(ui::muted()))
-                            .child(hint),
-                    ),
-                )
+                .child(label)
         };
         // Anchored to the control's bottom-right corner, opening leftwards.
         div().absolute().top(relative(1.)).right_0().child(
@@ -207,7 +201,6 @@ impl Telar {
                         div()
                             .id("keep-awake-menu")
                             .occlude()
-                            .w(px(290.))
                             .flex()
                             .flex_col()
                             .gap(px(2.))
@@ -227,8 +220,7 @@ impl Telar {
                             .child(
                                 item(
                                     "keep-awake-auto-off",
-                                    "Turn off when agents stop working",
-                                    "Once every agent has finished or is waiting for input",
+                                    "Auto-off when agents finish",
                                     self.awake.auto_off,
                                 )
                                 .on_click(
@@ -238,8 +230,7 @@ impl Telar {
                             .child(
                                 item(
                                     "waiting-sound",
-                                    "Play a sound when an agent needs input",
-                                    "Works whether or not the screen is kept awake",
+                                    "Sound when an agent needs you",
                                     self.awake.waiting_sound,
                                 )
                                 .on_click(
