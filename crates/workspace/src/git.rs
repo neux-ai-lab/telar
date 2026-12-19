@@ -133,6 +133,71 @@ fn parse_worktree_nul(out: &[u8]) -> Vec<Worktree> {
     list
 }
 
+/// One path with uncommitted changes, as `git status --porcelain=v1 -z` reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStatus {
+    /// Relative to the working copy's top level, as git prints it.
+    pub path: PathBuf,
+    /// Staged state (git's first column); `' '` when the change is unstaged.
+    pub index: char,
+    /// Working-tree state (git's second column); `' '` when the index matches.
+    pub worktree: char,
+    /// Where a renamed or copied file came from.
+    pub original: Option<PathBuf>,
+}
+
+impl FileStatus {
+    pub fn is_untracked(&self) -> bool {
+        self.index == '?' || self.worktree == '?'
+    }
+    /// Single letter for the file's state, preferring the working tree over the
+    /// index: what the user would lose, not what is already staged.
+    pub fn letter(&self) -> char {
+        match (self.index, self.worktree) {
+            ('?', _) | (_, '?') => '?',
+            (_, 'M') | (_, 'T') => 'M',
+            (_, 'D') => 'D',
+            (_, 'A') => 'A',
+            (index, _) if index != ' ' => index,
+            (_, worktree) => worktree,
+        }
+    }
+}
+
+/// At most this many changed paths are reported; a repo in a worse state than
+/// that is not reviewable file by file anyway.
+pub const MAX_CHANGED: usize = 1_000;
+
+fn parse_status_nul(out: &[u8]) -> Vec<FileStatus> {
+    use std::os::unix::ffi::OsStringExt;
+    let path_of = |bytes: &[u8]| PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()));
+    let mut list = Vec::new();
+    let mut fields = out.split(|byte| *byte == 0).filter(|f| !f.is_empty());
+    while let Some(field) = fields.next() {
+        // `XY <path>`: two state columns, a space, then the path.
+        let Some((state, path)) = field.split_at_checked(3) else {
+            continue;
+        };
+        if state[2] != b' ' {
+            continue;
+        }
+        let (index, worktree) = (state[0] as char, state[1] as char);
+        // A rename or copy is followed by its source path in the next field.
+        let original = matches!(index, 'R' | 'C') || matches!(worktree, 'R' | 'C');
+        let original = original.then(|| fields.next().map(path_of)).flatten();
+        list.push(FileStatus {
+            path: path_of(path),
+            index,
+            worktree,
+            original,
+        });
+        if list.len() == MAX_CHANGED {
+            break;
+        }
+    }
+    list
+}
+
 pub fn current_branch(dir: &Path) -> Option<String> {
     Client::default().current_branch(dir)
 }
@@ -282,8 +347,45 @@ impl Client {
         }
         Ok(path)
     }
+    /// Every path with uncommitted changes in a working copy, tracked or not.
+    /// Untracked directories stay collapsed (git's `normal` mode), so a fresh
+    /// folder is one row instead of thousands.
+    pub fn status(&self, dir: &Path) -> Result<Vec<FileStatus>> {
+        let out = self.output(
+            dir,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=normal",
+                "--no-column",
+            ],
+        )?;
+        Ok(parse_status_nul(&out))
+    }
     /// Files with uncommitted changes (tracked or untracked) in a working copy.
     /// Read-only: Telar never removes worktrees, branches or their folders.
+    /// Unified diff of one file against `HEAD`, so both staged and unstaged
+    /// changes show up. `Ok(None)` means Git has nothing to compare: the file
+    /// is untracked, and the caller knows its content already.
+    pub fn diff_file(&self, dir: &Path, path: &Path) -> Result<Option<String>> {
+        let mut command = Command::new("git");
+        command
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--unified=3",
+                "HEAD",
+                "--",
+            ])
+            .arg(path);
+        let out = String::from_utf8_lossy(&self.execute(&mut command)?).into_owned();
+        Ok((!out.trim().is_empty()).then_some(out))
+    }
+
     pub fn uncommitted(&self, dir: &Path) -> Result<usize> {
         Ok(self
             .git(dir, &["status", "--porcelain"])?
@@ -315,6 +417,37 @@ mod tests {
         assert_eq!(trees.len(), 1);
         assert_eq!(trees[0].path.as_os_str().as_bytes(), b"/tmp/a\n\"b\xff");
         assert_eq!(trees[0].branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn status_reads_states_renames_and_non_utf8_paths() {
+        use std::os::unix::ffi::OsStrExt;
+        let out = b" M src/app.rs\0A  src/new.rs\0?? notes/\0R  dst.rs\0src.rs\0 D gone.rs\0UU both.rs\0?? wei\xffrd.rs\0";
+        let files = parse_status_nul(out);
+        assert_eq!(files.len(), 7);
+        assert_eq!(files[0].path, PathBuf::from("src/app.rs"));
+        assert_eq!((files[0].index, files[0].worktree), (' ', 'M'));
+        assert_eq!(files[0].letter(), 'M');
+        assert_eq!(files[1].letter(), 'A');
+        assert!(!files[1].is_untracked());
+        assert!(files[2].is_untracked() && files[2].letter() == '?');
+        assert_eq!(files[3].original, Some(PathBuf::from("src.rs")));
+        assert_eq!(files[3].letter(), 'R');
+        assert_eq!(files[4].letter(), 'D');
+        assert_eq!(files[5].letter(), 'U');
+        assert_eq!(files[6].path.as_os_str().as_bytes(), b"wei\xffrd.rs");
+    }
+
+    #[test]
+    fn status_ignores_malformed_records_and_caps_the_list() {
+        assert!(parse_status_nul(b"\0").is_empty());
+        assert!(parse_status_nul(b"M\0").is_empty());
+        // No space after the two state columns: not a status record.
+        assert!(parse_status_nul(b"MMsrc.rs\0").is_empty());
+        let many: Vec<u8> = (0..MAX_CHANGED + 10)
+            .flat_map(|i| format!(" M f{i}\0").into_bytes())
+            .collect();
+        assert_eq!(parse_status_nul(&many).len(), MAX_CHANGED);
     }
 
     #[test]

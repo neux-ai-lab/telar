@@ -2,6 +2,7 @@ mod app;
 mod app_icon;
 mod assets;
 mod attention;
+mod editor;
 mod input;
 mod keep_awake;
 mod monitor;
@@ -96,6 +97,7 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-alt-a", ToggleDashboard, None),
                 KeyBinding::new("cmd-shift-e", OpenInZed, None),
                 KeyBinding::new("cmd-shift-i", ToggleRawInput, None),
+                KeyBinding::new("cmd-j", ToggleEditor, None),
             ]);
             // Fallback when no Telar window handles Quit (see `Telar::request_quit`).
             cx.on_action(|_: &Quit, cx| cx.quit());

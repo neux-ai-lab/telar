@@ -4,6 +4,8 @@ mod appearance;
 pub(crate) mod attachments;
 pub(crate) mod background;
 pub mod completion;
+pub(crate) mod editor;
+pub(crate) mod files;
 pub(crate) mod home;
 pub(crate) mod inbox;
 mod operations;
@@ -53,6 +55,7 @@ actions!(
         ToggleDashboard,
         OpenInZed,
         ToggleRawInput,
+        ToggleEditor,
         Quit,
     ]
 );
@@ -201,6 +204,9 @@ pub struct Telar {
     pub(crate) awake: crate::keep_awake::Awake,
     /// Agent needs-you inbox and whether the right panel shows it.
     pub inbox: inbox::InboxState,
+    /// The Files panel: changed paths and the working copy's tree.
+    pub(crate) files: files::FilesState,
+    pub(crate) editor: editor::EditorUi,
     pub show_commands: bool,
     pub show_workspace_menu: bool,
     /// Top bar: one tab per workspace (false) or a single grouped selector (true).
@@ -541,6 +547,8 @@ impl Telar {
             show_inspector,
             awake,
             inbox,
+            files: files::FilesState::default(),
+            editor: editor::EditorUi::default(),
             show_commands: false,
             show_workspace_menu: false,
             tabs_grouped,

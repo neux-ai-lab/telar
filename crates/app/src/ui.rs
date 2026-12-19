@@ -18,6 +18,8 @@ mod workspaces;
 mod chrome;
 mod completions;
 pub(crate) mod dashboard;
+mod editor;
+mod files;
 mod home;
 mod inbox;
 mod inspector;
@@ -320,6 +322,9 @@ impl Render for Telar {
         self.remember_visible_sidebar_rows();
         // Home replaces the workspace body: skip building it (panes, composer
         // and its completions) while Home is open.
+        // The editor replaces the panes and the composer, and is built before the
+        // body because it needs the whole state, not just the workspace.
+        let editor = self.editor_open().then(|| self.render_editor(cx));
         let main = (!self.home_open()).then(|| match self.active_ws() {
             Some(ws) => div()
                 .flex_1()
@@ -330,12 +335,16 @@ impl Render for Telar {
                 .overflow_hidden()
                 .children(self.render_port_notice(ws, cx))
                 .children(self.render_banner(cx))
-                .child(self.render_panes(ws, cx))
-                .when(self.program_owns_active(ws), |d| {
-                    d.child(self.render_process_status(ws, cx))
-                })
-                .when(!self.program_owns_active(ws), |d| {
-                    d.child(self.render_composer(ws, window, cx))
+                .map(|d| match editor {
+                    Some(editor) => d.child(editor),
+                    None => d
+                        .child(self.render_panes(ws, cx))
+                        .when(self.program_owns_active(ws), |d| {
+                            d.child(self.render_process_status(ws, cx))
+                        })
+                        .when(!self.program_owns_active(ws), |d| {
+                            d.child(self.render_composer(ws, window, cx))
+                        }),
                 }),
             None => div()
                 .flex_1()
@@ -480,6 +489,11 @@ impl Render for Telar {
             .on_action(cx.listener(|this, _: &OpenInZed, _, cx| {
                 if this.settings_panel.is_none() {
                     this.open_active_in_zed(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleEditor, _, cx| {
+                if this.settings_panel.is_none() {
+                    this.toggle_editor(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleRawInput, window, cx| {

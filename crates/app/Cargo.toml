@@ -25,6 +25,8 @@ telarterm-agents = { path = "../agents" }
 telarterm-hooks = { path = "../hooks" }
 telarterm-workspace = { path = "../workspace" }
 telarterm-complete = { path = "../complete" }
+telarterm-syntax = { path = "../syntax" }
+ignore = "0.4"
 serde-saphyr = { version = "2.2.0", default-features = false, features = ["deserialize"] }
 serde.workspace = true
 serde_json.workspace = true

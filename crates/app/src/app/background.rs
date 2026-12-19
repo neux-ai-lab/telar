@@ -225,6 +225,10 @@ impl Telar {
         }
         self.refresh_project_runtimes(cx);
         self.refresh_repos(false, cx);
+        // Only while the panel shows them: no Git process for a hidden list.
+        if self.files.open {
+            self.refresh_changes(false, cx);
+        }
         self.save_layouts();
         self.attention
             .dedup

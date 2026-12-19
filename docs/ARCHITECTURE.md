@@ -1,6 +1,6 @@
 # Telar architecture
 
-Telar is an eight-package, macOS-native application. Keep package boundaries for dependency/lifecycle isolation; use modules, not more crates, for cohesive UI concerns.
+Telar is a nine-package, macOS-native application. Keep package boundaries for dependency/lifecycle isolation; use modules, not more crates, for cohesive UI concerns.
 
 ```text
 app (GPUI orchestration + presentation)
@@ -8,6 +8,7 @@ app (GPUI orchestration + presentation)
  ├─ term ── config             real PTY, emulator, bounded event bridge, rendering, shell integration
  ├─ workspace ── sys           SQLite persistence, cancellable Git commands
  ├─ agents ── sys              registry and per-terminal agent state machine
+ ├─ syntax                    tree-sitter highlight spans for the file viewer (no UI)
  ├─ hooks                     private capability-bearing Unix transport + installer
  └─ config / sys              appearance and native process inspection
 ```
@@ -23,6 +24,7 @@ app (GPUI orchestration + presentation)
 | `ui::*` | Native presentation from live state. No simulated agent activity. Global errors stay visible even when the sidebar is hidden. External launches hand off to bounded subprocess execution. |
 | `HookServer` | Owns worker, private socket inode and advisory lock. Cancels/joins before unlinking only its own socket. Lock file stays linked to prevent split-lock races. |
 | PTY backend / event bridge | Alacritty owns emulator output. Listener callbacks never wait for UI capacity while holding the grid lock; redraw/title/bell coalesce, lifecycle exit is reserved, excess control requests are explicitly counted. |
+| `syntax::highlights` | Pure and thread-local. One tree-sitter parser and compiled highlight query per language, loaded on first use; a grammar or query that fails to load leaves text unpainted instead of failing the read. Spans come back sorted and non-overlapping, narrowest-first where captures overlap. The app calls it once per file on the background executor, never per frame. |
 | `complete::Engine` | Pure and thread-safe. Parses once per keystroke, runs `Instant` providers inline and hands `Async` providers (files, Carapace, agent sessions) to the app, which runs them on the background executor. Every edit is a new generation: the previous `Cancellation` is cancelled (killing a running Carapace child) and stale results are dropped. |
 | `app::completion` | Composer glue: per-terminal `ShellContext`, ghost text/highlight decorations, the Tab menu, ↑/↓ history browsing and history persistence. Cleared when the target terminal changes or a program takes over the PTY. |
 | Shell integration (`term::shell_integration`) | zsh (`ZDOTDIR`), bash (`--init-file`, emulating login startup) and fish (`--init-command`) get a prompt hook that rewrites `<data>/sessions/<id>.state` (0600 in a 0700 dir) with builtins only: shell, cwd, PATH, aliases, exported variable **names** and last exit status. Never values or the hook capability. Applies to the login shell or a configured zsh/bash/fish `command`; other programs run untouched. Opt out via the palette (`shell_integration=false`). State files are removed when terminals close and pruned at startup. The hook also wraps the prompt in an OSC 8 link, `telar://prompt`, with the previous command's exit status, duration and cwd (right prompts get `telar://rprompt`). |

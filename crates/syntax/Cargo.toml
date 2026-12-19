@@ -1,0 +1,16 @@
+[package]
+name = "telarterm-syntax"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Syntax highlighting spans for Telar's file viewer (no UI)."
+
+[dependencies]
+tree-sitter = "0.25"
+tree-sitter-bash = "0.25"
+tree-sitter-javascript = "0.25"
+tree-sitter-json = "0.24"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+streaming-iterator = "0.1"

@@ -551,6 +551,12 @@ impl Telar {
         let grid = id
             .and_then(|id| self.terms.get(&id))
             .map(|e| e.view.read(cx).backend.size());
+        // Only while the editor is up: the line and language belong to a file.
+        let editor = self
+            .editor_open()
+            .then(|| self.editor.state.active_file())
+            .flatten()
+            .map(|file| (file.cursor + 1, file.language, file.lossy));
         div()
             .h(px(28.))
             .bg(theme::surface(ui::glass()))
@@ -615,6 +621,11 @@ impl Telar {
             })
             .when_some(grid, |d, grid| {
                 d.child(format!("{}×{}", grid.cols, grid.rows))
+            })
+            .when_some(editor, |d, (line, language, lossy)| {
+                d.child(format!("Ln {line}, Col 1"))
+                    .child(language)
+                    .child(if lossy { "UTF-8 (lossy)" } else { "UTF-8" })
             })
             .child("GPUI · Metal")
             .child(env!("CARGO_PKG_VERSION"))

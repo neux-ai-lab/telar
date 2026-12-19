@@ -111,8 +111,11 @@ impl Telar {
             .gap_4()
             .px_2()
             .py_3()
-            .overflow_y_scroll()
-            .track_scroll(&self.reorder.sidebar)
+            // In Files mode the virtualized list scrolls itself, and it needs a
+            // bounded height to do it: a scrolling parent would give it none.
+            .when(!self.files.open, |d| {
+                d.overflow_y_scroll().track_scroll(&self.reorder.sidebar)
+            })
             .bg(theme::panel_surface())
             .border_r_1()
             .border_color(ui::divider());
@@ -127,9 +130,12 @@ impl Telar {
         };
         panel
             .child(self.render_ws_header(ws, cx))
-            .child(self.render_tree(ws, cx))
-            // Agents and ports stay pinned to the bottom of the panel, ports last.
-            .child(div().flex_1())
+            .child(self.render_sidebar_tabs(cx))
+            .when(self.files.open, |d| d.child(self.render_files(cx)))
+            .when(!self.files.open, |d| {
+                // Agents and ports stay pinned to the bottom of the panel.
+                d.child(self.render_tree(ws, cx)).child(div().flex_1())
+            })
             .child(self.render_agents(ws, cx))
             .child(self.render_ports(ws, cx))
     }
