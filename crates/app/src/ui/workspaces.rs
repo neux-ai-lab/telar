@@ -167,6 +167,7 @@ impl Telar {
         let id = ws.rec.id;
         let row = div()
             .id(("ws-tab", id as u64))
+            .relative()
             .flex()
             .flex_shrink_0()
             .items_center()
@@ -187,7 +188,15 @@ impl Telar {
             .child(div().whitespace_nowrap().child(ws.rec.name.clone()))
             .children(self.ws_attention(ws))
             .child(
-                icon_button(("ws-tab-close", id as u64), icons::X, 18.)
+                // Over the tab's end, not beside the name: the tab is as wide as
+                // its content, and its opaque fill hides the text under it.
+                icon_button_shape(("ws-tab-close", id as u64), icons::X, 18.)
+                    .absolute()
+                    .top(px(6.))
+                    .right(px(6.))
+                    .cursor_pointer()
+                    .bg(theme::raised_solid())
+                    .hover(|s| s.bg(theme::raised_solid().blend(theme::glass(0.16))))
                     .opacity(0.)
                     .group_hover("workspace-tab", |style| style.opacity(1.))
                     .focusable()
