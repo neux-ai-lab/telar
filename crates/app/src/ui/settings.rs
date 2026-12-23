@@ -476,11 +476,7 @@ impl Telar {
             )
             .when(!self.appearance.focus_mode, |d| {
                 d.child(
-                    setting_label(
-                        "Git changes",
-                        "Lists edited files under each folder in the sidebar",
-                    )
-                    .child(
+                    setting_label("Git changes", "Lists edited files under each folder").child(
                         on_off("show-changes", self.appearance.show_changes)
                             .activate(cx, |this, _, cx| this.toggle_show_changes(cx)),
                     ),

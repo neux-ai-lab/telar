@@ -16,6 +16,7 @@ mod tab_fit;
 mod test_window;
 mod toasts;
 mod tree;
+mod view_preview;
 pub(crate) mod workspace_menu;
 mod workspaces;
 

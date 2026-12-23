@@ -814,9 +814,9 @@ impl Telar {
             .into_any_element()
     }
 
-    /// Everything or focus, side by side with what each one shows.
+    /// Everything or focus, side by side with a miniature of each.
     fn onboarding_mode_step(&self, cx: &mut Context<Self>) -> AnyElement {
-        let card = |id: &'static str, focus: bool, title: &'static str, lines: &[&'static str]| {
+        let card = |id: &'static str, focus: bool, title: &'static str, detail: &'static str| {
             let on = self.appearance.focus_mode == focus;
             div()
                 .id(id)
@@ -825,7 +825,7 @@ impl Telar {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_4()
+                .p_3()
                 .rounded(px(10.))
                 .border_1()
                 .border_color(if on {
@@ -836,6 +836,7 @@ impl Telar {
                 .when(on, |d| d.bg(c(ui::blue()).opacity(0.16)))
                 .cursor_pointer()
                 .hover(|d| d.bg(theme::glass(0.08)))
+                .child(view_preview::view_preview(focus))
                 .child(
                     div()
                         .flex()
@@ -845,10 +846,11 @@ impl Telar {
                         .child(title)
                         .when(on, |d| d.child(icon(icons::CHECK, 14., c(ui::blue())))),
                 )
-                .children(
-                    lines
-                        .iter()
-                        .map(|line| div().text_sm().text_color(c(ui::muted())).child(*line)),
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(c(ui::muted()))
+                        .child(detail),
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.set_focus_mode(focus, window, cx)
@@ -861,17 +863,13 @@ impl Telar {
                 "tour-mode-full",
                 false,
                 "Everything",
-                &[
-                    "Terminals and agents",
-                    "File tree and file viewer",
-                    "Git changes in the sidebar",
-                ],
+                "Terminals, agents, files and Git changes",
             ))
             .child(card(
                 "tour-mode-focus",
                 true,
                 "Focus",
-                &["Terminals and agents", "Nothing else on screen"],
+                "Terminals and agents",
             ))
             .into_any_element()
     }
