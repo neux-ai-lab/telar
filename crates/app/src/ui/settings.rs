@@ -469,18 +469,18 @@ impl Telar {
                     )
             })
             .child(
-                setting_label(
-                    "Simple mode",
-                    "Only terminals and agents: no files or changes",
-                )
-                .child(
-                    on_off("simple-mode", self.appearance.simple_mode)
-                        .activate(cx, |this, window, cx| this.toggle_simple_mode(window, cx)),
+                setting_label("Focus mode", "Hides files, Git changes and the file viewer").child(
+                    on_off("focus-mode", self.appearance.focus_mode)
+                        .activate(cx, |this, window, cx| this.toggle_focus_mode(window, cx)),
                 ),
             )
-            .when(!self.appearance.simple_mode, |d| {
+            .when(!self.appearance.focus_mode, |d| {
                 d.child(
-                    setting_label("Changed files in the sidebar", "").child(
+                    setting_label(
+                        "Git changes",
+                        "Lists edited files under each folder in the sidebar",
+                    )
+                    .child(
                         on_off("show-changes", self.appearance.show_changes)
                             .activate(cx, |this, _, cx| this.toggle_show_changes(cx)),
                     ),

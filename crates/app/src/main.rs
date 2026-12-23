@@ -392,6 +392,7 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                 println!("appearance id={} bg=#{:06x} settings_open={}", t.appearance.active, t.config.background.hex(), t.settings_panel.is_some());
                 println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text().is_empty());
                 println!("dashboard_open={}", t.dashboard_open());
+                println!("onboarding={:?}", t.onboarding.as_ref().map(|o| o.step_names()));
                 println!("panel={:?} root={:?} show_changes={}", t.panel_tab, t.files.root, t.appearance.show_changes);
                 for row in t.files.rows.iter().take(12) {
                     println!("file_row {row:?}");

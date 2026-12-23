@@ -29,7 +29,7 @@ enum Cmd {
     GoToPort(PortInfo),
     InstallHooks,
     ToggleRawInput,
-    ToggleSimpleMode,
+    ToggleFocusMode,
     ToggleShellIntegration,
     Onboarding,
 }
@@ -388,14 +388,14 @@ impl Telar {
                     Cmd::ToggleRawInput,
                 ),
                 e(
-                    if self.appearance.simple_mode {
-                        "Turn off simple mode"
+                    if self.appearance.focus_mode {
+                        "Turn off focus mode"
                     } else {
-                        "Turn on simple mode (hide files and changes)"
+                        "Turn on focus mode (hide files and Git changes)"
                     },
                     "View",
                     "",
-                    Cmd::ToggleSimpleMode,
+                    Cmd::ToggleFocusMode,
                 ),
             ]);
             for repo in self.ws_repos(ws) {
@@ -616,7 +616,7 @@ impl Telar {
             }
             Cmd::InstallHooks => self.install_hooks(window, cx),
             Cmd::ToggleRawInput => self.toggle_raw_input(window, cx),
-            Cmd::ToggleSimpleMode => self.toggle_simple_mode(window, cx),
+            Cmd::ToggleFocusMode => self.toggle_focus_mode(window, cx),
             Cmd::ToggleShellIntegration => {
                 let enable = self.store.get("shell_integration").as_deref() == Some("false");
                 let saved = self

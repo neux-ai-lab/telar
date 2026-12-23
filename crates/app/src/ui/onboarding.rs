@@ -1,6 +1,9 @@
 //! First-run tour: pick a theme and a command block style, color the coding
 //! agents found on this Mac and install Telar's plugins (hooks) for them.
 //! Every choice applies at once and is saved; the tour can be skipped.
+//!
+//! It also announces new features: a step with a `feature` key opens by itself,
+//! alone, for whoever finished the tour before that step existed.
 use super::*;
 use gpui::FocusHandle;
 use std::path::PathBuf;
@@ -11,21 +14,49 @@ use telarterm_term::blocks::Style as BlockStyle;
 pub(crate) enum Step {
     Theme,
     Blocks,
+    Mode,
     Agents,
     Plugins,
 }
 
 impl Step {
-    const ALL: [Step; 4] = [Step::Theme, Step::Blocks, Step::Agents, Step::Plugins];
+    const ALL: [Step; 5] = [
+        Step::Theme,
+        Step::Blocks,
+        Step::Mode,
+        Step::Agents,
+        Step::Plugins,
+    ];
 
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    /// Set on the step of a feature added after the first release of the tour,
+    /// for existing users to be asked about it once. The key is saved: never
+    /// change or reuse one. To announce a feature, add its step with a new key.
+    fn feature(self) -> Option<&'static str> {
+        match self {
+            Step::Mode => Some("focus-mode"),
+            Step::Theme | Step::Blocks | Step::Agents | Step::Plugins => None,
+        }
+    }
+
+    /// Steps to open at launch: the whole tour the first time, later only the
+    /// features this user has not been asked about.
+    fn due(prefs: &crate::settings::Preferences) -> Vec<Step> {
+        Self::ALL
+            .into_iter()
+            .filter(|step| {
+                !prefs.onboarded
+                    || step
+                        .feature()
+                        .is_some_and(|key| !prefs.seen_features.contains(key))
+            })
+            .collect()
     }
 
     fn title(self) -> &'static str {
         match self {
             Step::Theme => "Pick a theme",
             Step::Blocks => "Command blocks",
+            Step::Mode => "Choose your view",
             Step::Agents => "Your coding agents",
             Step::Plugins => "Install Telar plugins",
         }
@@ -35,6 +66,7 @@ impl Step {
         match self {
             Step::Theme => "Theme",
             Step::Blocks => "Blocks",
+            Step::Mode => "View",
             Step::Agents => "Agents",
             Step::Plugins => "Plugins",
         }
@@ -47,6 +79,9 @@ impl Step {
             }
             Step::Blocks => {
                 "How each finished command is headed. Disabled keeps your shell prompt (Starship, Powerlevel10k…) as is."
+            }
+            Step::Mode => {
+                "How much Telar shows around your terminals. Change it any time in Settings → Focus mode."
             }
             Step::Agents => {
                 "Agents Telar found on this Mac. Give each a color for its tabs and status."
@@ -66,12 +101,42 @@ pub(crate) struct FoundAgent {
     pub binary: PathBuf,
 }
 
+/// Keys of every feature the tour announces.
+pub(crate) fn feature_keys() -> impl Iterator<Item = String> {
+    Step::ALL
+        .into_iter()
+        .filter_map(Step::feature)
+        .map(str::to_string)
+}
+
 pub(crate) struct Onboarding {
+    /// What this run shows, in order: every step, or just the new features.
+    steps: Vec<Step>,
     step: Step,
     focus: FocusHandle,
     agents: Vec<FoundAgent>,
     /// Colors of the default theme, read once (it loads Ghostty's config).
     default_palette: crate::settings::Palette,
+}
+
+impl Onboarding {
+    /// Position of the current step in this run.
+    fn index(&self) -> usize {
+        self.steps
+            .iter()
+            .position(|step| *step == self.step)
+            .unwrap_or(0)
+    }
+
+    /// Steps of this run, for the headless dump.
+    pub(crate) fn step_names(&self) -> Vec<&'static str> {
+        self.steps.iter().map(|step| step.short()).collect()
+    }
+
+    /// Only new features, for someone who already knows Telar.
+    fn is_news(&self) -> bool {
+        self.steps.len() < Step::ALL.len()
+    }
 }
 
 /// Registry ids of the agents Telar has a plugin for.
@@ -86,31 +151,44 @@ fn hook_agent_id(agent: HookAgent) -> &'static str {
 pub(crate) use telarterm_agents::launch::{find_binary, usual_dirs};
 
 impl Telar {
-    /// Shows the tour once, on the first launch that has not finished it.
+    /// Shows the tour on the first launch that has not finished it, and later
+    /// only the steps of features added since.
     pub(super) fn maybe_start_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding_checked {
             return;
         }
         self.onboarding_checked = true;
-        if !self.appearance.onboarded {
-            self.open_onboarding(window, cx);
-        }
+        self.open_steps(Step::due(&self.appearance), window, cx);
     }
 
+    /// The whole tour, from the command palette.
     pub(crate) fn open_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_steps(Step::ALL.to_vec(), window, cx);
+    }
+
+    fn open_steps(&mut self, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = steps.first().copied() else {
+            return;
+        };
         if self.settings_panel.is_some() {
             self.close_settings(window, cx);
         }
         let focus = cx.focus_handle();
         window.focus(&focus);
-        let agents = self.installed_agents();
+        // Looks through folders on disk: only for the steps that list them.
+        let agents = if steps.contains(&Step::Agents) || steps.contains(&Step::Plugins) {
+            self.installed_agents()
+        } else {
+            Vec::new()
+        };
         let default = crate::settings::Preferences {
             active: crate::settings::GHOSTTY.into(),
             ..Default::default()
         }
         .resolve(&self.appearance_baseline, &self.theme_catalog);
         self.onboarding = Some(Onboarding {
-            step: Step::Theme,
+            steps,
+            step,
             focus,
             agents,
             default_palette: crate::settings::Palette::from_config(&default.config),
@@ -119,14 +197,16 @@ impl Telar {
         cx.notify();
     }
 
-    /// Ends the tour (finished or skipped): it does not show again.
+    /// Ends the tour (finished or skipped): neither it nor the features it
+    /// covers show again.
     fn close_onboarding(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.onboarding.take().is_none() {
             return;
         }
-        if !self.appearance.onboarded {
-            let mut prefs = self.appearance.clone();
-            prefs.onboarded = true;
+        let mut prefs = self.appearance.clone();
+        prefs.onboarded = true;
+        prefs.seen_features.extend(feature_keys());
+        if prefs != self.appearance {
             self.save_appearance(prefs, cx);
         }
         self.focus_active_pane(window, cx);
@@ -152,20 +232,20 @@ impl Telar {
     }
 
     fn next_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(step) = self.onboarding.as_ref().map(|t| t.step) else {
+        let Some(tour) = self.onboarding.as_ref() else {
             return;
         };
-        match Step::ALL.get(step.index() + 1) {
-            Some(next) => self.go_to_step(*next, cx),
+        match tour.steps.get(tour.index() + 1).copied() {
+            Some(next) => self.go_to_step(next, cx),
             None => self.close_onboarding(window, cx),
         }
     }
 
     fn previous_step(&mut self, cx: &mut Context<Self>) {
-        if let Some(step) = self.onboarding.as_ref().map(|t| t.step)
-            && let Some(previous) = step.index().checked_sub(1)
+        if let Some(tour) = self.onboarding.as_ref()
+            && let Some(previous) = tour.index().checked_sub(1)
         {
-            self.go_to_step(Step::ALL[previous], cx);
+            self.go_to_step(tour.steps[previous], cx);
         }
     }
 
@@ -381,7 +461,11 @@ impl Telar {
                 let next = (at as isize + delta).rem_euclid(all.len() as isize) as usize;
                 self.choose_onboarding_blocks(all[next], window, cx);
             }
-            _ => return,
+            Step::Mode => {
+                let on = !self.appearance.focus_mode;
+                self.set_focus_mode(on, window, cx);
+            }
+            Step::Agents | Step::Plugins => return,
         }
         cx.stop_propagation();
     }
@@ -397,19 +481,19 @@ impl Telar {
             window.focus(&tour.focus);
         }
         let step = tour.step;
-        let last = step == Step::Plugins;
+        let at = tour.index();
+        let last = at + 1 == tour.steps.len();
+        let single = tour.steps.len() == 1;
         let body = match step {
             Step::Theme => self.onboarding_theme_step(cx),
             Step::Blocks => self.onboarding_blocks_step(cx),
+            Step::Mode => self.onboarding_mode_step(cx),
             Step::Agents => self.onboarding_agents_step(tour, cx),
             Step::Plugins => self.onboarding_plugins_step(tour, cx),
         };
-        let progress = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .children(Step::ALL.map(|s| {
-                let done = s.index() < step.index();
+        let progress = div().flex().items_center().gap_2().children(
+            tour.steps.iter().copied().enumerate().map(|(i, s)| {
+                let done = i < at;
                 div()
                     .id(SharedString::from(format!("tour-step-{}", s.short())))
                     .flex()
@@ -429,13 +513,14 @@ impl Telar {
                     .child(if done {
                         "✓".to_string()
                     } else {
-                        format!("{}", s.index() + 1)
+                        format!("{}", i + 1)
                     })
                     .child(s.short())
                     .on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.go_to_step(s, cx)),
                     )
-            }));
+            }),
+        );
         Some(
             div()
                 .id("onboarding-backdrop")
@@ -470,13 +555,14 @@ impl Telar {
                                 .flex()
                                 .justify_between()
                                 .items_center()
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(c(ui::muted()))
-                                        .child("WELCOME TO TELAR"),
-                                )
-                                .child(progress),
+                                .child(div().text_size(px(11.)).text_color(c(ui::muted())).child(
+                                    if tour.is_news() {
+                                        "NEW IN TELAR"
+                                    } else {
+                                        "WELCOME TO TELAR"
+                                    },
+                                ))
+                                .when(!single, |d| d.child(progress)),
                         )
                         .child(
                             div()
@@ -512,26 +598,39 @@ impl Telar {
                                         .text_size(px(11.))
                                         .text_color(c(ui::muted()))
                                         .child(match step {
-                                            Step::Theme | Step::Blocks => {
+                                            _ if single => "←→ or Tab change · Enter done",
+                                            Step::Theme | Step::Blocks | Step::Mode => {
                                                 "←→ or Tab change · Enter next · Esc skip"
                                             }
                                             _ => "Enter next · Esc skip",
                                         }),
                                 )
-                                .child(button("tour-skip", "Skip").on_click(cx.listener(
-                                    |this, _, window, cx| this.close_onboarding(window, cx),
-                                )))
-                                .when(step != Step::Theme, |d| {
+                                // One choice, already applied: nothing to skip.
+                                .when(!single, |d| {
+                                    d.child(button("tour-skip", "Skip").on_click(cx.listener(
+                                        |this, _, window, cx| this.close_onboarding(window, cx),
+                                    )))
+                                })
+                                .when(at > 0, |d| {
                                     d.child(button("tour-back", "Back").on_click(
                                         cx.listener(|this, _, _, cx| this.previous_step(cx)),
                                     ))
                                 })
                                 .child(
-                                    button("tour-next", if last { "Finish" } else { "Next" })
-                                        .border_color(c(ui::blue()))
-                                        .on_click(cx.listener(|this, _, window, cx| {
+                                    button(
+                                        "tour-next",
+                                        match (single, last) {
+                                            (true, _) => "Done",
+                                            (_, true) => "Finish",
+                                            _ => "Next",
+                                        },
+                                    )
+                                    .border_color(c(ui::blue()))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| {
                                             this.next_step(window, cx)
-                                        })),
+                                        }),
+                                    ),
                                 ),
                         ),
                 )
@@ -715,6 +814,68 @@ impl Telar {
             .into_any_element()
     }
 
+    /// Everything or focus, side by side with what each one shows.
+    fn onboarding_mode_step(&self, cx: &mut Context<Self>) -> AnyElement {
+        let card = |id: &'static str, focus: bool, title: &'static str, lines: &[&'static str]| {
+            let on = self.appearance.focus_mode == focus;
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_4()
+                .rounded(px(10.))
+                .border_1()
+                .border_color(if on {
+                    c(ui::blue())
+                } else {
+                    theme::glass(0.10)
+                })
+                .when(on, |d| d.bg(c(ui::blue()).opacity(0.16)))
+                .cursor_pointer()
+                .hover(|d| d.bg(theme::glass(0.08)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title)
+                        .when(on, |d| d.child(icon(icons::CHECK, 14., c(ui::blue())))),
+                )
+                .children(
+                    lines
+                        .iter()
+                        .map(|line| div().text_sm().text_color(c(ui::muted())).child(*line)),
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.set_focus_mode(focus, window, cx)
+                }))
+        };
+        div()
+            .flex()
+            .gap_3()
+            .child(card(
+                "tour-mode-full",
+                false,
+                "Everything",
+                &[
+                    "Terminals and agents",
+                    "File tree and file viewer",
+                    "Git changes in the sidebar",
+                ],
+            ))
+            .child(card(
+                "tour-mode-focus",
+                true,
+                "Focus",
+                &["Terminals and agents", "Nothing else on screen"],
+            ))
+            .into_any_element()
+    }
+
     fn onboarding_agents_step(&self, tour: &Onboarding, cx: &mut Context<Self>) -> AnyElement {
         if tour.agents.is_empty() {
             return div()
@@ -877,12 +1038,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steps_run_in_order_and_plugins_map_to_registry_ids() {
-        assert_eq!(
-            Step::ALL.map(Step::index),
-            [0, 1, 2, 3],
-            "steps keep their order"
-        );
+    fn plugins_map_to_registry_ids() {
         assert_eq!(
             HookAgent::ALL.map(hook_agent_id),
             ["claude", "codex", "opencode"]
@@ -890,5 +1046,45 @@ mod tests {
         let dirs = usual_dirs(Some(std::path::Path::new("/Users/me")));
         assert!(dirs.contains(&PathBuf::from("/Users/me/.local/bin")));
         assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+    }
+
+    #[test]
+    fn only_unseen_features_are_due_after_the_tour() {
+        let mut prefs = crate::settings::Preferences::default();
+        assert_eq!(Step::due(&prefs), Step::ALL, "first launch: everything");
+        prefs.onboarded = true;
+        assert_eq!(Step::due(&prefs), [Step::Mode]);
+        prefs.seen_features.extend(feature_keys());
+        assert!(Step::due(&prefs).is_empty());
+
+        let keys: Vec<_> = feature_keys().collect();
+        let unique: std::collections::BTreeSet<_> = keys.iter().collect();
+        assert_eq!(keys.len(), unique.len(), "each feature has its own key");
+    }
+
+    /// Someone who finished the tour before focus mode existed.
+    #[gpui::test]
+    fn a_new_feature_opens_alone_and_only_once(cx: &mut gpui::TestAppContext) {
+        let (_dir, telar, cx) = test_window::open(
+            crate::settings::Preferences {
+                onboarded: true,
+                ..Default::default()
+            },
+            cx,
+        );
+        let steps = |cx: &mut gpui::VisualTestContext| {
+            telar.read_with(cx, |t, _| t.onboarding.as_ref().map(|o| o.steps.clone()))
+        };
+        assert_eq!(steps(cx), Some(vec![Step::Mode]));
+        cx.simulate_keystrokes("right");
+        assert!(telar.read_with(cx, |t, _| t.appearance.focus_mode));
+        assert!(steps(cx).is_some(), "choosing does not close it");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(steps(cx), None);
+        let saved = telar.read_with(cx, |t, _| crate::settings::Preferences::load(&t.store).0);
+        assert!(saved.focus_mode && Step::due(&saved).is_empty());
+
+        cx.update(|window, cx| telar.update(cx, |t, cx| t.open_onboarding(window, cx)));
+        assert_eq!(steps(cx), Some(Step::ALL.to_vec()), "asked for: all of it");
     }
 }

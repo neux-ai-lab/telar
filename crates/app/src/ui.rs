@@ -11,6 +11,8 @@ pub(crate) mod reorder;
 pub(crate) mod resize;
 pub(crate) mod settings;
 mod sidebar;
+#[cfg(test)]
+mod test_window;
 mod toasts;
 mod tree;
 pub(crate) mod workspace_menu;

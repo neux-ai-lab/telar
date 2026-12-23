@@ -122,9 +122,7 @@ impl EditorUi {
 impl Telar {
     /// The viewer is on screen, beside the terminals.
     pub(crate) fn editor_open(&self) -> bool {
-        self.editor.state.open
-            && !self.editor.state.files.is_empty()
-            && !self.appearance.simple_mode
+        self.editor.state.open && !self.editor.state.files.is_empty() && !self.appearance.focus_mode
     }
 
     /// The viewer covers the terminals and the composer.
@@ -134,7 +132,7 @@ impl Telar {
 
     /// Gives the file the whole middle of the window, or the terminals back.
     pub(crate) fn toggle_full_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.state.files.is_empty() || self.appearance.simple_mode {
+        if self.editor.state.files.is_empty() || self.appearance.focus_mode {
             return;
         }
         self.editor.full = !self.editor_full();
@@ -153,7 +151,7 @@ impl Telar {
     /// Opens a file in the viewer. One that was already open is read again:
     /// an agent may have changed it since.
     pub(crate) fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.appearance.simple_mode {
+        if self.appearance.focus_mode {
             return;
         }
         self.editor.state.open(path);
@@ -265,7 +263,7 @@ impl Telar {
 
     /// Hides or shows the viewer, keeping the open files.
     pub(crate) fn toggle_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.state.files.is_empty() || self.appearance.simple_mode {
+        if self.editor.state.files.is_empty() || self.appearance.focus_mode {
             return;
         }
         self.editor.state.open = !self.editor.state.open;

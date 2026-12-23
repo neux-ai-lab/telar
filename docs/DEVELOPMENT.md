@@ -71,9 +71,18 @@ Double-click a terminal or workspace name to rename it. Right-click a workspace 
 
 Drag workspace tabs, open workspace selector rows, or sidebar rows to reorder them before or after a sibling. A terminal parent carries its worktree rows; worktree rows only move within that parent. Ports and agent cards have independent, in-memory ordering. Workspace, terminal, and worktree order are saved across restarts.
 
+## Announcing a new feature
+
+When a new feature is something the user chooses (on or off, one look or another), add its step to the welcome tour in `crates/app/src/ui/onboarding.rs`:
+
+1. Add the `Step`, its texts and its body, and its place in `Step::ALL`.
+2. Return a new, unique key for it in `Step::feature`. Keys are saved in the user's preferences (`seen_features`): never rename or reuse one.
+
+New users see it as part of the tour. Everyone else gets a **New in Telar** screen with only the steps they have not seen, once, on the next launch. Keep the setting in Settings too.
+
 ## Interface
 
-- **Simple mode:** Settings → Simple mode, or the command palette, leaves only terminals and agents: no file viewer, Files tab, changed files or Open in Zed button. It only hides them; turning it off brings back the files and settings as they were.
+- **Focus mode:** Settings → Focus mode, or the command palette, leaves only terminals and agents: no file viewer, Files tab, changed files or Open in Zed button. It only hides them; turning it off brings back the files and settings as they were.
 - **Sizes:** drag the gap next to a sidebar, or the one between the terminals and the file viewer, to resize it; double-click restores the default. Sizes persist across restarts.
 - **Top bar:** workspace picker with attention indicators and access to closed workspaces, new workspace, single/split layout, sidebar/inspector toggles, and a command menu. Single-pane mode hides other panes without stopping their terminal processes.
 - **Left sidebar:** repository/worktree tree with the active branch highlighted, live ports, and clickable agent cards with real state, PID and subagent events. Clicking a worktree activates an existing terminal there or opens a new one.

@@ -214,7 +214,7 @@ pub(super) fn resizes<E: InteractiveElement>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Modifiers, TestAppContext, point, size};
+    use gpui::{Modifiers, TestAppContext, point};
 
     #[test]
     fn sizes_follow_the_pointer_within_limits() {
@@ -227,44 +227,11 @@ mod tests {
         assert_eq!(size_at(Edge::Viewer, 1., 0., 1000.), 1. - VIEWER_MIN_SHARE);
     }
 
-    /// A real Telar window over a throwaway data directory.
-    fn test_window(
-        cx: &mut TestAppContext,
-    ) -> (
-        tempfile::TempDir,
-        gpui::Entity<Telar>,
-        &mut gpui::VisualTestContext,
-    ) {
-        let dir = tempfile::Builder::new()
-            .prefix("telar-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let startup = crate::startup::Startup::prepare(
-            &dir.path().join("test.db"),
-            &dir.path().join("test.sock"),
-        )
-        .unwrap();
-        startup.store.set("shell_integration", "false").unwrap();
-        let onboarded = crate::settings::Preferences {
-            onboarded: true,
-            ..Default::default()
-        };
-        onboarded.save(&startup.store).unwrap();
-        cx.update(|cx| {
-            cx.bind_keys([gpui::KeyBinding::new("cmd-shift-j", ToggleFullEditor, None)])
-        });
-        let (telar, cx) = cx.add_window_view(|window, cx| {
-            Telar::new(telarterm_config::Config::default(), startup, window, cx)
-        });
-        cx.simulate_resize(size(px(1440.), px(900.)));
-        (dir, telar, cx)
-    }
-
     /// The real window: drag the sidebar's gap, reset it, and read a file full
     /// size and back.
     #[gpui::test]
     fn drags_a_panel_and_opens_a_file_full_size(cx: &mut TestAppContext) {
-        let (dir, telar, cx) = test_window(cx);
+        let (dir, telar, cx) = test_window::toured(cx);
 
         let handle = cx.debug_bounds("sidebar_width").unwrap();
         assert_eq!(handle.left(), px(theme::GAP + 272.));
@@ -300,8 +267,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn simple_mode_hides_files_and_brings_them_back(cx: &mut TestAppContext) {
-        let (dir, telar, cx) = test_window(cx);
+    fn focus_mode_hides_files_and_brings_them_back(cx: &mut TestAppContext) {
+        let (dir, telar, cx) = test_window::toured(cx);
         let file = dir.path().join("a.md");
         std::fs::write(&file, "# Hi\n").unwrap();
         telar.update(cx, |t, cx| {
@@ -310,7 +277,7 @@ mod tests {
         });
         cx.simulate_keystrokes("cmd-shift-j");
         let toggle = |cx: &mut gpui::VisualTestContext| {
-            cx.update(|window, cx| telar.update(cx, |t, cx| t.toggle_simple_mode(window, cx)));
+            cx.update(|window, cx| telar.update(cx, |t, cx| t.toggle_focus_mode(window, cx)));
             cx.run_until_parked();
         };
         let shown = |cx: &mut gpui::VisualTestContext| {
@@ -327,7 +294,7 @@ mod tests {
         telar.update(cx, |t, cx| t.open_file(file, cx));
         assert_eq!(shown(cx), (false, false, false));
         let saved = telar.read_with(cx, |t, _| {
-            crate::settings::Preferences::load(&t.store).0.simple_mode
+            crate::settings::Preferences::load(&t.store).0.focus_mode
         });
         assert!(saved);
         toggle(cx);

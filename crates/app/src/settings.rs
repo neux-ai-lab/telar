@@ -2,7 +2,7 @@
 use anyhow::{Context as _, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -130,9 +130,11 @@ pub struct Preferences {
     /// List each working copy's changed files under its terminals.
     pub show_changes: bool,
     /// Terminals and agents only: no file viewer, file tree or changed files.
-    pub simple_mode: bool,
+    pub focus_mode: bool,
     /// The welcome tour was finished or skipped.
     pub onboarded: bool,
+    /// Keys of the new features the tour already offered (see `Step::feature`).
+    pub seen_features: BTreeSet<String>,
 }
 
 impl Default for Preferences {
@@ -148,8 +150,9 @@ impl Default for Preferences {
             block_style: telarterm_term::blocks::Style::Disabled,
             highlight_commands: false,
             show_changes: true,
-            simple_mode: false,
+            focus_mode: false,
             onboarded: false,
+            seen_features: BTreeSet::new(),
         }
     }
 }

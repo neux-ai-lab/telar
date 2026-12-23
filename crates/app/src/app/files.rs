@@ -429,9 +429,9 @@ impl Telar {
         cx.notify();
     }
 
-    /// The tab the right panel shows: only the agent's in simple mode.
+    /// The tab the right panel shows: only the agent's in focus mode.
     pub(crate) fn shown_panel_tab(&self) -> PanelTab {
-        if self.appearance.simple_mode {
+        if self.appearance.focus_mode {
             PanelTab::Agent
         } else {
             self.panel_tab
@@ -440,7 +440,7 @@ impl Telar {
 
     /// The sidebar lists what changed in each working copy.
     pub(crate) fn lists_changes(&self) -> bool {
-        self.appearance.show_changes && !self.appearance.simple_mode
+        self.appearance.show_changes && !self.appearance.focus_mode
     }
 
     /// The tree is on screen, so it is worth reading.
@@ -656,7 +656,7 @@ impl Telar {
         cx.notify();
     }
 
-    /// "Changed files in sidebar" of Settings.
+    /// "Git changes" of Settings.
     pub(crate) fn toggle_show_changes(&mut self, cx: &mut Context<Self>) {
         let mut prefs = self.appearance.clone();
         prefs.show_changes = !prefs.show_changes;
