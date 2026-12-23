@@ -107,9 +107,10 @@ selection and startup, including configured colors and includes. Telar does
 not write Ghostty configuration or import its keybindings. Choosing a theme
 does not change the baseline font, padding, shell, or clipboard behavior.
 
-Use Tab/Shift+Tab to move between Settings controls. While theme search is
+Settings has three pages: **General**, **Notifications** and **Agents**.
+Use Tab/Shift+Tab to move between its controls. While theme search is
 focused, use ↑/↓ (or Page Up/Page Down) to highlight a result and Enter to
-apply it. Enter/Space activate focused buttons; Esc returns to the workspace.
+apply it. Enter/Space activate the focused row or button; Esc returns to the workspace.
 **Window blur → Custom** lets you set **Window Opacity** (1–100%) and
 **Window Blur Radius** (1–64) independently of the theme. The toolbar, sidebars,
 terminal and app menus share the backdrop; the workspace and agent sidebars
@@ -123,7 +124,7 @@ custom radius.
 
 Rosé Pine, Tokyo Night and the bundled Warp palettes are available offline.
 Telar discovers local palettes under `~/.warp/themes` once per launch. **Import Warp
-Theme…** accepts a Warp `.yaml` or `.yml` palette from another location.
+theme** accepts a Warp `.yaml` or `.yml` palette from another location.
 Telar stores a copy of an applied local or imported palette, so it continues to
 work if the original file is moved. Background image references are ignored,
 and gradients are converted to a single color.
