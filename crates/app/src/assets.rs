@@ -1,4 +1,5 @@
-//! Embedded SVG icons, including Lucide icons (see assets/icons/LICENSE-lucide),
+//! Embedded SVG icons: Lucide (see assets/icons/LICENSE-lucide) and, for the
+//! `lang-*` logos, Simple Icons (CC0),
 //! served to GPUI's `svg()` element.
 use std::borrow::Cow;
 
@@ -22,6 +23,8 @@ icons!(
     "codex",
     "opencode",
     "chevron-down",
+    "chevron-right",
+    "inbox",
     "layout-grid",
     "layout-dashboard",
     "chevrons-up-down",
@@ -54,6 +57,23 @@ icons!(
     "rotate-cw",
     "square",
     "coffee",
+    "braces",
+    "file-code",
+    "file-text",
+    "folder-open",
+    "lock",
+    "maximize-2",
+    "minimize-2",
+    "lang-css",
+    "lang-docker",
+    "lang-go",
+    "lang-html",
+    "lang-javascript",
+    "lang-markdown",
+    "lang-python",
+    "lang-react",
+    "lang-rust",
+    "lang-typescript",
 );
 
 pub struct Assets;

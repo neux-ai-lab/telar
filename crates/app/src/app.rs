@@ -56,6 +56,7 @@ actions!(
         OpenInZed,
         ToggleRawInput,
         ToggleEditor,
+        ToggleFullEditor,
         Quit,
     ]
 );
@@ -200,10 +201,13 @@ pub struct Telar {
     pub saved_workspace_selection: Option<usize>,
     pub show_sidebar: bool,
     pub show_inspector: bool,
+    /// How wide the user made the side panels and the viewer.
+    pub(crate) panel_sizes: crate::ui::resize::PanelSizes,
     /// Keep-screen-awake toggle and its options (saved across launches).
     pub(crate) awake: crate::keep_awake::Awake,
     /// Agent needs-you inbox and whether the right panel shows it.
     pub inbox: inbox::InboxState,
+    pub(crate) panel_tab: files::PanelTab,
     /// The Files panel: changed paths and the working copy's tree.
     pub(crate) files: files::FilesState,
     pub(crate) editor: editor::EditorUi,
@@ -502,6 +506,8 @@ impl Telar {
         }
         let show_closed = !closed.is_empty();
         let inbox = inbox::InboxState::load(&store);
+        let panel_tab = files::PanelTab::load(&store);
+        let panel_sizes = crate::ui::resize::PanelSizes::load(&store);
         let mut this = Self {
             store,
             git: git::Client::default(),
@@ -545,6 +551,8 @@ impl Telar {
             saved_workspace_selection: None,
             show_sidebar,
             show_inspector,
+            panel_sizes,
+            panel_tab,
             awake,
             inbox,
             files: files::FilesState::default(),

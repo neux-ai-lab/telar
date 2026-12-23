@@ -164,7 +164,6 @@ impl Telar {
     ) -> impl IntoElement {
         // While Home is open it is the selected tab.
         let on = i == self.active && !self.home_open();
-        let color = self.ws_color(ws.rec.id);
         let id = ws.rec.id;
         let row = div()
             .id(("ws-tab", id as u64))
@@ -174,25 +173,19 @@ impl Telar {
             .gap_2()
             .h(px(30.))
             .px_3()
-            .rounded(px(8.))
-            .border_1()
+            .rounded_full()
             .cursor_pointer()
             .group("workspace-tab")
             .focusable()
             .tab_index(0)
-            .when(on, |d| {
-                d.border_color(c(color).opacity(0.45))
-                    .bg(c(color).opacity(0.18))
-                    .text_color(c(ui::text()))
-            })
+            .when(on, |d| d.bg(theme::glass(0.13)).text_color(c(ui::text())))
             .when(!on, |d| {
-                d.border_color(gpui::transparent_black())
-                    .text_color(c(ui::muted()))
+                d.text_color(c(ui::muted()))
                     .hover(|s| s.bg(theme::glass(0.06)))
             })
             .child(self.workspace_marker(&ws.rec, 10.))
             .child(div().whitespace_nowrap().child(ws.rec.name.clone()))
-            .children(self.agent_dots(ws))
+            .children(self.ws_attention(ws))
             .child(
                 icon_button(("ws-tab-close", id as u64), icons::X, 18.)
                     .opacity(0.)
@@ -243,7 +236,6 @@ impl Telar {
         ws: &WorkspaceState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let color = self.ws_color(ws.rec.id);
         let id = ws.rec.id;
         let hidden = self.workspaces.len().saturating_sub(1);
         div()
@@ -255,12 +247,10 @@ impl Telar {
             .h(px(30.))
             .pl_3()
             .pr(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(c(color).opacity(0.45))
-            .bg(c(color).opacity(0.18))
+            .rounded_full()
+            .bg(theme::glass(0.13))
             .cursor_pointer()
-            .hover(|s| s.bg(c(color).opacity(0.24)))
+            .hover(|s| s.bg(theme::glass(0.18)))
             .child(self.workspace_marker(&ws.rec, 10.))
             .child(
                 div()
@@ -269,7 +259,7 @@ impl Telar {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(ws.rec.name.clone()),
             )
-            .children(self.agent_dots(ws))
+            .children(self.ws_attention(ws))
             .when(hidden > 0, |d| {
                 d.child(
                     div()
@@ -310,7 +300,7 @@ impl Telar {
                 .hover(|s| s.bg(theme::glass(0.06)))
                 .child(self.workspace_marker(&ws.rec, 10.))
                 .child(div().flex_1().truncate().child(ws.rec.name.clone()))
-                .children(self.agent_dots(ws))
+                .children(self.ws_attention(ws))
                 .when(ports > 0, |d| {
                     d.child(kbd(format!(
                         "{ports} {}",

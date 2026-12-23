@@ -49,11 +49,7 @@ pub(super) fn running_label(command: String) -> Div {
 fn tag(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .px_1()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme::glass(0.12))
-        .text_size(px(10.))
+        .text_size(px(11.))
         .text_color(c(ui::muted()))
         .child(text.into())
 }
@@ -100,7 +96,6 @@ fn row_popover(
                         .bg(theme::overlay_surface())
                         .border_1()
                         .border_color(theme::glass(0.12))
-                        .shadow_lg()
                         .child(
                             div()
                                 .truncate()
@@ -226,7 +221,7 @@ impl Telar {
             div()
                 .absolute()
                 .inset_0()
-                .rounded(px(7.))
+                .rounded(px(9.))
                 .border_1()
                 .child(
                     div()
@@ -319,7 +314,7 @@ impl Telar {
         self.shell_name()
     }
 
-    fn short_path(path: &Path) -> String {
+    pub(super) fn short_path(path: &Path) -> String {
         let home = dirs::home_dir().unwrap_or_default();
         path.strip_prefix(&home)
             .map(|p| format!("~/{}", p.display()))
@@ -398,11 +393,11 @@ impl Telar {
             .get(&first)
             .and_then(|e| e.rec.name.clone())
             .unwrap_or_default();
-        let agent_dot = single
+        let agent_state = single
             .then(|| self.terms.get(&first))
             .flatten()
             .filter(|e| e.tracker.agent_id.is_some())
-            .map(|e| glow_dot(c(self.agent_color(e)), 7.));
+            .map(|e| state_word(e.tracker.state));
         let running = single
             .then(|| self.terms.get(&first)?.running_command.clone())
             .flatten();
@@ -427,9 +422,9 @@ impl Telar {
             }))
             .px_2()
             .py(px(4.))
-            .rounded(px(7.))
+            .rounded(px(9.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
+            .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
             .child(icon(
                 icons::SQUARE_TERMINAL,
@@ -468,14 +463,15 @@ impl Telar {
                     .when_some(running, |d, command| d.child(running_label(command))),
             )
             .children(single.then(|| self.flash_overlay(&[first])).flatten())
-            .children(agent_dot)
-            .children(label.map(tag))
+            // The agent's state matters more than the kind of checkout: one label fits.
+            .children(label.filter(|_| agent_state.is_none()).map(tag))
+            .children(agent_state)
             .child(
                 hover_actions("term-row")
                     .when_some(repo, |d, repo| {
                         d.child(
                             icon_button(("wt-add", first as u64), icons::GIT_BRANCH_PLUS, 22.)
-                                .bg(theme::overlay_surface())
+                                .bg(theme::raised_solid())
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.open_modal(
@@ -495,7 +491,7 @@ impl Telar {
                     .when(single, |d| {
                         d.child(
                             icon_button(("term-close", first as u64), icons::X, 22.)
-                                .bg(theme::overlay_surface())
+                                .bg(theme::raised_solid())
                                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                                     cx.stop_propagation();
                                     this.close_terminal_clicked(first, ev.modifiers(), window, cx);
@@ -577,11 +573,11 @@ impl Telar {
         let selected = active == Some(id);
         let name = self.session_name(id);
         let rename_name = e.rec.name.clone().unwrap_or_default();
-        let agent_dot = e
+        let agent_state = e
             .tracker
             .agent_id
             .is_some()
-            .then(|| glow_dot(c(self.agent_color(e)), 7.));
+            .then(|| state_word(e.tracker.state));
         let row = div()
             .id(("session-row", id as u64))
             .group("session-row")
@@ -593,9 +589,9 @@ impl Telar {
             .h(px(30.))
             .pl(px(28.))
             .pr_2()
-            .rounded(px(7.))
+            .rounded(px(9.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
+            .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))));
         tree_lines(row, k == 0, k + 1 == n)
             .children(self.flash_overlay(&[id]))
@@ -610,11 +606,11 @@ impl Telar {
                     .text_color(c(if selected { ui::text() } else { ui::text2() }))
                     .child(name),
             )
-            .children(agent_dot)
+            .children(agent_state)
             .child(
                 hover_actions("session-row").child(
                     icon_button(("session-close", id as u64), icons::X, 20.)
-                        .bg(theme::overlay_surface())
+                        .bg(theme::raised_solid())
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.close_terminal_clicked(id, ev.modifiers(), window, cx);
@@ -681,12 +677,20 @@ impl Telar {
             (None, 0) => None,
             (None, count) => Some(format!("{count} other sessions")),
         };
-        let dots: Vec<Div> = here
+        // The most urgent agent speaks for the row; its sessions are not listed.
+        let agent_state = here
             .iter()
             .filter_map(|id| self.terms.get(id))
             .filter(|e| e.tracker.agent_id.is_some())
-            .map(|e| glow_dot(c(self.agent_color(e)), 7.))
-            .collect();
+            .map(|e| e.tracker.state)
+            .max_by_key(|state| match state {
+                AgentState::Waiting => 4,
+                AgentState::Error => 3,
+                AgentState::Running => 2,
+                AgentState::Done => 1,
+                AgentState::Idle => 0,
+            })
+            .map(state_word);
         let path = wt.path.clone();
         let close_path = wt.path.clone();
         let menu_path = wt.path.clone();
@@ -724,9 +728,9 @@ impl Telar {
             .min_h(px(if summary.is_some() { 40. } else { 30. }))
             .pl(px(26.))
             .pr_2()
-            .rounded(px(7.))
+            .rounded(px(9.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
+            .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))));
         let row = tree_lines(row, k == 0, k + 1 == n)
             .children(self.flash_overlay(&here))
@@ -746,13 +750,13 @@ impl Telar {
                     .child(div().truncate().child(wt.label()))
                     .when_some(summary, |d, text| d.child(running_label(text))),
             )
-            .children(dots)
-            .child(tag("worktree"))
+            .when(agent_state.is_none(), |d| d.child(tag("worktree")))
+            .children(agent_state)
             .child(
                 // Close only: ends the sessions and hides the row. Never deletes.
                 hover_actions("wt-row").child(
                     icon_button(SharedString::from(format!("close:{key}")), icons::X, 22.)
-                        .bg(theme::overlay_surface())
+                        .bg(theme::raised_solid())
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             cx.stop_propagation();
                             this.close_worktree(close_path.clone(), window, cx)
@@ -973,16 +977,32 @@ impl Telar {
             for (k, id) in sessions.iter().enumerate() {
                 column = column.child(self.session_row(*id, (k, n), active, cx));
             }
+            if group.repo.is_some() {
+                column = column.children(self.render_changes(
+                    &group.path,
+                    26.,
+                    !worktrees.is_empty(),
+                    cx,
+                ));
+            }
             if let Some(repo) = &group.repo {
                 for (j, wi) in worktrees.into_iter().enumerate() {
-                    column = column.child(self.worktree_row(
-                        (ws.rec.id, first, repo),
-                        wi,
-                        (sessions.len() + j, n),
-                        &tree.listed,
-                        active,
-                        cx,
-                    ));
+                    let place = (sessions.len() + j, n);
+                    column = column
+                        .child(self.worktree_row(
+                            (ws.rec.id, first, repo),
+                            wi,
+                            place,
+                            &tree.listed,
+                            active,
+                            cx,
+                        ))
+                        .children(self.render_changes(
+                            &self.repos[repo][wi].path,
+                            44.,
+                            place.0 + 1 < n,
+                            cx,
+                        ));
                 }
             }
             rendered.push(column.into_any_element());
@@ -1017,6 +1037,28 @@ impl Telar {
                 )
             })
             .children(rendered)
+    }
+
+    /// Working copies with a row in the tree, in the order they are listed.
+    pub(crate) fn listed_checkouts(&self, ws: &WorkspaceState) -> Vec<PathBuf> {
+        let tree = self.terminal_tree(ws);
+        let mut paths = Vec::new();
+        for group in &tree.groups {
+            let Some(repo) = &group.repo else {
+                continue;
+            };
+            paths.push(group.path.clone());
+            if group.kind == GroupKind::Primary {
+                paths.extend(
+                    self.ordered_worktrees(ws.rec.id, repo)
+                        .into_iter()
+                        .map(|wi| &self.repos[repo][wi].path)
+                        .filter(|path| self.worktree_visible(path, &tree.listed))
+                        .cloned(),
+                );
+            }
+        }
+        paths
     }
 
     /// Headless dump: one line per group of the active workspace's tree.
@@ -1073,8 +1115,7 @@ impl Telar {
                             .rounded(px(8.))
                             .border_1()
                             .border_color(theme::glass(0.14))
-                            .bg(c(ui::glass()))
-                            .shadow_lg()
+                            .bg(theme::overlay_surface())
                             .text_size(px(12.5))
                             .text_color(c(ui::text()))
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {

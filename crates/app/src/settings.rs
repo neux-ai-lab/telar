@@ -127,6 +127,8 @@ pub struct Preferences {
     pub block_style: telarterm_term::blocks::Style,
     /// Color commands in block headers (program, flags, strings…).
     pub highlight_commands: bool,
+    /// List each working copy's changed files under its terminals.
+    pub show_changes: bool,
     /// The welcome tour was finished or skipped.
     pub onboarded: bool,
 }
@@ -143,6 +145,7 @@ impl Default for Preferences {
             notifications: NotifyPrefs::default(),
             block_style: telarterm_term::blocks::Style::Disabled,
             highlight_commands: false,
+            show_changes: true,
             onboarded: false,
         }
     }

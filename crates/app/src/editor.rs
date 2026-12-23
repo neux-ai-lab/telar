@@ -90,6 +90,27 @@ pub struct Diff {
     pub removed: usize,
     /// Why there is no diff to show.
     pub notice: Option<String>,
+    /// Row with the longest text: it sets how far the view scrolls sideways.
+    pub widest: usize,
+}
+
+impl Diff {
+    /// Finds the widest row, once the rows are in.
+    pub fn measured(mut self) -> Self {
+        self.widest = widest(self.rows.iter().map(|row| match row {
+            DiffRow::Hunk(header) => header,
+            DiffRow::Line { line, .. } => &line.text,
+        }));
+        self
+    }
+}
+
+/// Index of the longest text, in characters.
+pub fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> usize {
+    texts
+        .enumerate()
+        .max_by_key(|(_, text)| text.chars().count())
+        .map_or(0, |(i, _)| i)
 }
 
 /// One file in the viewer.
@@ -116,6 +137,8 @@ pub struct OpenFile {
     pub cursor: usize,
     /// Still being read in the background.
     pub loading: bool,
+    /// Line with the longest text: it sets how far the view scrolls sideways.
+    pub widest: usize,
 }
 
 impl OpenFile {
@@ -133,6 +156,7 @@ impl OpenFile {
             diffing: false,
             cursor: 0,
             loading: true,
+            widest: 0,
         }
     }
 
@@ -259,7 +283,7 @@ pub fn parse_unified_diff(out: &str, lang: Option<Lang>) -> Diff {
         };
         diff.rows.push(row);
     }
-    diff
+    diff.measured()
 }
 
 /// First line of each side of a hunk, from ` -a,b +c,d `, counted from zero:
@@ -286,7 +310,7 @@ pub struct EditorState {
     pub files: Vec<OpenFile>,
     /// Index into `files`; meaningless when `files` is empty.
     pub active: usize,
-    /// The viewer, not the terminals, fills the workspace body.
+    /// The viewer is shown beside the terminals.
     pub open: bool,
 }
 
@@ -323,12 +347,21 @@ impl EditorState {
     }
 
     /// Fills in a file that finished loading, if it is still open. What the
-    /// user chose about it — the mode and the diff already read — survives.
+    /// user chose about it — the mode, the line and the diff already read —
+    /// survives, so a file can be read again while it is on screen.
     pub fn loaded(&mut self, file: OpenFile) {
         if let Some(index) = self.index_of(&file.path) {
             let kept = &self.files[index];
-            let (mode, diff) = (kept.mode, kept.diff.clone());
-            self.files[index] = OpenFile { mode, diff, ..file };
+            let (mode, diffing) = (kept.mode, kept.diffing);
+            let cursor = kept.cursor.min(file.lines.len().saturating_sub(1));
+            let diff = self.files[index].diff.take();
+            self.files[index] = OpenFile {
+                mode,
+                diff,
+                diffing,
+                cursor,
+                ..file
+            };
         }
     }
 
@@ -381,7 +414,7 @@ pub fn language_of(path: &Path) -> &'static str {
         (_, "py" | "pyi") => "Python",
         (_, "json" | "jsonc") => "JSON",
         (_, "md" | "markdown") => "Markdown",
-        (_, "toml") => "TOML",
+        ("cargo.lock" | "poetry.lock" | "uv.lock", _) | (_, "toml") => "TOML",
         (_, "yaml" | "yml") => "YAML",
         (_, "sh" | "bash" | "zsh" | "fish") => "Shell",
         (_, "html" | "htm") => "HTML",

@@ -19,7 +19,6 @@ impl Telar {
             .bg(theme::overlay_surface())
             .border_1()
             .border_color(theme::glass(0.16))
-            .shadow_lg()
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()

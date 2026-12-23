@@ -39,6 +39,7 @@ Build both executables with `cargo build -p telarterm-app --bins`.
 | ⌘⇧P | Open commands |
 | ⌘, | Open or close Settings |
 | ⌘⌥B / ⌘⌥I | Toggle sidebar / agent inspector |
+| ⌘J / ⌘⇧J | Toggle the file viewer / show the file full size (Esc brings the terminals back) |
 | ⌘⇧I | Toggle raw shell input (keys go straight to the shell prompt: native completion, vi-mode) |
 
 ### Composer completions
@@ -72,6 +73,7 @@ Drag workspace tabs, open workspace selector rows, or sidebar rows to reorder th
 
 ## Interface
 
+- **Sizes:** drag the gap next to a sidebar, or the one between the terminals and the file viewer, to resize it; double-click restores the default. Sizes persist across restarts.
 - **Top bar:** workspace picker with attention indicators and access to closed workspaces, new workspace, single/split layout, sidebar/inspector toggles, and a command menu. Single-pane mode hides other panes without stopping their terminal processes.
 - **Left sidebar:** repository/worktree tree with the active branch highlighted, live ports, and clickable agent cards with real state, PID and subagent events. Clicking a worktree activates an existing terminal there or opens a new one.
 - **Center:** compact terminal tabs with branch context, native live PTY panes, and a command composer. Enter sends the text directly to the active terminal's foreground program; this is not a separate AI chat. Drafts clear when switching terminals or workspaces.

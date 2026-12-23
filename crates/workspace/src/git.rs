@@ -1,5 +1,6 @@
 //! Thin wrappers over the `git` CLI for worktree discovery and management.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -198,6 +199,38 @@ fn parse_status_nul(out: &[u8]) -> Vec<FileStatus> {
     list
 }
 
+/// Added and removed lines per path, from `git diff --numstat -z`.
+/// Binary files print `-` instead of numbers and are left out.
+fn parse_numstat_nul(out: &[u8]) -> HashMap<PathBuf, (usize, usize)> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut counts = HashMap::new();
+    let mut fields = out.split(|byte| *byte == 0);
+    while let Some(field) = fields.next() {
+        let mut columns = field.splitn(3, |byte| *byte == b'\t');
+        let (Some(added), Some(removed), Some(path)) =
+            (columns.next(), columns.next(), columns.next())
+        else {
+            continue;
+        };
+        // A rename leaves the path empty and adds two fields: from, then to.
+        let path = if path.is_empty() {
+            fields.next();
+            match fields.next() {
+                Some(path) => path,
+                None => break,
+            }
+        } else {
+            path
+        };
+        let number = |bytes: &[u8]| std::str::from_utf8(bytes).ok()?.parse::<usize>().ok();
+        if let (Some(added), Some(removed)) = (number(added), number(removed)) {
+            let path = PathBuf::from(std::ffi::OsString::from_vec(path.to_vec()));
+            counts.insert(path, (added, removed));
+        }
+    }
+    counts
+}
+
 pub fn current_branch(dir: &Path) -> Option<String> {
     Client::default().current_branch(dir)
 }
@@ -354,6 +387,9 @@ impl Client {
         let out = self.output(
             dir,
             &[
+                // Scans repeat in the background: they must never hold the
+                // index lock an agent needs to commit.
+                "--no-optional-locks",
                 "status",
                 "--porcelain=v1",
                 "-z",
@@ -363,8 +399,24 @@ impl Client {
         )?;
         Ok(parse_status_nul(&out))
     }
-    /// Files with uncommitted changes (tracked or untracked) in a working copy.
-    /// Read-only: Telar never removes worktrees, branches or their folders.
+
+    /// Added and removed lines of every tracked file changed since `HEAD`,
+    /// staged or not. Untracked files have none.
+    pub fn changed_lines(&self, dir: &Path) -> Result<HashMap<PathBuf, (usize, usize)>> {
+        let out = self.output(
+            dir,
+            &[
+                "--no-optional-locks",
+                "diff",
+                "--numstat",
+                "-z",
+                "--no-ext-diff",
+                "HEAD",
+            ],
+        )?;
+        Ok(parse_numstat_nul(&out))
+    }
+
     /// Unified diff of one file against `HEAD`, so both staged and unstaged
     /// changes show up. `Ok(None)` means Git has nothing to compare: the file
     /// is untracked, and the caller knows its content already.
@@ -386,6 +438,8 @@ impl Client {
         Ok((!out.trim().is_empty()).then_some(out))
     }
 
+    /// Files with uncommitted changes (tracked or untracked) in a working copy.
+    /// Read-only: Telar never removes worktrees, branches or their folders.
     pub fn uncommitted(&self, dir: &Path) -> Result<usize> {
         Ok(self
             .git(dir, &["status", "--porcelain"])?
@@ -398,6 +452,17 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numstat_reads_counts_renames_and_skips_binaries() {
+        let out = b"12\t3\tsrc/a b.rs\0-\t-\tlogo.png\x005\t0\t\0old.rs\0new.rs\x001\t1\tz\0";
+        let counts = parse_numstat_nul(out);
+        assert_eq!(counts.len(), 3);
+        assert_eq!(counts[Path::new("src/a b.rs")], (12, 3));
+        assert_eq!(counts[Path::new("new.rs")], (5, 0));
+        assert_eq!(counts[Path::new("z")], (1, 1));
+        assert!(parse_numstat_nul(b"").is_empty());
+    }
 
     #[test]
     fn client_cancellation_is_shared_and_refuses_mutation() {

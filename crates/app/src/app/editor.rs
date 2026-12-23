@@ -5,7 +5,7 @@ use telarterm_syntax::Lang;
 
 use crate::editor::{
     Change, Diff, DiffRow, EditorState, MAX_BYTES, MAX_LINES, Mode, OpenFile, language_of,
-    parse_unified_diff, split_lines,
+    parse_unified_diff, split_lines, widest,
 };
 
 use super::*;
@@ -46,6 +46,7 @@ fn read_file(path: PathBuf) -> OpenFile {
     let truncated = lines.len() > MAX_LINES;
     lines.truncate(MAX_LINES);
     OpenFile {
+        widest: widest(lines.iter().map(|line| &line.text)),
         language: language_of(&path),
         path,
         lines,
@@ -90,6 +91,7 @@ fn read_diff(git: &git::Client, root: PathBuf, path: PathBuf) -> Diff {
                 added,
                 removed: 0,
                 notice: Some("Untracked: none of this file is committed yet.".to_string()),
+                widest: file.widest,
             }
         }
         Err(err) => Diff {
@@ -105,6 +107,8 @@ fn read_diff(git: &git::Client, root: PathBuf, path: PathBuf) -> Diff {
 pub struct EditorUi {
     pub state: EditorState,
     pub scroll: Option<UniformListScrollHandle>,
+    /// The file takes the place of the terminals instead of sitting beside them.
+    pub full: bool,
 }
 
 impl EditorUi {
@@ -116,44 +120,110 @@ impl EditorUi {
 }
 
 impl Telar {
-    /// The viewer fills the workspace body instead of the terminals.
+    /// The viewer is on screen, beside the terminals.
     pub(crate) fn editor_open(&self) -> bool {
         self.editor.state.open && !self.editor.state.files.is_empty()
     }
 
-    /// Opens a file in the viewer, reading it in the background on first open.
-    pub(crate) fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.files.selected = Some(path.clone());
-        if self.editor.state.open(path.clone()) {
-            cx.spawn(async move |this, cx| {
-                let target = path.clone();
-                let file = cx
-                    .background_executor()
-                    .spawn(async move { read_file(target) })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.editor.state.loaded(file);
-                    cx.notify();
-                });
-            })
-            .detach();
+    /// The viewer covers the terminals and the composer.
+    pub(crate) fn editor_full(&self) -> bool {
+        self.editor.full && self.editor_open()
+    }
+
+    /// Gives the file the whole middle of the window, or the terminals back.
+    pub(crate) fn toggle_full_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.state.files.is_empty() {
+            return;
         }
-        self.editor.scroll = None;
+        self.editor.full = !self.editor_full();
+        self.editor.state.open = true;
+        self.focus_active_pane(window, cx);
         cx.notify();
     }
 
-    /// Shows the file as it is on disk, or what Git sees changed in it. The
-    /// diff is read once per file and kept.
+    /// File the user is reading, which the lists highlight.
+    pub(crate) fn viewed_file(&self) -> Option<&Path> {
+        let file = self.editor.state.active_file();
+        file.filter(|_| self.editor.state.open)
+            .map(|file| file.path.as_path())
+    }
+
+    /// Opens a file in the viewer. One that was already open is read again:
+    /// an agent may have changed it since.
+    pub(crate) fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.editor.state.open(path);
+        self.editor.scroll = None;
+        self.reload_viewed_file(cx);
+        cx.notify();
+    }
+
+    /// Opens a changed path on what changed in it. An untracked folder has no
+    /// diff of its own, so the tree shows it instead.
+    pub(crate) fn open_change(&mut self, path: PathBuf, dir: bool, cx: &mut Context<Self>) {
+        if dir {
+            self.set_inspector(true, cx);
+            self.show_panel_tab(files::PanelTab::Files, cx);
+            // Without the slash Git adds, as the tree knows it.
+            let path: PathBuf = path.components().collect();
+            if !self.files.expanded.contains(&path) {
+                self.toggle_folder(path, cx);
+            }
+            return;
+        }
+        self.open_file(path, cx);
+        self.set_file_mode(Mode::Diff, cx);
+    }
+
+    /// Reads the file in front again, and its diff if that is what is shown.
+    /// What is on screen stays until the new content arrives.
+    pub(crate) fn reload_viewed_file(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.editor.state.active_file() else {
+            return;
+        };
+        let (path, mode) = (file.path.clone(), file.mode);
+        cx.spawn(async move |this, cx| {
+            let file = cx
+                .background_executor()
+                .spawn(async move { read_file(path) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.editor.state.loaded(file);
+                cx.notify();
+            });
+        })
+        .detach();
+        if mode == Mode::Diff {
+            self.read_viewed_diff(cx);
+        }
+    }
+
+    /// Shows the file as it is on disk, or what Git sees changed in it.
     pub(crate) fn set_file_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let Some(file) = self.editor.state.active_file_mut() else {
             return;
         };
+        if file.mode == mode {
+            return;
+        }
         file.mode = mode;
-        let path = file.path.clone();
-        let wanted = mode == Mode::Diff && file.diff.is_none() && !file.diffing;
         self.editor.scroll = None;
+        if mode == Mode::Diff {
+            self.read_viewed_diff(cx);
+        }
         cx.notify();
-        let Some(root) = self.files.root.clone().filter(|_| wanted) else {
+    }
+
+    fn read_viewed_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .editor
+            .state
+            .active_file()
+            .filter(|file| !file.diffing)
+            .map(|file| file.path.clone())
+        else {
+            return;
+        };
+        let Some(root) = self.checkout_of(&path) else {
             return;
         };
         if let Some(file) = self.editor.state.active_file_mut() {
@@ -175,9 +245,10 @@ impl Telar {
     }
 
     /// Closes one file of the viewer; the last one closes the viewer itself.
-    pub(crate) fn close_file(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(crate) fn close_file(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.state.close(index);
         self.editor.scroll = None;
+        self.leave_full_if_closed(window, cx);
         cx.notify();
     }
 
@@ -187,13 +258,23 @@ impl Telar {
         cx.notify();
     }
 
-    /// Switches between the viewer and the terminals, keeping the open files.
-    pub(crate) fn toggle_editor(&mut self, cx: &mut Context<Self>) {
+    /// Hides or shows the viewer, keeping the open files.
+    pub(crate) fn toggle_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.state.files.is_empty() {
             return;
         }
         self.editor.state.open = !self.editor.state.open;
+        self.leave_full_if_closed(window, cx);
         cx.notify();
+    }
+
+    /// The terminals come back, and the keyboard with them, once a full-size
+    /// viewer closes.
+    fn leave_full_if_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.full && !self.editor_open() {
+            self.editor.full = false;
+            self.focus_active_pane(window, cx);
+        }
     }
 
     /// Puts the cursor on a line of the active file, for the status bar.

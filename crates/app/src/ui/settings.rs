@@ -309,7 +309,6 @@ impl Telar {
                         .border_1()
                         .border_color(theme::glass(0.16))
                         .bg(theme::overlay_surface())
-                        .shadow_lg()
                         .child(
                             div()
                                 .flex()
@@ -467,6 +466,22 @@ impl Telar {
                                 prefs.highlight_commands = !prefs.highlight_commands;
                                 this.apply_appearance(prefs, window, cx);
                             }),
+                    )
+            })
+            .child({
+                let on = self.appearance.show_changes;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_h(px(32.))
+                    .child(div().flex_1().child("Changed files in the sidebar"))
+                    .child(
+                        settings_button("show-changes", if on { "✓ On" } else { "Off" })
+                            .when(on, |d| {
+                                d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .activate(cx, |this, _, cx| this.toggle_show_changes(cx)),
                     )
             })
             .child(self.picker_row("Window blur", blur_value, PickerKind::Blur, cx))

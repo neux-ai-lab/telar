@@ -539,7 +539,7 @@ impl Telar {
             Cmd::TabsGrouped => self.set_tabs_grouped(true, cx),
             Cmd::ToggleSidebar => self.toggle_sidebar(cx),
             Cmd::ToggleAgentPanel => self.toggle_inspector(cx),
-            Cmd::OpenInbox => self.open_inbox(window, cx),
+            Cmd::OpenInbox => self.open_inbox(cx),
             Cmd::ToggleDashboard => self.toggle_dashboard(window, cx),
             Cmd::OpenHome => self.open_home(window, cx),
             Cmd::MoveTerminal(dest) => {
@@ -733,7 +733,6 @@ impl Telar {
                         .bg(theme::overlay_surface())
                         .border_1()
                         .border_color(theme::glass(0.14))
-                        .shadow_lg()
                         .overflow_hidden()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .capture_key_down(cx.listener(|this, ev, _, cx| {

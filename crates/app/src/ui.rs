@@ -8,6 +8,7 @@ mod panes;
 mod port_dialog;
 mod ports;
 pub(crate) mod reorder;
+pub(crate) mod resize;
 pub(crate) mod settings;
 mod sidebar;
 mod toasts;
@@ -19,6 +20,7 @@ mod chrome;
 mod completions;
 pub(crate) mod dashboard;
 mod editor;
+mod file_icons;
 mod files;
 mod home;
 mod inbox;
@@ -34,6 +36,7 @@ use telarterm_agents::AgentState;
 use crate::app::*;
 use crate::monitor::PortInfo;
 use crate::theme::{self, c, svg as icons, ui};
+use resize::Edge;
 
 /// Stroke icon from the embedded asset set, tinted with `color`.
 fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
@@ -61,7 +64,7 @@ fn icon_button_shape(id: impl Into<ElementId>, path: &'static str, size: f32) ->
         .items_center()
         .justify_center()
         .size(px(size))
-        .rounded(px(7.))
+        .rounded_full()
         .text_color(c(ui::muted()))
         .child(
             svg()
@@ -71,7 +74,7 @@ fn icon_button_shape(id: impl Into<ElementId>, path: &'static str, size: f32) ->
         )
 }
 
-/// Uppercase section heading with an optional right-hand slot.
+/// Section heading with an optional right-hand slot.
 fn section(title: &str) -> Div {
     div()
         .flex()
@@ -79,9 +82,9 @@ fn section(title: &str) -> Div {
         .justify_between()
         .px_2()
         .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(c(ui::muted()))
-        .child(title.to_uppercase())
+        .child(title.to_string())
 }
 
 fn kbd(keys: impl Into<SharedString>) -> Div {
@@ -110,9 +113,57 @@ fn dot(color: Hsla, size: f32) -> Div {
         .flex_shrink_0()
 }
 
-/// Status dot with the soft glow of the design.
-fn glow_dot(color: Hsla, size: f32) -> Div {
-    dot(color, size).shadow(ui::glow(color, size - 1.))
+/// A large rounded surface of the window. Told apart by tone: no border, no shadow.
+fn piece(tone: Hsla) -> Div {
+    div().rounded(px(theme::PIECE_RADIUS)).bg(tone)
+}
+
+/// Track of a segmented control; its segments come from `segment`.
+fn segmented() -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .p(px(3.))
+        .rounded_full()
+        .bg(theme::well())
+}
+
+fn segment(id: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .h(px(24.))
+        .px(px(10.))
+        .rounded_full()
+        .text_size(px(12.))
+        .cursor_pointer()
+        .text_color(c(if on { ui::text() } else { ui::muted() }))
+        .when(on, |d| d.bg(theme::glass(0.16)))
+        .when(!on, |d| d.hover(|s| s.bg(theme::glass(0.06))))
+        .child(label)
+}
+
+/// What an agent is doing, in one or two words: rows show this, not a colored dot.
+fn state_word(state: AgentState) -> Div {
+    let word = match state {
+        AgentState::Idle => "idle",
+        AgentState::Running => "working",
+        AgentState::Waiting => "needs you",
+        AgentState::Done => "done",
+        AgentState::Error => "failed",
+    };
+    div()
+        .flex_shrink_0()
+        .text_size(px(11.))
+        .text_color(c(match state {
+            AgentState::Idle => ui::muted(),
+            state => state_color(state),
+        }))
+        .child(word)
 }
 
 /// Rounded-square color swatch of a workspace.
@@ -124,7 +175,7 @@ fn swatch(color: u32, size: f32) -> Div {
         .bg(c(color))
 }
 
-/// Bordered secondary button.
+/// Secondary button: a flat pill.
 fn button(id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
     div()
         .id(id.into())
@@ -134,13 +185,11 @@ fn button(id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
         .gap_2()
         .px(px(10.))
         .h(px(30.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme::glass(0.10))
-        .bg(theme::glass(0.04))
+        .rounded_full()
+        .bg(theme::glass(0.08))
         .text_color(c(ui::text2()))
         .cursor_pointer()
-        .hover(|s| s.bg(theme::glass(0.08)))
+        .hover(|s| s.bg(theme::glass(0.12)))
         .when(!text.is_empty(), |d| d.child(text.to_string()))
 }
 
@@ -160,16 +209,12 @@ impl Telar {
             div()
                 .id("banner")
                 .flex_shrink_0()
-                .mx(px(10.))
-                .mt(px(10.))
-                .px_3()
+                .px(px(14.))
                 .py_2()
                 .max_h(px(80.))
                 .overflow_y_scroll()
-                .rounded(px(10.))
-                .bg(color.opacity(0.08))
-                .border_1()
-                .border_color(color.opacity(0.22))
+                .rounded(px(theme::PIECE_RADIUS))
+                .bg(color.opacity(0.12))
                 .text_color(color)
                 .text_xs()
                 .flex()
@@ -268,12 +313,14 @@ impl Telar {
             .unwrap_or(ui::purple())
     }
 
-    /// One glowing dot per agent in the workspace, in its agent color.
-    fn agent_dots(&self, ws: &WorkspaceState) -> Vec<Div> {
-        self.ws_agents(ws)
+    /// Shown on a workspace tab only when one of its agents is stuck: it waits
+    /// for the user, or it failed.
+    fn ws_attention(&self, ws: &WorkspaceState) -> Option<Div> {
+        let agents = self.ws_agents(ws);
+        [AgentState::Waiting, AgentState::Error]
             .into_iter()
-            .map(|(_, e)| glow_dot(c(self.agent_color(e)), 7.))
-            .collect()
+            .find(|state| agents.iter().any(|(_, e)| e.tracker.state == *state))
+            .map(state_word)
     }
 
     /// Listening ports that belong to a workspace, and the unowned rest.
@@ -322,9 +369,10 @@ impl Render for Telar {
         self.remember_visible_sidebar_rows();
         // Home replaces the workspace body: skip building it (panes, composer
         // and its completions) while Home is open.
-        // The editor replaces the panes and the composer, and is built before the
-        // body because it needs the whole state, not just the workspace.
-        let editor = self.editor_open().then(|| self.render_editor(cx));
+        // Built before the body because it needs the whole state, not just the
+        // workspace.
+        let editor = (self.editor_open() && !self.home_open()).then(|| self.render_editor(cx));
+        let full = self.editor_full();
         let main = (!self.home_open()).then(|| match self.active_ws() {
             Some(ws) => div()
                 .flex_1()
@@ -332,19 +380,45 @@ impl Render for Telar {
                 .h_full()
                 .flex()
                 .flex_col()
-                .overflow_hidden()
+                .gap(px(theme::GAP))
                 .children(self.render_port_notice(ws, cx))
                 .children(self.render_banner(cx))
-                .map(|d| match editor {
-                    Some(editor) => d.child(editor),
-                    None => d
-                        .child(self.render_panes(ws, cx))
-                        .when(self.program_owns_active(ws), |d| {
-                            d.child(self.render_process_status(ws, cx))
-                        })
-                        .when(!self.program_owns_active(ws), |d| {
-                            d.child(self.render_composer(ws, window, cx))
-                        }),
+                .child(match editor {
+                    Some(editor) if full => div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(editor)
+                        .into_any_element(),
+                    // The file sits beside the terminals, so its agent stays in view.
+                    Some(editor) => resize::resizes(div(), &[Edge::Viewer], cx)
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .gap(px(theme::GAP))
+                        .child(
+                            div()
+                                .flex_1()
+                                .map(|mut d| {
+                                    d.style().flex_grow = Some(1. - self.viewer_share());
+                                    d
+                                })
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .child(self.render_panes(ws, cx)),
+                        )
+                        .child(self.resize_handle(Edge::Viewer, cx))
+                        .child(editor)
+                        .into_any_element(),
+                    None => self.render_panes(ws, cx).into_any_element(),
+                })
+                .when(!full && self.program_owns_active(ws), |d| {
+                    d.child(self.render_process_status(ws, cx))
+                })
+                .when(!full && !self.program_owns_active(ws), |d| {
+                    d.child(self.render_composer(ws, window, cx))
                 }),
             None => div()
                 .flex_1()
@@ -378,6 +452,9 @@ impl Render for Telar {
             .flex()
             .flex_col()
             .overflow_hidden()
+            // The only full-window tint. Pieces lighten it with thin overlays,
+            // so the native window blur stays visible through all of them.
+            .bg(theme::ground())
             .text_color(c(ui::text()))
             .text_size(px(13.))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -396,6 +473,11 @@ impl Render for Telar {
                     cx.stop_propagation();
                     return;
                 }
+                if event.keystroke.key == "escape" && this.inbox.menu_open {
+                    this.close_inbox(cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
                     this.reorder.cancel();
                     cx.stop_propagation();
@@ -408,6 +490,12 @@ impl Render for Telar {
                     this.show_workspace_menu = false;
                     this.show_color_menu = false;
                     this.close_commands(window, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "escape"
+                    && this.editor_full()
+                    && this.focus.is_focused(window)
+                {
+                    this.toggle_full_editor(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -491,9 +579,14 @@ impl Render for Telar {
                     this.open_active_in_zed(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleEditor, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleEditor, window, cx| {
                 if this.settings_panel.is_none() {
-                    this.toggle_editor(cx);
+                    this.toggle_editor(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFullEditor, window, cx| {
+                if this.settings_panel.is_none() && !this.home_open() {
+                    this.toggle_full_editor(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleRawInput, window, cx| {
@@ -502,22 +595,27 @@ impl Render for Telar {
                 }
             }))
             .child(self.render_toolbar(cx))
-            .children(self.render_home(cx))
+            .children(self.render_home(window, cx))
             .when_some(main, |d, main| {
+                let left = self.panel_width(Edge::Sidebar, window);
+                let right = self.panel_width(Edge::RightPanel, window);
                 d.child(
-                    div()
+                    resize::resizes(div(), &[Edge::Sidebar, Edge::RightPanel], cx)
                         .flex_1()
                         .min_h_0()
                         .w_full()
                         .flex()
+                        .gap(px(theme::GAP))
+                        .px(px(theme::GAP))
                         .overflow_hidden()
-                        .when(self.show_sidebar, |d| d.child(self.render_sidebar(cx)))
-                        // Each column paints its own tint exactly once. Leaving the
-                        // root clear keeps the sidebar tints from stacking over the
-                        // terminal tint and masking the native window blur.
-                        .child(main.bg(theme::surface(ui::glass())))
+                        .when(self.show_sidebar, |d| {
+                            d.child(self.render_sidebar(left, cx))
+                                .child(self.resize_handle(Edge::Sidebar, cx))
+                        })
+                        .child(main)
                         .when(self.show_inspector, |d| {
-                            d.children(self.render_right_panel(cx))
+                            d.child(self.resize_handle(Edge::RightPanel, cx))
+                                .child(self.render_right_panel(right, cx))
                         }),
                 )
             })

@@ -98,6 +98,7 @@ pub fn run() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-shift-e", OpenInZed, None),
                 KeyBinding::new("cmd-shift-i", ToggleRawInput, None),
                 KeyBinding::new("cmd-j", ToggleEditor, None),
+                KeyBinding::new("cmd-shift-j", ToggleFullEditor, None),
             ]);
             // Fallback when no Telar window handles Quit (see `Telar::request_quit`).
             cx.on_action(|_: &Quit, cx| cx.quit());
@@ -139,6 +140,8 @@ pub fn run() -> anyhow::Result<()> {
                         MenuItem::action("Toggle sidebar", ToggleSidebar),
                         MenuItem::action("Toggle agent panel", ToggleInspector),
                         MenuItem::action("Toggle agent dashboard", ToggleDashboard),
+                        MenuItem::action("Toggle file viewer", ToggleEditor),
+                        MenuItem::action("Toggle full-size file viewer", ToggleFullEditor),
                         MenuItem::separator(),
                         MenuItem::action("Open in Zed", OpenInZed),
                     ],
@@ -274,6 +277,34 @@ fn debug_workspace_ops(view: &gpui::Entity<Telar>, window: &mut gpui::Window, cx
                                 t.move_terminals(&[term], dest, window, cx);
                             }
                         }
+                        ("panel_files", _) => {
+                            t.show_panel_tab(crate::app::files::PanelTab::Files, cx)
+                        }
+                        ("open_file", path) => t.open_file(path.into(), cx),
+                        ("toggle_changes", _) => t.toggle_show_changes(cx),
+                        ("open_change", name) => {
+                            let change = t
+                                .files
+                                .checkouts
+                                .values()
+                                .flat_map(|c| &c.files)
+                                .find(|f| f.name == name)
+                                .map(|f| (f.path.clone(), f.dir));
+                            if let Some((path, dir)) = change {
+                                t.open_change(path, dir, cx);
+                            }
+                        }
+                        ("find_file", text) => {
+                            if t.files.finder.is_none() {
+                                t.toggle_finder(window, cx);
+                            }
+                            if let Some(finder) = &t.files.finder {
+                                finder
+                                    .input
+                                    .clone()
+                                    .update(cx, |input, cx| input.set_text(text, cx));
+                            }
+                        }
                         ("home", _) => t.open_home(window, cx),
                         ("home_agent", id) => t.set_home_agent(id, cx),
                         ("home_chat_only", _) => {
@@ -361,6 +392,16 @@ fn debug_hooks(view: &gpui::Entity<Telar>, cx: &mut App) {
                 println!("appearance id={} bg=#{:06x} settings_open={}", t.appearance.active, t.config.background.hex(), t.settings_panel.is_some());
                 println!("chrome sidebar={} inspector={} command_buffer_empty={}", t.show_sidebar, t.show_inspector, t.command_input.read(cx).text().is_empty());
                 println!("dashboard_open={}", t.dashboard_open());
+                println!("panel={:?} root={:?} show_changes={}", t.panel_tab, t.files.root, t.appearance.show_changes);
+                for row in t.files.rows.iter().take(12) {
+                    println!("file_row {row:?}");
+                }
+                for (path, checkout) in &t.files.checkouts {
+                    println!("checkout {} files={} +{} -{} error={:?}", path.display(), checkout.files.len(), checkout.added, checkout.removed, checkout.error);
+                }
+                if let Some(file) = t.editor.state.active_file() {
+                    println!("viewer open={} full={} file={} mode={:?} lines={} diff={:?}", t.editor_open(), t.editor_full(), file.name(), file.mode, file.lines.len(), file.diff.as_ref().map(|d| (d.rows.len(), d.added, d.removed)));
+                }
                 println!("home_open={} target={:?} agent={:?} agents={:?}", t.home_open(), t.home.target, t.home_agent().map(|a| &a.id), t.home.agents.as_ref().map(|a| a.iter().map(|a| (a.id.as_str(), a.availability)).collect::<Vec<_>>()));
                 let started = std::time::Instant::now();
                 let rounds = 100;

@@ -49,7 +49,6 @@ impl gpui::Render for PortHoverCard {
             .bg(theme::overlay_surface())
             .border_1()
             .border_color(theme::glass(0.12))
-            .shadow_lg()
             .child(
                 div()
                     .flex()
@@ -248,14 +247,8 @@ impl Telar {
             .min_h(px(30.))
             .px_2()
             .py(px(3.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if selected {
-                green.opacity(0.35)
-            } else {
-                gpui::transparent_black()
-            })
-            .when(selected, |d| d.bg(green.opacity(0.08)))
+            .rounded(px(9.))
+            .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::glass(0.06))))
             .cursor_pointer()
             .child(
@@ -271,7 +264,7 @@ impl Telar {
                         d.child(icon(icons::BOT, 13., c(color)))
                     })
                     .when(!is_bash && agent.is_none(), |d| {
-                        d.child(glow_dot(
+                        d.child(dot(
                             if owner.is_some() {
                                 green
                             } else {

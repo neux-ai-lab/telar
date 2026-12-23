@@ -1,82 +1,66 @@
-//! Right panel: switch between the agent inspector and the needs-you inbox.
+//! The "needs you" inbox: a toolbar button with a count, and its menu.
 use super::*;
 use crate::app::inbox::{self, InboxItem, InboxKind};
-
-const PANEL_W: f32 = 280.;
+use gpui::{Corner, anchored, deferred, relative};
 
 impl Telar {
-    /// Right panel content: the inbox when chosen, else the agent inspector
-    /// (hidden, as before, when the workspace runs no agent).
-    pub(super) fn render_right_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.inbox.open {
-            Some(self.render_inbox(cx).into_any_element())
-        } else {
-            self.render_inspector(cx).map(IntoElement::into_any_element)
-        }
+    /// Opens the inbox menu (command palette).
+    pub(super) fn open_inbox(&mut self, cx: &mut Context<Self>) {
+        self.inbox.menu_open = true;
+        cx.notify();
     }
 
-    /// "Agent | Inbox" switch at the top of the right panel.
-    pub(super) fn render_panel_tabs(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn close_inbox(&mut self, cx: &mut Context<Self>) {
+        self.inbox.menu_open = false;
+        cx.notify();
+    }
+
+    fn toggle_inbox(&mut self, cx: &mut Context<Self>) {
+        let just_closed = self
+            .inbox
+            .menu_closed_at
+            .is_some_and(|at| at.elapsed() < keep_awake::REOPEN_GUARD);
+        self.inbox.menu_open = !self.inbox.menu_open && !just_closed;
+        self.inbox.menu_closed_at = None;
+        cx.notify();
+    }
+
+    /// Toolbar button with how many agents need the user, and its menu.
+    pub(super) fn render_inbox_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.inbox.inbox.open_count();
-        let tab = |id: &'static str, label: &'static str, on: bool| {
-            div()
-                .id(id)
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .h(px(24.))
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .cursor_pointer()
-                .text_color(c(if on { ui::text() } else { ui::muted() }))
-                .when(on, |d| d.bg(theme::glass(0.12)))
-                .when(!on, |d| d.hover(|s| s.bg(theme::glass(0.06))))
-                .child(label)
-        };
         div()
-            .flex()
+            .relative()
             .flex_shrink_0()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .bg(theme::glass(0.05))
             .child(
-                tab("panel-tab-agent", "Agent", !self.inbox.open)
-                    .on_click(cx.listener(|this, _, _, cx| this.show_inbox(false, cx))),
+                Self::toolbar_toggle("toggle-inbox", icons::INBOX, self.inbox.menu_open)
+                    .relative()
+                    .when(count > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(-2.))
+                                .right(px(-4.))
+                                .child(count_badge(count)),
+                        )
+                    })
+                    .tooltip(|_, cx| workspace_menu::menu_tooltip("Inbox", cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_inbox(cx))),
             )
-            .child(
-                tab("panel-tab-inbox", "Inbox", self.inbox.open)
-                    .when(count > 0, |d| d.child(count_badge(count)))
-                    .on_click(cx.listener(|this, _, _, cx| this.show_inbox(true, cx))),
-            )
-    }
-
-    /// Opens the right panel on the inbox (command palette, toolbar badge).
-    pub(super) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The dashboard covers the right panel, so leave it first.
-        self.close_dashboard(window, cx);
-        self.show_inbox(true, cx);
-        self.set_inspector(true, cx);
-    }
-
-    /// Count of open inbox items over the agent panel toggle; opens the inbox.
-    pub(super) fn render_inbox_badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let count = self.inbox.inbox.open_count();
-        (count > 0).then(|| {
-            div()
-                .id("inbox-badge")
-                .absolute()
-                .top(px(-2.))
-                .right(px(-4.))
-                .cursor_pointer()
-                .child(count_badge(count))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.open_inbox(window, cx);
-                }))
-        })
+            .when(self.inbox.menu_open, |d| {
+                // Anchored to the button's bottom-right corner, opening leftwards.
+                d.child(
+                    div().absolute().top(relative(1.)).right_0().child(
+                        deferred(
+                            anchored()
+                                .anchor(Corner::TopRight)
+                                .offset(gpui::point(px(0.), px(10.)))
+                                .snap_to_window_with_margin(px(8.))
+                                .child(self.render_inbox(cx)),
+                        )
+                        .with_priority(1),
+                    ),
+                )
+            })
     }
 
     fn render_inbox(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -113,18 +97,24 @@ impl Telar {
         let body: Vec<Div> = body.collect();
         div()
             .id("inbox")
-            .w(px(PANEL_W))
-            .flex_shrink_0()
-            .h_full()
+            .occlude()
+            .w(px(340.))
+            .max_h(px(520.))
             .flex()
             .flex_col()
             .gap_3()
             .p_4()
             .overflow_y_scroll()
-            .bg(theme::panel_surface())
-            .border_l_1()
-            .border_color(ui::divider())
-            .child(self.render_panel_tabs(cx))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme::glass(0.14))
+            .bg(theme::overlay_surface())
+            .text_size(px(13.))
+            .text_color(c(ui::text()))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.inbox.menu_closed_at = Some(std::time::Instant::now());
+                this.close_inbox(cx);
+            }))
             .child(
                 div()
                     .flex()
@@ -180,12 +170,11 @@ impl Telar {
         let worktree = self
             .inbox_worktree(item.terminal)
             .or_else(|| item.worktree.clone());
-        let location = [workspace, worktree.map(|w| format!("⎇ {w}"))]
+        let location = [workspace, worktree]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
-            .join(" · ");
-        let state = c(state_color(item.kind.state()));
+            .join("  ");
         let open_label = match item.kind {
             InboxKind::Waiting => "Answer",
             InboxKind::Error | InboxKind::Done => "Review",
@@ -200,7 +189,6 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(glow_dot(c(agent_color), 7.))
                     .child(
                         div()
                             .flex_1()
@@ -208,10 +196,10 @@ impl Telar {
                             .truncate()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(ui::text()))
+                            .text_color(c(agent_color))
                             .child(item.agent.clone()),
                     )
-                    .child(dot(state, 6.))
+                    .child(state_word(item.kind.state()))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -240,9 +228,11 @@ impl Telar {
             })
             .when(live, |d| {
                 let key = key.clone();
-                d.cursor_pointer().on_click(
-                    cx.listener(move |this, _, window, cx| this.open_inbox_item(&key, window, cx)),
-                )
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.close_inbox(cx);
+                        this.open_inbox_item(&key, window, cx)
+                    }))
             });
         let actions = div()
             .flex()
@@ -255,6 +245,7 @@ impl Telar {
                         .h(px(24.))
                         .text_xs()
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            this.close_inbox(cx);
                             this.open_inbox_item(&key, window, cx)
                         })),
                 )
@@ -281,11 +272,10 @@ impl Telar {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(state.opacity(0.22))
-            .bg(theme::glass(0.03))
+            .pt(px(10.))
+            .pb(px(4.))
+            .border_t_1()
+            .border_color(ui::divider())
             .when(!live, |d| d.opacity(0.6))
             .child(summary)
             .child(actions)
@@ -304,7 +294,7 @@ fn count_badge(count: usize) -> Div {
         .bg(c(ui::orange()))
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(0xffffff))
+        .text_color(c(0x161820))
         .child(if count > 99 {
             "99+".to_string()
         } else {

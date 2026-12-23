@@ -5,6 +5,8 @@
 //! set of kinds the viewer knows how to paint. No UI and no I/O, so the whole
 //! thing is testable and runs wherever the caller puts it — in Telar's case on
 //! the background executor, once per file, never per frame.
+mod markdown;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -23,8 +25,17 @@ pub enum Kind {
     String,
     Comment,
     Property,
+    /// The name of a setting, in the languages made of them.
+    Key,
     Operator,
     Punctuation,
+    /// Prose, from here on: only Markdown has these.
+    Title,
+    Strong,
+    Emphasis,
+    Link,
+    /// A list bullet or number.
+    Marker,
 }
 
 /// A run of bytes of the text, and what to paint it as.
@@ -43,7 +54,13 @@ pub enum Lang {
     JavaScript,
     Python,
     Json,
+    Toml,
+    Yaml,
+    Html,
+    Css,
+    Go,
     Bash,
+    Markdown,
 }
 
 impl Lang {
@@ -60,9 +77,29 @@ impl Lang {
             (_, "jsx") => Self::Tsx,
             (_, "js" | "mjs" | "cjs") => Self::JavaScript,
             (_, "py" | "pyi") => Self::Python,
-            (_, "json") => Self::Json,
+            (_, "json" | "jsonc") => Self::Json,
+            ("cargo.lock" | "poetry.lock" | "uv.lock", _) | (_, "toml") => Self::Toml,
+            (_, "yaml" | "yml") => Self::Yaml,
+            (_, "html" | "htm") => Self::Html,
+            (_, "css") => Self::Css,
+            (_, "go") => Self::Go,
             (_, "sh" | "bash" | "zsh") => Self::Bash,
+            (_, "md" | "markdown") => Self::Markdown,
             _ => return None,
+        })
+    }
+
+    /// The grammar for the name a Markdown code fence gives, such as `rust`.
+    fn of_fence(name: &str) -> Option<Self> {
+        Some(match name.to_lowercase().as_str() {
+            "rust" => Self::Rust,
+            "typescript" => Self::TypeScript,
+            "javascript" => Self::JavaScript,
+            "python" => Self::Python,
+            "golang" => Self::Go,
+            "shell" | "console" | "fish" => Self::Bash,
+            // The rest are named by their extension: `rs`, `ts`, `sh`…
+            extension => return Self::of_path(Path::new(&format!("f.{extension}"))),
         })
     }
 
@@ -74,7 +111,13 @@ impl Lang {
             Self::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
             Self::Python => tree_sitter_python::LANGUAGE.into(),
             Self::Json => tree_sitter_json::LANGUAGE.into(),
+            Self::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
+            Self::Yaml => tree_sitter_yaml::LANGUAGE.into(),
+            Self::Html => tree_sitter_html::LANGUAGE.into(),
+            Self::Css => tree_sitter_css::LANGUAGE.into(),
+            Self::Go => tree_sitter_go::LANGUAGE.into(),
             Self::Bash => tree_sitter_bash::LANGUAGE.into(),
+            Self::Markdown => tree_sitter_md::LANGUAGE.into(),
         }
     }
 
@@ -92,15 +135,44 @@ impl Lang {
             Self::JavaScript => vec![js.to_string()],
             Self::Python => vec![tree_sitter_python::HIGHLIGHTS_QUERY.to_string()],
             Self::Json => vec![tree_sitter_json::HIGHLIGHTS_QUERY.to_string()],
+            // Its own query paints keys like the table names above them.
+            Self::Toml => vec![format!(
+                "{}\n{TOML_KEYS}",
+                tree_sitter_toml_ng::HIGHLIGHTS_QUERY
+            )],
+            // The only properties of YAML are its keys.
+            Self::Yaml => vec![tree_sitter_yaml::HIGHLIGHTS_QUERY.replace("@property", "@key")],
+            // Tags and attributes would otherwise look the same.
+            Self::Html => vec![tree_sitter_html::HIGHLIGHTS_QUERY.replace("@attribute", "@type")],
+            Self::Css => vec![
+                tree_sitter_css::HIGHLIGHTS_QUERY
+                    .replace("(class_name) @property", "(class_name) @type")
+                    .replace("(id_name) @property", "(id_name) @type")
+                    .replace("@property", "@key")
+                    .replace("@variable", "@key"),
+            ],
+            Self::Go => vec![tree_sitter_go::HIGHLIGHTS_QUERY.to_string()],
             Self::Bash => vec![tree_sitter_bash::HIGHLIGHT_QUERY.to_string()],
+            // Painted from its two trees, in `markdown`.
+            Self::Markdown => Vec::new(),
         }
     }
 }
+
+/// Keys of TOML's `key = value`, plain, quoted or dotted.
+const TOML_KEYS: &str = "
+(pair [(bare_key) (quoted_key)] @key)
+(pair (dotted_key [(bare_key) (quoted_key)] @key))
+(pair (dotted_key (dotted_key [(bare_key) (quoted_key)] @key)))
+";
 
 /// Capture name of a highlight query to one of our kinds. Queries name captures
 /// in dotted families (`function.method`, `string.special`), so the first
 /// segment decides and the rest only narrows it.
 fn kind_of(capture: &str) -> Option<Kind> {
+    if capture == "string.special.key" {
+        return Some(Kind::Key);
+    }
     let family = capture.split('.').next().unwrap_or(capture);
     Some(match family {
         "keyword" | "conditional" | "repeat" | "include" | "exception" | "storageclass"
@@ -114,6 +186,7 @@ fn kind_of(capture: &str) -> Option<Kind> {
         "string" | "character" | "escape" | "text" => Kind::String,
         "comment" => Kind::Comment,
         "property" | "field" | "variable" => Kind::Property,
+        "key" => Kind::Key,
         "operator" => Kind::Operator,
         "punctuation" | "delimiter" => Kind::Punctuation,
         _ => return None,
@@ -157,8 +230,12 @@ fn load(lang: Lang) -> Option<Grammar> {
 /// grammar or its query could not be loaded.
 ///
 /// Where captures overlap, the narrowest one that starts first wins: highlight
-/// queries capture the leaves that carry the colour inside broader nodes.
+/// queries capture the leaves that carry the colour inside broader nodes. A key
+/// wins over the plain string it also is.
 pub fn highlights(lang: Lang, text: &str) -> Vec<Span> {
+    if lang == Lang::Markdown {
+        return markdown::highlights(text);
+    }
     GRAMMARS.with(|cell| {
         let mut cell = cell.borrow_mut();
         let grammar = cell.entry(lang).or_insert_with(|| load(lang));
@@ -182,7 +259,10 @@ pub fn highlights(lang: Lang, text: &str) -> Vec<Span> {
                 }
             }
         }
-        found.sort_by_key(|span| (span.range.start, span.range.end - span.range.start));
+        found.sort_by_key(|span| {
+            let len = span.range.end - span.range.start;
+            (span.range.start, len, span.kind != Kind::Key)
+        });
         let mut end = 0;
         found.retain(|span| {
             let keep = span.range.start >= end;
@@ -237,8 +317,58 @@ mod tests {
         assert_eq!(Lang::of_path(Path::new("a/b.rs")), Some(Lang::Rust));
         assert_eq!(Lang::of_path(Path::new("page.tsx")), Some(Lang::Tsx));
         assert_eq!(Lang::of_path(Path::new("corti.ts")), Some(Lang::TypeScript));
-        assert_eq!(Lang::of_path(Path::new("x.toml")), None);
+        assert_eq!(Lang::of_path(Path::new("x.toml")), Some(Lang::Toml));
+        assert_eq!(Lang::of_path(Path::new("Cargo.lock")), Some(Lang::Toml));
+        assert_eq!(Lang::of_path(Path::new("ci.yml")), Some(Lang::Yaml));
+        assert_eq!(Lang::of_path(Path::new("x.txt")), None);
         assert_eq!(Lang::of_path(Path::new("noext")), None);
+    }
+
+    #[test]
+    fn settings_files_tell_keys_from_values() {
+        let toml = "# c\n[package]\nname = \"x\"\na.b.c = 1\n\"q\" = true\n";
+        assert_eq!(
+            painted(Lang::Toml, toml, Kind::Key),
+            ["name", "a", "b", "c", "\"q\""]
+        );
+        assert_eq!(painted(Lang::Toml, toml, Kind::Type), ["package"]);
+        assert_eq!(painted(Lang::Toml, toml, Kind::String), ["\"x\""]);
+        assert_eq!(painted(Lang::Toml, toml, Kind::Constant), ["1", "true"]);
+        assert_eq!(painted(Lang::Toml, toml, Kind::Comment), ["# c"]);
+
+        let yaml = "# c\non: push\n\"q\": 1\njobs:\n  - { run: true }\n";
+        assert_eq!(
+            painted(Lang::Yaml, yaml, Kind::Key),
+            ["on", "\"q\"", "jobs", "run"]
+        );
+        assert_eq!(painted(Lang::Yaml, yaml, Kind::String), ["push"]);
+        assert_eq!(painted(Lang::Yaml, yaml, Kind::Constant), ["1", "true"]);
+        assert_eq!(painted(Lang::Yaml, yaml, Kind::Comment), ["# c"]);
+
+        let json = "{\"a\": \"b\"}";
+        assert_eq!(painted(Lang::Json, json, Kind::Key), ["\"a\""]);
+        assert_eq!(painted(Lang::Json, json, Kind::String), ["\"b\""]);
+
+        // The diff paints one line at a time, without its newline.
+        assert_eq!(painted(Lang::Toml, "name = 1", Kind::Key), ["name"]);
+        assert_eq!(painted(Lang::Yaml, "  name: x", Kind::Key), ["name"]);
+    }
+
+    #[test]
+    fn web_and_go_files_are_painted() {
+        let html = "<p class=\"x\">hi</p>";
+        assert_eq!(painted(Lang::Html, html, Kind::Constant), ["p", "p"]);
+        assert_eq!(painted(Lang::Html, html, Kind::Type), ["class"]);
+        let css = ".box { color: red; --gap: 4px; }";
+        assert_eq!(painted(Lang::Css, css, Kind::Key), ["color", "--gap"]);
+        assert!(painted(Lang::Css, css, Kind::Type).contains(&"box"));
+        let go = "package main\nfunc f() string { return \"s\" } // c\n";
+        assert_eq!(
+            painted(Lang::Go, go, Kind::Keyword),
+            ["package", "func", "return"]
+        );
+        assert_eq!(painted(Lang::Go, go, Kind::Function), ["f"]);
+        assert_eq!(painted(Lang::Go, go, Kind::Comment), ["// c"]);
     }
 
     #[test]

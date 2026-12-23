@@ -15,7 +15,6 @@ use crate::app::home::{
     greeting, local_datetime, short_session, status_label, status_state,
 };
 
-const SIDEBAR_W: f32 = 280.;
 const CONTENT_W: f32 = 760.;
 const RECENT: usize = 3;
 
@@ -145,7 +144,6 @@ impl HistoryTip {
             .bg(theme::overlay_surface())
             .border_1()
             .border_color(theme::glass(0.12))
-            .shadow_lg()
             .text_size(px(12.))
             .text_color(c(ui::text2()))
             .child(
@@ -260,7 +258,6 @@ fn menu_panel() -> Div {
         .bg(theme::overlay_surface())
         .border_1()
         .border_color(theme::glass(0.12))
-        .shadow_lg()
 }
 
 fn menu_row(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
@@ -312,23 +309,17 @@ impl Telar {
             .gap_2()
             .h(px(30.))
             .px_3()
-            .rounded(px(8.))
-            .border_1()
+            .rounded_full()
             .cursor_pointer()
-            .when(on, |d| {
-                d.border_color(c(ui::orange()).opacity(0.45))
-                    .bg(c(ui::orange()).opacity(0.16))
-                    .text_color(c(ui::text()))
-            })
+            .when(on, |d| d.bg(theme::glass(0.13)).text_color(c(ui::text())))
             .when(!on, |d| {
-                d.border_color(gpui::transparent_black())
-                    .text_color(c(ui::muted()))
+                d.text_color(c(ui::muted()))
                     .hover(|s| s.bg(theme::glass(0.06)))
             })
             .child(icon(
                 icons::HOUSE,
                 14.,
-                c(if on { ui::orange() } else { ui::text2() }),
+                c(if on { ui::text() } else { ui::muted() }),
             ))
             .child(div().whitespace_nowrap().child("Home"))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -341,7 +332,11 @@ impl Telar {
     /// Home in place of the workspace body (sidebar, panes, panel). Like
     /// them it paints translucent tints, so the window's native blur shows
     /// through; the terminals are not drawn underneath.
-    pub(super) fn render_home(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_home(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.home_open() {
             return None;
         }
@@ -356,6 +351,8 @@ impl Telar {
                 .min_h_0()
                 .w_full()
                 .flex()
+                .gap(px(theme::GAP))
+                .px(px(theme::GAP))
                 .overflow_hidden()
                 .on_mouse_down(
                     MouseButton::Left,
@@ -371,7 +368,9 @@ impl Telar {
                 .on_action(
                     cx.listener(|this, _: &CloseTerminal, window, cx| this.close_home(window, cx)),
                 )
-                .child(self.home_sidebar(&entries, cx))
+                .map(|row| resize::resizes(row, &[Edge::Sidebar], cx))
+                .child(self.home_sidebar(&entries, self.panel_width(Edge::Sidebar, window), cx))
+                .child(self.resize_handle(Edge::Sidebar, cx))
                 .child(self.home_main(&entries, cx))
                 .into_any_element(),
         )
@@ -379,16 +378,18 @@ impl Telar {
 
     // ---------- sidebar ----------
 
-    fn home_sidebar(&self, entries: &[HistoryEntry<'_>], cx: &mut Context<Self>) -> Div {
-        div()
-            .w(px(SIDEBAR_W))
+    fn home_sidebar(
+        &self,
+        entries: &[HistoryEntry<'_>],
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        piece(theme::raised())
+            .w(px(width))
             .flex_shrink_0()
             .h_full()
             .flex()
             .flex_col()
-            .border_r_1()
-            .border_color(ui::divider())
-            .bg(theme::panel_surface())
             .child(
                 div().flex().flex_col().gap(px(10.)).p(px(12.)).child(
                     div()
@@ -397,10 +398,8 @@ impl Telar {
                         .gap_2()
                         .h(px(30.))
                         .px(px(9.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(theme::glass(0.10))
-                        .bg(theme::glass(0.04))
+                        .rounded_full()
+                        .bg(theme::well())
                         .text_size(px(12.5))
                         .child(icon(icons::SEARCH, 13., c(ui::muted())))
                         .child(div().flex_1().min_w_0().child(self.home.search.clone())),
@@ -625,9 +624,8 @@ impl Telar {
         } else {
             format!("{}, {name}", greeting(now, offset))
         };
-        div()
+        piece(theme::pane())
             .id("home-main")
-            .bg(theme::surface(ui::glass()))
             .flex_1()
             .min_w_0()
             .h_full()

@@ -234,6 +234,7 @@ impl Telar {
                 ws.panes.push(id);
             }
             ws.focused_pane = ws.panes.iter().position(|p| *p == id).unwrap_or(0);
+            self.editor.full = false;
             self.focus_active_pane(window, cx);
         }
     }
@@ -247,7 +248,8 @@ impl Telar {
         else {
             return;
         };
-        // Going to a terminal leaves the agent dashboard and Home.
+        // Going to a terminal leaves the agent dashboard, Home and a full-size file.
+        self.editor.full = false;
         self.dashboard = None;
         self.home.open = false;
         self.home.menu = None;
@@ -476,6 +478,11 @@ impl Telar {
         if self.home_open() {
             let draft = self.home.draft.read(cx).focus_handle(cx);
             window.focus(&draft);
+            return;
+        }
+        // A full-size file has no terminal to type into: shortcuts and Esc only.
+        if self.editor_full() {
+            window.focus(&self.focus);
             return;
         }
         let Some(id) = self.active_ws().and_then(|w| w.active_terminal()) else {

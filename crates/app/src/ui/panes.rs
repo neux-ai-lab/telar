@@ -27,24 +27,20 @@ impl Telar {
                 (command, entry.view.read(cx).last_output.elapsed().as_secs())
             })
             .unwrap_or_else(|| ("foreground process".into(), 0));
-        div()
+        piece(theme::raised())
             .id("foreground-process-status")
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(8.))
-            .mx(px(10.))
-            .mt(px(8.))
-            .px_3()
-            .py_2()
-            .rounded(px(8.))
-            .bg(theme::glass(0.04))
+            .px(px(14.))
+            .py(px(10.))
             .text_size(px(11.))
             .text_color(c(ui::muted()))
-            .child(dot(c(ui::orange()), 6.))
             .child(format!("Running: {command}"))
             .child(div().flex_1())
-            .child(format!("last output {idle}s ago · Ctrl+C to interrupt"))
+            .child(format!("last output {idle}s ago"))
+            .child("Ctrl+C to interrupt")
     }
 
     /// Green notice when the focused session serves a port.
@@ -63,16 +59,11 @@ impl Telar {
                 .flex_shrink_0()
                 .items_center()
                 .gap(px(10.))
-                .mx(px(10.))
-                .mt(px(10.))
-                .px_3()
-                .py_2()
-                .rounded(px(10.))
-                .bg(green.opacity(0.08))
-                .border_1()
-                .border_color(green.opacity(0.22))
+                .px(px(14.))
+                .py(px(6.))
+                .rounded(px(theme::PIECE_RADIUS))
+                .bg(green.opacity(0.10))
                 .text_size(px(12.))
-                .child(dot(green, 7.))
                 .child(format!("Server running on localhost:{port}"))
                 .child(div().flex_1())
                 .child(
@@ -85,7 +76,7 @@ impl Telar {
                         .text_color(c(ui::blue()))
                         .underline()
                         .hover(|style| style.bg(green.opacity(0.12)))
-                        .child("Open in browser ↗")
+                        .child("Open in browser")
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.open_in_browser(port, cx)),
                         ),
@@ -99,7 +90,7 @@ impl Telar {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if ws.panes.is_empty() {
-            return div()
+            return piece(theme::pane())
                 .flex_1()
                 .flex()
                 .flex_col()
@@ -119,16 +110,26 @@ impl Telar {
         let panes = ws.panes.iter().enumerate().filter_map(|(i, id)| {
             let e = self.terms.get(id)?;
             let terminal = *id;
+            let focused = multi && i == ws.focused_pane;
             Some(attachments::file_drop_target(
-                div()
+                piece(theme::pane())
                     .id(("pane", i as u64))
                     .group("pane")
                     .relative()
                     .flex_1()
                     .h_full()
                     .min_w(px(120.))
-                    .pt(px(10.))
-                    .when(i > 0, |d| d.border_l_1().border_color(ui::divider()))
+                    // Keeps text and cell backgrounds clear of the rounded corners.
+                    .py(px(8.))
+                    .px(px(4.))
+                    // Where typing goes. Always there, so moving focus between
+                    // panes does not resize their grids.
+                    .border(px(1.5))
+                    .border_color(if focused {
+                        c(ui::blue())
+                    } else {
+                        gpui::transparent_black()
+                    })
                     .child(div().size_full().overflow_hidden().child(e.view.clone()))
                     .when(multi, |d| {
                         d.child(
@@ -152,7 +153,7 @@ impl Telar {
             .min_h_0()
             .flex()
             .flex_row()
-            .overflow_hidden()
+            .gap(px(theme::GAP))
             .children(panes)
     }
 }

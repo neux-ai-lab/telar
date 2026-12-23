@@ -204,7 +204,6 @@ impl Telar {
                         .bg(theme::overlay_surface())
                         .border_1()
                         .border_color(theme::glass(0.14))
-                        .shadow_lg()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         // The port dialog's keys run before its hidden input's.
                         .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
