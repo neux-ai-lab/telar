@@ -30,6 +30,7 @@ mod home;
 mod inbox;
 mod inspector;
 mod keep_awake;
+mod kit;
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, MouseButton, SharedString,
@@ -40,6 +41,7 @@ use telarterm_agents::AgentState;
 use crate::app::*;
 use crate::monitor::PortInfo;
 use crate::theme::{self, c, svg as icons, ui};
+use kit::*;
 use resize::Edge;
 
 /// Stroke icon from the embedded asset set, tinted with `color`.
@@ -182,21 +184,28 @@ fn swatch(color: u32, size: f32) -> Div {
         .bg(c(color))
 }
 
-/// Secondary button: a flat pill.
+/// Secondary button: a flat pill. `kit` has the primary and destructive ones.
 fn button(id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
+    button_shape(id, text)
+        .bg(theme::glass(0.08))
+        .text_color(c(ui::text2()))
+        .hover(|s| s.bg(theme::glass(0.12)))
+}
+
+/// What every button shares; its fill and hover are the caller's.
+fn button_shape(id: impl Into<ElementId>, text: &str) -> Stateful<Div> {
     div()
         .id(id.into())
         .flex()
         .items_center()
         .justify_center()
         .gap_2()
-        .px(px(10.))
+        .flex_shrink_0()
+        .px(px(12.))
         .h(px(30.))
         .rounded_full()
-        .bg(theme::glass(0.08))
-        .text_color(c(ui::text2()))
+        .whitespace_nowrap()
         .cursor_pointer()
-        .hover(|s| s.bg(theme::glass(0.12)))
         .when(!text.is_empty(), |d| d.child(text.to_string()))
 }
 
@@ -222,25 +231,31 @@ impl Telar {
                 .overflow_y_scroll()
                 .rounded(px(theme::PIECE_RADIUS))
                 .bg(color.opacity(0.12))
-                .text_color(color)
-                .text_xs()
+                .text_size(px(12.5))
                 .flex()
                 .items_start()
-                .gap_2()
-                .child(div().flex_1().child(message))
+                .gap_3()
                 .child(
                     div()
-                        .id("dismiss-banner")
-                        .px_1()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .text_size(px(14.))
-                        .hover(|s| s.bg(color.opacity(0.12)))
-                        .child("×")
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .flex_shrink_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color)
+                        .child(if error { "Problem" } else { "Done" }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(c(ui::text()))
+                        .child(message),
+                )
+                .child(
+                    icon_button("dismiss-banner", icons::X, 20.).on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.banner = None;
                             cx.notify();
-                        })),
+                        },
+                    )),
                 ),
         )
     }

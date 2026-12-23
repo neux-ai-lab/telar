@@ -105,12 +105,7 @@ impl Telar {
             .gap_3()
             .p_4()
             .overflow_y_scroll()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme::glass(0.14))
-            .bg(theme::overlay_surface())
-            .text_size(px(13.))
-            .text_color(c(ui::text()))
+            .map(floating)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.inbox.menu_closed_at = Some(std::time::Instant::now());
                 this.close_inbox(cx);
@@ -121,10 +116,7 @@ impl Telar {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Needs you"),
+                        card_title("Needs you"),
                     )
                     .when(!open.is_empty(), |d| {
                         d.child(
@@ -268,14 +260,8 @@ impl Telar {
                 .text_xs()
                 .on_click(cx.listener(move |this, _, _, cx| this.mark_inbox_handled(&key, cx))),
             );
-        div()
-            .flex()
-            .flex_col()
+        block()
             .gap(px(8.))
-            .pt(px(10.))
-            .pb(px(4.))
-            .border_t_1()
-            .border_color(ui::divider())
             .when(!live, |d| d.opacity(0.6))
             .child(summary)
             .child(actions)
@@ -294,7 +280,7 @@ fn count_badge(count: usize) -> Div {
         .bg(c(ui::orange()))
         .text_size(px(10.))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(0x161820))
+        .text_color(c(overlays::accent_foreground(ui::orange())))
         .child(if count > 99 {
             "99+".to_string()
         } else {

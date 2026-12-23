@@ -308,10 +308,7 @@ impl Telar {
                         .max_h(px(620.))
                         .flex()
                         .flex_col()
-                        .rounded(px(theme::PIECE_RADIUS))
-                        .border_1()
-                        .border_color(theme::glass(0.16))
-                        .bg(theme::overlay_surface())
+                        .map(floating)
                         .child(
                             div()
                                 .flex()

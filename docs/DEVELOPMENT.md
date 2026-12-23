@@ -89,6 +89,7 @@ New users see it as part of the tour. Everyone else gets a **New in Telar** scre
 - **Left sidebar:** repository/worktree tree with the active branch highlighted, live ports, and clickable agent cards with real state, PID and subagent events. Clicking a worktree activates an existing terminal there or opens a new one.
 - **Center:** compact terminal tabs with branch context, native live PTY panes, and a command composer. Enter sends the text directly to the active terminal's foreground program; this is not a separate AI chat. Drafts clear when switching terminals or workspaces.
 - **Right inspector:** active terminal/agent details, hook source, session path, subagents and files reported by successful Claude edit/write hooks. File lists are deduplicated and bounded per session; they are not a Git diff, and unsupported agents show an honest empty state. “Open in Zed” opens the current directory; diff review is not implemented yet.
+- **Floating surfaces:** dialogs, menus, popovers, tooltips and notices are built from `crates/app/src/ui/kit.rs`: one opaque tone, one radius, a hairline and no shadow. Each has at most one primary button (blue, or red when it stops or deletes something), and buttons show their own key.
 - **Status bar:** workspace, branch, owned port/agent counts, active pane and terminal grid size. Sidebar and inspector visibility persist across restarts.
 
 The screenshot-inspired shell keeps pure-black surfaces with subtle glass overlays. It does not replace real terminal output with sample agent conversations or invented activity.

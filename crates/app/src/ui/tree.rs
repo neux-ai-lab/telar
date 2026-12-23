@@ -92,10 +92,7 @@ fn row_popover(
                         .gap(px(6.))
                         .px_3()
                         .py(px(10.))
-                        .rounded(px(10.))
-                        .bg(theme::overlay_surface())
-                        .border_1()
-                        .border_color(theme::glass(0.12))
+                        .map(floating)
                         .child(
                             div()
                                 .truncate()
@@ -1111,11 +1108,8 @@ impl Telar {
                             .min_w(px(190.))
                             .flex()
                             .flex_col()
-                            .p(px(4.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(theme::glass(0.14))
-                            .bg(theme::overlay_surface())
+                            .p(px(5.))
+                            .map(floating)
                             .text_size(px(12.5))
                             .text_color(c(ui::text()))
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1124,13 +1118,7 @@ impl Telar {
                             }))
                             .children(menu.items.iter().enumerate().map(|(i, (label, action))| {
                                 let action = action.clone();
-                                div()
-                                    .id(("tree-menu-item", i))
-                                    .px(px(9.))
-                                    .py(px(5.))
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(c(ui::blue()).opacity(0.16)))
+                                menu_item(("tree-menu-item", i), true, false)
                                     .child(label.clone())
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {

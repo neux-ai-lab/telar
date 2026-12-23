@@ -45,18 +45,12 @@ impl gpui::Render for PortHoverCard {
             .max_w(px(390.))
             .px_3()
             .py(px(11.))
-            .rounded(px(10.))
-            .bg(theme::overlay_surface())
-            .border_1()
-            .border_color(theme::glass(0.12))
+            .map(floating)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .pb_1()
-                    .border_b_1()
-                    .border_color(theme::glass(0.1))
                     .child(icon(icons::FOLDER, 15., c(ui::blue())))
                     .child(
                         div()
@@ -72,7 +66,7 @@ impl gpui::Render for PortHoverCard {
             .child(port_detail(
                 icons::SERVER,
                 "Process",
-                format!("{} · PID {}", self.process, self.pid),
+                format!("{} (PID {})", self.process, self.pid),
             ))
             .child(port_detail(
                 icons::CODE,

@@ -46,15 +46,10 @@ impl Telar {
             .w(px(360.))
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .p(px(12.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme::glass(0.14))
-            // Opaque like the completion menu and hover cards.
-            .bg(theme::overlay_surface())
+            .gap_3()
+            .p_4()
+            .map(floating)
             .text_size(px(12.))
-            .text_color(c(ui::text()))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
                     "enter" => this.confirm_attachments(window, cx),
@@ -80,12 +75,7 @@ impl Telar {
                         14.,
                         c(ui::muted()),
                     ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    ),
+                    .child(card_title(title).flex_1()),
             )
             .when_some(preview, |d, preview| {
                 d.child(
@@ -93,7 +83,7 @@ impl Telar {
                         .flex()
                         .justify_center()
                         .max_h(px(220.))
-                        .rounded(px(7.))
+                        .rounded(px(ITEM_RADIUS))
                         .overflow_hidden()
                         .bg(theme::glass(0.06))
                         .child(
@@ -161,26 +151,17 @@ impl Telar {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .pt(px(2.))
+                card_actions()
                     .child(
                         button("attachments-cancel", "Cancel")
-                            .h(px(26.))
-                            .child(kbd("Esc"))
+                            .child(button_key("Esc"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.cancel_attachments(window, cx)
                             })),
                     )
                     .child(
-                        button("attachments-insert", action)
-                            .h(px(26.))
-                            .text_color(c(ui::text()))
-                            .bg(c(ui::blue()).opacity(0.22))
-                            .child(kbd("↵"))
+                        button_primary("attachments-insert", action)
+                            .child(button_key("↵"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.confirm_attachments(window, cx)
                             })),

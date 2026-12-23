@@ -29,7 +29,8 @@ struct Confirm {
     tertiary: Option<&'static str>,
     /// The primary action stops processes.
     destructive: bool,
-    hint: &'static str,
+    /// Enter runs the primary action and Esc the secondary one.
+    keys: bool,
 }
 
 impl Telar {
@@ -48,7 +49,7 @@ impl Telar {
                     primary: "Terminate & close",
                     tertiary: None,
                     destructive: true,
-                    hint: "Enter to terminate · Esc to cancel",
+                    keys: true,
                 }
             }
             ModalKind::QuitApp => Confirm {
@@ -57,7 +58,7 @@ impl Telar {
                 primary: "Terminate & quit",
                 tertiary: None,
                 destructive: true,
-                hint: "Enter to quit · Esc to cancel",
+                keys: true,
             },
             ModalKind::AgentClash { names, mover, .. } => {
                 let later = self
@@ -75,7 +76,7 @@ impl Telar {
                     primary: "Move to worktree",
                     tertiary: None,
                     destructive: false,
-                    hint: "Enter to move · Esc to keep working",
+                    keys: true,
                 }
             }
             ModalKind::CloseWorkspace(id) => {
@@ -109,7 +110,7 @@ impl Telar {
                     primary: "Close",
                     tertiary: Some("Delete permanently"),
                     destructive: false,
-                    hint: "Enter to close · Esc to cancel",
+                    keys: true,
                 }
             }
             ModalKind::DeleteClosedWorkspace(_) => Confirm {
@@ -118,7 +119,7 @@ impl Telar {
                 primary: "Delete permanently",
                 tertiary: None,
                 destructive: true,
-                hint: "Enter to delete · Esc to cancel",
+                keys: true,
             },
             ModalKind::DuplicateWorkspaceName { .. } => Confirm {
                 body: "A saved workspace has exactly this name. Do you want to reopen it or create another workspace with the same name?".into(),
@@ -126,7 +127,7 @@ impl Telar {
                 primary: "Open saved",
                 tertiary: None,
                 destructive: false,
-                hint: "Choose an action · Esc to cancel",
+                keys: false,
             },
             ModalKind::InstallAgentHook { agent, usage } => {
                 let update = self.hook_update_available(*agent, *usage);
@@ -135,12 +136,8 @@ impl Telar {
                 secondary: "Cancel",
                 primary: if update { "Update" } else { "Install" },
                 tertiary: None,
-                destructive: true,
-                hint: if update {
-                    "Enter to update · Esc to cancel"
-                } else {
-                    "Enter to install · Esc to cancel"
-                },
+                destructive: false,
+                keys: true,
             }
             }
             ModalKind::UninstallAgentHook(agent) => Confirm {
@@ -149,7 +146,7 @@ impl Telar {
                 primary: "Uninstall",
                 tertiary: None,
                 destructive: true,
-                hint: "Enter to uninstall · Esc to cancel",
+                keys: true,
             },
             _ => return None,
         })
@@ -157,244 +154,210 @@ impl Telar {
 
     pub(super) fn render_modal(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let m = self.modal.as_ref()?;
-        let confirm = self.confirm_of(&m.kind);
-        let is_new_workspace = matches!(&m.kind, ModalKind::NewWorkspace);
-        let query = if is_new_workspace {
+        let (title, body) = match &m.kind {
+            ModalKind::OpenPort(menu) => (
+                port_dialog::title(menu),
+                self.render_port_dialog(menu, cx)
+                    // Keeps keyboard focus inside the dialog.
+                    .child(hidden_input(m)),
+            ),
+            kind => (
+                m.title.clone(),
+                match self.confirm_of(kind) {
+                    Some(confirm) => self.render_confirm(m, confirm, cx),
+                    None => self.render_prompt(m, cx),
+                },
+            ),
+        };
+        Some(
+            gpui::deferred(
+                div()
+                    .id("modal-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_start()
+                    .justify_center()
+                    .pt(px(140.))
+                    .bg(theme::modal_scrim())
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.dismiss_modal(window, cx)
+                    }))
+                    .child(
+                        div()
+                            .debug_selector(|| "modal".into())
+                            .id("modal")
+                            .w(px(440.))
+                            .max_w_full()
+                            .h_auto()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .p_4()
+                            .map(floating)
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            // The port dialog's keys run before its hidden input's.
+                            .capture_key_down(cx.listener(
+                                |this, ev: &gpui::KeyDownEvent, window, cx| {
+                                    if this.port_menu_key(ev, window, cx) {
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .on_key_down(cx.listener(
+                                |this, ev: &gpui::KeyDownEvent, window, cx| {
+                                    if ev.keystroke.key.as_str() == "tab" {
+                                        this.move_saved_workspace_selection(
+                                            !ev.keystroke.modifiers.shift,
+                                            cx,
+                                        );
+                                        window.focus_next();
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .child(card_title(title))
+                            .child(body),
+                    ),
+            )
+            .with_priority(100),
+        )
+    }
+
+    /// A question: what happens, then its answers.
+    fn render_confirm(&self, m: &Modal, confirm: Confirm, cx: &mut Context<Self>) -> Div {
+        let primary = if confirm.destructive {
+            button_danger("modal-primary", confirm.primary)
+        } else {
+            button_primary("modal-primary", confirm.primary)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(card_text(confirm.body))
+            // Keeps focus for Enter / Esc.
+            .child(hidden_input(m))
+            .child(
+                card_actions()
+                    // Away from the safe answers, where the pointer is not headed.
+                    .when_some(confirm.tertiary, |d, tertiary| {
+                        d.child(
+                            button_quiet_danger("modal-tertiary", tertiary)
+                                .debug_selector(|| "modal-tertiary".into())
+                                .tab_index(0)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.modal_delete_choice(window, cx)
+                                })),
+                        )
+                        .child(div().flex_1())
+                    })
+                    .when(!confirm.keys, |d| {
+                        d.child(kbd("Esc to cancel")).child(div().flex_1())
+                    })
+                    .child(
+                        focus_ring(button("modal-secondary", confirm.secondary))
+                            .tab_index(0)
+                            .when(confirm.keys, |d| d.child(button_key("Esc")))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.modal_choice(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        primary
+                            .debug_selector(|| "modal-primary".into())
+                            .tab_index(0)
+                            .when(confirm.keys, |d| d.child(button_key("↵")))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.modal_choice(true, window, cx)
+                            })),
+                    ),
+            )
+    }
+
+    /// Asks for a name; a new workspace also offers the saved ones.
+    fn render_prompt(&self, m: &Modal, cx: &mut Context<Self>) -> Div {
+        let new_workspace = matches!(&m.kind, ModalKind::NewWorkspace);
+        let query = if new_workspace {
             m.input.read(cx).text().to_owned()
         } else {
             String::new()
         };
-        let has_saved_matches =
-            is_new_workspace && !self.saved_workspace_matches(&query).is_empty();
-        let selected_workspace = self.saved_workspace_selection;
-        let port_menu = match &m.kind {
-            ModalKind::OpenPort(menu) => Some(menu.as_ref().clone()),
-            _ => None,
+        // Enter opens the highlighted saved workspace, if there is one.
+        let opens_saved = new_workspace
+            && self
+                .saved_workspace_selection
+                .is_some_and(|i| i < self.saved_workspace_matches(&query).len());
+        let action = match &m.kind {
+            _ if opens_saved => "Open saved",
+            ModalKind::NewWorkspace | ModalKind::NewWorktree { .. } => "Create",
+            _ => "Rename",
         };
-        let title = port_menu
-            .as_ref()
-            .map(port_dialog::title)
-            .unwrap_or_else(|| m.title.clone());
-        Some(
-            gpui::deferred(
-            div()
-                .id("modal-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .items_start()
-                .justify_center()
-                .pt(px(140.))
-                .bg(theme::modal_scrim())
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss_modal(window, cx)),
-                )
-                .child(
-                    div()
-                        .id("modal")
-                        .w(px(440.))
-                        .h_auto()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .p_4()
-                        .rounded(px(14.))
-                        .bg(theme::overlay_surface())
-                        .border_1()
-                        .border_color(theme::glass(0.14))
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        // The port dialog's keys run before its hidden input's.
-                        .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                            if this.port_menu_key(ev, window, cx) {
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
-                            if ev.keystroke.key.as_str() == "tab" {
-                                this.move_saved_workspace_selection(!ev.keystroke.modifiers.shift, cx);
-                                window.focus_next();
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .child(
-                            div()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .when_some(port_menu, |d, menu| {
-                            d.child(self.render_port_dialog(&menu, cx))
-                                // Hidden input: keeps keyboard focus inside the dialog.
-                                .child(div().size(px(1.)).opacity(0.).child(m.input.clone()))
-                        })
-                        .when_some(confirm, |d, confirm| {
-                            let primary_color = if confirm.destructive {
-                                ui::red()
-                            } else {
-                                ui::blue()
-                            };
-                            d.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(c(ui::muted()))
-                                    .child(confirm.body),
-                            )
-                            // Hidden input: keeps focus for Enter / Esc.
-                            .child(div().size(px(1.)).opacity(0.).child(m.input.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("modal-secondary")
-                                            .px_3()
-                                            .py_2()
-                                            .rounded(px(8.))
-                                            .border_1()
-                                            .border_color(theme::glass(0.22))
-                                            .tab_index(0)
-                                            .cursor_pointer()
-                                            .bg(c(ui::panel()))
-                                            .text_color(c(ui::text()))
-                                            .child(confirm.secondary)
-                                            .hover(|s| s.bg(theme::glass(0.12)))
-                                            .focus(|s| s.border_color(c(ui::blue())))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.modal_choice(false, window, cx)
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("modal-primary")
-                                            .px_3()
-                                            .py_2()
-                                            .rounded(px(8.))
-                                            .border_1()
-                                            .border_color(c(primary_color))
-                                            .tab_index(0)
-                                            .cursor_pointer()
-                                            .bg(c(primary_color))
-                                            .text_color(c(accent_foreground(primary_color)))
-                                            .child(confirm.primary)
-                                            .hover(|s| s.opacity(0.88))
-                                            .focus(|s| s.border_color(c(ui::text())))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.modal_choice(true, window, cx)
-                                            })),
-                                    )
-                                    .when_some(confirm.tertiary, |d, tertiary| {
-                                        d.child(
-                                            div()
-                                                .id("modal-tertiary")
-                                                .px_3()
-                                                .py_2()
-                                                .rounded(px(8.))
-                                                .border_1()
-                                                .border_color(c(ui::red()))
-                                                .tab_index(0)
-                                                .cursor_pointer()
-                                                .bg(c(ui::red()))
-                                                .text_color(c(accent_foreground(ui::red())))
-                                                .child(tertiary)
-                                                .hover(|s| s.opacity(0.88))
-                                                .focus(|s| s.border_color(c(ui::text())))
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.modal_delete_choice(window, cx)
-                                                })),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(c(ui::muted()))
-                                    .child(confirm.hint),
-                            )
-                        })
-                        .when(self.confirm_of(&m.kind).is_none() && !matches!(&m.kind, ModalKind::OpenPort(_)), |d| {
-                            d.when(is_new_workspace, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(c(ui::muted()))
-                                        .child("Workspace name or search saved workspaces"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py(px(10.))
-                                    .rounded(px(10.))
-                                    .border_1()
-                                    .border_color(c(ui::blue()).opacity(0.45))
-                                    .bg(c(ui::glass()))
-                                    .font_family(theme::mono())
-                                    .text_size(px(13.))
-                                    .child(m.input.clone()),
-                            )
-                            .child(div().text_size(px(11.)).text_color(c(ui::muted())).child(
-                                if is_new_workspace && has_saved_matches {
-                                    "Tab to select a saved workspace · Enter opens selection; otherwise creates · Esc cancels"
-                                } else if is_new_workspace {
-                                    "Enter creates workspace · Esc cancels"
-                                } else {
-                                    "Enter to confirm · Esc to cancel"
-                                },
-                            ))
-                            .when(is_new_workspace, |d| {
-                                d.child(self.render_saved_workspaces(
-                                    &query,
-                                    selected_workspace,
-                                    cx,
+        let name = query.trim().to_owned();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(field().font_family(theme::mono()).child(m.input.clone()))
+            .when(new_workspace && !self.closed.is_empty(), |d| {
+                d.child(self.render_saved_workspaces(&query, self.saved_workspace_selection, cx))
+            })
+            .child(
+                card_actions()
+                    // Enter is taken by the selection: creating needs its own way.
+                    .when(opens_saved && !name.is_empty(), |d| {
+                        d.child(
+                            focus_ring(button("create-workspace-anyway", ""))
+                                .min_w_0()
+                                .flex_shrink()
+                                .tab_index(0)
+                                .child(div().truncate().child(format!("Create “{name}”")))
+                                .on_key_down(cx.listener(
+                                    |this, ev: &gpui::KeyDownEvent, window, cx| {
+                                        if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                                            cx.stop_propagation();
+                                            this.create_workspace_from_modal(window, cx);
+                                        }
+                                    },
                                 ))
-                            })
-                            .when(
-                                is_new_workspace && has_saved_matches && !query.trim().is_empty(),
-                                |d| {
-                                    d.child(
-                                        div()
-                                            .id("create-workspace-anyway")
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .min_h(px(32.))
-                                            .px_3()
-                                            .rounded(px(8.))
-                                            .cursor_pointer()
-                                            .focusable()
-                                            .tab_index(0)
-                                            .bg(c(ui::blue()).opacity(0.2))
-                                            .text_size(px(11.))
-                                            .child(format!(
-                                                "Create new workspace “{}”",
-                                                query.trim()
-                                            ))
-                                            .on_key_down(cx.listener(
-                                                |this, ev: &gpui::KeyDownEvent, window, cx| {
-                                                    if matches!(
-                                                        ev.keystroke.key.as_str(),
-                                                        "enter" | "space"
-                                                    ) {
-                                                        cx.stop_propagation();
-                                                        this.create_workspace_from_modal(
-                                                            window, cx,
-                                                        );
-                                                    }
-                                                },
-                                            ))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.create_workspace_from_modal(window, cx)
-                                            })),
-                                    )
-                                },
-                            )
-                        }),
-                ),
-            ).with_priority(100),
-        )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create_workspace_from_modal(window, cx)
+                                })),
+                        )
+                        .child(div().flex_1())
+                    })
+                    .child(
+                        focus_ring(button("modal-cancel", "Cancel"))
+                            .tab_index(0)
+                            .child(button_key("Esc"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
+                            ),
+                    )
+                    .child(
+                        button_primary("modal-submit", action)
+                            .debug_selector(|| "modal-submit".into())
+                            .tab_index(0)
+                            .child(button_key("↵"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let Some(modal) = &this.modal else {
+                                    return;
+                                };
+                                let text = modal.input.read(cx).text().to_owned();
+                                this.submit_modal(text, window, cx)
+                            })),
+                    ),
+            )
     }
+}
+
+/// The input of a modal that takes no text, for its Enter and Esc.
+fn hidden_input(m: &Modal) -> Div {
+    div()
+        .absolute()
+        .size(px(1.))
+        .opacity(0.)
+        .child(m.input.clone())
 }

@@ -14,7 +14,7 @@ thread_local! {
 struct Appearance {
     palette: UiPalette,
     mono: String,
-    tokens: [u32; 12],
+    tokens: [u32; 11],
     composer: ComposerColors,
     overlay: u32,
     tones: Tones,
@@ -27,13 +27,15 @@ struct Tones {
     ground: Rgb,
     pane: Rgb,
     raised: Rgb,
+    /// Dialogs, menus and notices, over any of the others. Always opaque.
+    floating: Rgb,
     /// Alpha pieces are painted with: the smallest that can turn an opaque
     /// ground into either tone.
     lift: f32,
 }
 
 impl Tones {
-    fn new(ground: Rgb, pane: Rgb, raised: Rgb) -> Self {
+    fn new(ground: Rgb, pane: Rgb, raised: Rgb, floating: Rgb) -> Self {
         let lift = [pane, raised]
             .into_iter()
             .flat_map(|tone| channels(ground, tone))
@@ -51,6 +53,7 @@ impl Tones {
             ground,
             pane,
             raised,
+            floating,
             lift,
         }
     }
@@ -85,6 +88,7 @@ impl Tones {
             rgb_components(ui::PANEL_DEFAULT),
             rgb_components(ui::GLASS_DEFAULT),
             rgb_components(0x1f222b),
+            rgb_components(0x282c37),
         )
     }
 
@@ -94,11 +98,11 @@ impl Tones {
         let (bg, fg) = (cfg.background, cfg.foreground);
         let black = Rgb(0, 0, 0);
         if !cfg.is_dark() {
-            Self::new(bg.mix(black, 0.10), bg, bg.mix(black, 0.04))
+            Self::new(bg.mix(black, 0.10), bg, bg.mix(black, 0.04), bg)
         } else if bg.0.max(bg.1).max(bg.2) < 0x10 {
-            Self::new(bg, bg.mix(fg, 0.05), bg.mix(fg, 0.10))
+            Self::new(bg, bg.mix(fg, 0.05), bg.mix(fg, 0.10), bg.mix(fg, 0.14))
         } else {
-            Self::new(bg.mix(black, 0.5), bg, bg.mix(fg, 0.05))
+            Self::new(bg.mix(black, 0.5), bg, bg.mix(fg, 0.05), bg.mix(fg, 0.10))
         }
     }
 
@@ -135,7 +139,6 @@ pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
     let tokens = if is_default {
         [
             ui::GLASS_DEFAULT,
-            ui::PANEL_DEFAULT,
             ui::TEXT_DEFAULT,
             ui::TEXT2_DEFAULT,
             ui::MUTED_DEFAULT,
@@ -150,7 +153,6 @@ pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
     } else {
         [
             p.base,
-            p.mantle,
             p.text,
             p.subtext0,
             p.overlay0,
@@ -383,9 +385,14 @@ pub fn selected() -> Hsla {
     glass(0.10)
 }
 
-/// Floating palettes, popovers and dialogs are opaque and lighter than the terminals under them.
+/// Floating palettes, popovers and dialogs are opaque and the lightest tone of all.
 pub fn overlay_surface() -> Hsla {
-    raised_solid()
+    c(Tones::current().floating.hex())
+}
+
+/// Edge of floating surfaces, for when they cover a piece of a similar tone.
+pub fn hairline() -> Hsla {
+    glass(0.10)
 }
 
 pub fn modal_scrim() -> Hsla {
@@ -406,51 +413,48 @@ pub mod ui {
     pub fn glass() -> u32 {
         super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(GLASS_DEFAULT, |a| a.tokens[0]))
     }
-    /// Side panels add rgba(10,11,16,0.25) over the glass.
+    /// The window behind the pieces.
     pub(super) const PANEL_DEFAULT: u32 = 0x0a0b10;
-    pub fn panel() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(PANEL_DEFAULT, |a| a.tokens[1]))
-    }
     pub(super) const TEXT_DEFAULT: u32 = 0xeceef2;
     pub fn text() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(TEXT_DEFAULT, |a| a.tokens[2]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(TEXT_DEFAULT, |a| a.tokens[1]))
     }
     pub(super) const TEXT2_DEFAULT: u32 = 0xc6cad2;
     pub fn text2() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(TEXT2_DEFAULT, |a| a.tokens[3]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(TEXT2_DEFAULT, |a| a.tokens[2]))
     }
     pub(super) const MUTED_DEFAULT: u32 = 0x9aa1ad;
     pub fn muted() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(MUTED_DEFAULT, |a| a.tokens[4]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(MUTED_DEFAULT, |a| a.tokens[3]))
     }
     pub(super) const FAINT_DEFAULT: u32 = 0x6b7280;
     pub fn faint() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(FAINT_DEFAULT, |a| a.tokens[5]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(FAINT_DEFAULT, |a| a.tokens[4]))
     }
     pub(super) const BLUE_DEFAULT: u32 = 0x9cc0ff;
     pub fn blue() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(BLUE_DEFAULT, |a| a.tokens[6]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(BLUE_DEFAULT, |a| a.tokens[5]))
     }
     pub(super) const GREEN_DEFAULT: u32 = 0xa6e3a1;
     pub fn green() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(GREEN_DEFAULT, |a| a.tokens[7]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(GREEN_DEFAULT, |a| a.tokens[6]))
     }
     pub(super) const ORANGE_DEFAULT: u32 = 0xf9b27a;
     pub fn orange() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(ORANGE_DEFAULT, |a| a.tokens[8]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(ORANGE_DEFAULT, |a| a.tokens[7]))
     }
     pub(super) const PURPLE_DEFAULT: u32 = 0xd9c2ff;
     pub fn purple() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(PURPLE_DEFAULT, |a| a.tokens[9]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(PURPLE_DEFAULT, |a| a.tokens[8]))
     }
     pub(super) const RED_DEFAULT: u32 = 0xf38ba8;
     pub fn red() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(RED_DEFAULT, |a| a.tokens[10]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(RED_DEFAULT, |a| a.tokens[9]))
     }
     /// Branch glyphs in menus.
     pub(super) const VIOLET_DEFAULT: u32 = 0xa78bfa;
     pub fn violet() -> u32 {
-        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(VIOLET_DEFAULT, |a| a.tokens[11]))
+        super::APPEARANCE.with(|s| s.borrow().as_ref().map_or(VIOLET_DEFAULT, |a| a.tokens[10]))
     }
 
     /// Workspace colors offered by the color picker.
@@ -563,7 +567,7 @@ mod opacity_tests {
             (light, Rgb(255, 255, 255), Rgb(245, 245, 245)),
             (Rgb(0, 0, 0), Rgb(0, 0, 0), Rgb(0, 0, 0)),
         ] {
-            let tones = Tones::new(ground, tone, other);
+            let tones = Tones::new(ground, tone, other, other);
             for opacity in [1.0, 0.82, 0.4, 0.05] {
                 let base = c(ground.hex()).opacity(tones.ground_alpha(opacity));
                 let (under, under_a) = premultiplied(base);

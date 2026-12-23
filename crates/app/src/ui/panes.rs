@@ -67,16 +67,9 @@ impl Telar {
                 .child(format!("Server running on localhost:{port}"))
                 .child(div().flex_1())
                 .child(
-                    div()
-                        .id("open-port-in-browser")
-                        .px_2()
-                        .py_1()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_color(c(ui::blue()))
-                        .underline()
-                        .hover(|style| style.bg(green.opacity(0.12)))
-                        .child("Open in browser")
+                    button("open-port-in-browser", "Open in browser")
+                        .h(px(24.))
+                        .text_size(px(12.))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.open_in_browser(port, cx)),
                         ),

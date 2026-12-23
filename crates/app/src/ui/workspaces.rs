@@ -26,13 +26,11 @@ impl Telar {
                 .gap(px(8.))
                 .min_h(px(32.))
                 .px_2()
-                .rounded(px(7.))
+                .rounded(px(ITEM_RADIUS))
                 .cursor_pointer()
                 .focusable()
                 .tab_index(0)
-                .when(Some(index) == selected_index, |d| {
-                    d.bg(c(ui::blue()).opacity(0.14))
-                })
+                .when(Some(index) == selected_index, |d| d.bg(theme::selected()))
                 .hover(|s| s.bg(theme::glass(0.06)))
                 .on_key_down(
                     cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
@@ -60,7 +58,7 @@ impl Telar {
                         .id(("saved-workspace-reopen", id as u64))
                         .px_2()
                         .py_1()
-                        .rounded(px(6.))
+                        .rounded_full()
                         .cursor_pointer()
                         .focusable()
                         .tab_index(0)
@@ -91,7 +89,7 @@ impl Telar {
                         .gap(px(3.))
                         .px_2()
                         .py_1()
-                        .rounded(px(6.))
+                        .rounded_full()
                         .cursor_pointer()
                         .focusable()
                         .tab_index(0)
@@ -119,17 +117,7 @@ impl Telar {
             .flex_col()
             .gap(px(4.))
             .pt_1()
-            .child(section("Saved workspaces"))
-            .when(self.closed.is_empty(), |d| {
-                d.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_size(px(11.))
-                        .text_color(c(ui::muted()))
-                        .child("No saved workspaces"),
-                )
-            })
+            .child(section("Saved workspaces").child(kbd("Tab")))
             .when(!self.closed.is_empty(), |d| {
                 if matches.is_empty() {
                     d.child(
@@ -303,7 +291,6 @@ impl Telar {
     pub(super) fn render_switcher(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.workspaces.iter().enumerate().map(|(i, ws)| {
             let active = i == self.active;
-            let color = self.ws_color(ws.rec.id);
             let ports = self.ws_ports(ws).0.len();
             let id = ws.rec.id;
             let row = div()
@@ -314,9 +301,9 @@ impl Telar {
                 .w_full()
                 .min_h(px(40.))
                 .px(px(10.))
-                .rounded(px(8.))
+                .rounded(px(ITEM_RADIUS))
                 .cursor_pointer()
-                .when(active, |d| d.bg(c(color).opacity(0.18)))
+                .when(active, |d| d.bg(theme::selected()))
                 .hover(|s| s.bg(theme::glass(0.06)))
                 .child(self.workspace_marker(&ws.rec, 10.))
                 .child(div().flex_1().truncate().child(ws.rec.name.clone()))
@@ -360,7 +347,7 @@ impl Telar {
                     .gap(px(10.))
                     .min_h(px(36.))
                     .px(px(10.))
-                    .rounded(px(8.))
+                    .rounded(px(ITEM_RADIUS))
                     .cursor_pointer()
                     .text_color(c(ui::text2()))
                     .hover(|s| s.bg(theme::glass(0.06)))
@@ -403,7 +390,7 @@ impl Telar {
                             .gap(px(10.))
                             .min_h(px(34.))
                             .px(px(10.))
-                            .rounded(px(8.))
+                            .rounded(px(ITEM_RADIUS))
                             .cursor_pointer()
                             .text_color(c(ui::text2()))
                             .hover(|s| s.bg(theme::glass(0.06)).text_color(c(ui::text())))
@@ -419,7 +406,7 @@ impl Telar {
                                     .gap(px(4.))
                                     .h(px(26.))
                                     .px_2()
-                                    .rounded(px(7.))
+                                    .rounded_full()
                                     .cursor_pointer()
                                     .text_size(px(11.))
                                     .text_color(c(ui::red()))

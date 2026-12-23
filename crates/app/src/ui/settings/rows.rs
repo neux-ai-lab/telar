@@ -2,16 +2,6 @@
 //! a name, what it does, and one control on the right.
 use super::*;
 
-const ROW_RADIUS: f32 = 10.;
-
-/// Transparent until focused, so focusing a control never moves the layout.
-fn focus_ring<E: InteractiveElement + Styled>(element: E) -> E {
-    element
-        .border_1()
-        .border_color(c(ui::blue()).opacity(0.0))
-        .focus(|s| s.border_color(c(ui::blue())))
-}
-
 pub(super) fn settings_button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {
     focus_ring(button(id, label).flex_shrink_0().tab_index(0))
 }
@@ -147,8 +137,8 @@ fn switch(on: bool) -> Div {
 pub(super) fn card(rows: Vec<Stateful<Div>>) -> impl Iterator<Item = Stateful<Div>> {
     let last = rows.len().saturating_sub(1);
     rows.into_iter().enumerate().map(move |(index, row)| {
-        row.when(index == 0, |d| d.rounded_t(px(ROW_RADIUS)))
+        row.when(index == 0, |d| d.rounded_t(px(ITEM_RADIUS)))
             .when(index > 0, |d| d.mt(px(1.)))
-            .when(index == last, |d| d.rounded_b(px(ROW_RADIUS)))
+            .when(index == last, |d| d.rounded_b(px(ITEM_RADIUS)))
     })
 }

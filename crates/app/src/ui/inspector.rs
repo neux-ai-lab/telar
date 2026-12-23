@@ -4,10 +4,6 @@ use crate::app::agent_usage::AccountQuotas;
 use crate::app::files::PanelTab;
 use telarterm_hooks::install;
 
-fn sub_dot(running: bool) -> Div {
-    dot(c(if running { ui::purple() } else { ui::green() }), 6.)
-}
-
 /// Color of a "% left" figure: calm while there is room, warm as it runs out.
 fn remaining_color(remaining: f64) -> u32 {
     if remaining < 15. {
@@ -104,7 +100,6 @@ impl Telar {
             .children(agents.into_iter().map(|(id, entry)| {
                 let on = selected == Some(id);
                 let tracker = &entry.tracker;
-                let color = self.agent_color(entry);
                 let (_, branch) = self.terminal_context(id);
                 let cwd = tracker
                     .reported_cwd
@@ -132,7 +127,7 @@ impl Telar {
                 });
                 let summary = AgentSummary {
                     name: name.clone(),
-                    color,
+                    color: self.agent_color(entry),
                     state: tracker.state,
                     activity: activity.clone(),
                     since: elapsed(tracker.since.elapsed().as_secs()),
@@ -331,21 +326,17 @@ impl Telar {
                 } else {
                     format!("{} hooks are not installed", agent.label())
                 };
-                div()
-                    .flex()
+                block()
+                    .flex_row()
                     .items_center()
                     .gap_2()
-                    .px_2()
-                    .py(px(7.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(c(ui::orange()).opacity(0.35))
-                    .bg(c(ui::orange()).opacity(0.08))
+                    .py_2()
+                    .bg(c(ui::orange()).opacity(0.10))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(11.5))
-                            .text_color(c(ui::text2()))
+                            .text_size(px(12.))
+                            .text_color(c(ui::text()))
                             .child(message),
                     )
                     .child(
@@ -384,31 +375,16 @@ impl Telar {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_baseline()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c(ui::text()))
-                            .child(name),
-                    )
+                    .child(card_title(name).flex_1().truncate())
+                    .child(state_word(tracker.state).text_size(px(12.)))
                     .child(
                         div()
                             .flex_shrink_0()
                             .text_size(px(12.))
-                            .text_color(c(match tracker.state {
-                                AgentState::Idle => ui::muted(),
-                                state => state_color(state),
-                            }))
-                            .child(format!(
-                                "{} {}",
-                                tracker.state.label(),
-                                elapsed(tracker.since.elapsed().as_secs())
-                            )),
+                            .text_color(c(ui::muted()))
+                            .child(elapsed(tracker.since.elapsed().as_secs())),
                     ),
             )
             .when_some(detail, |d, detail| {
@@ -433,7 +409,7 @@ impl Telar {
         let context = (usage.context.is_some() || !context_rows.is_empty()).then(|| {
             panel_card("Context")
                 .when_some(usage.context, |d, remaining| {
-                    d.child(meter_row("Remaining", remaining, None))
+                    d.child(meter_row("Remaining", remaining))
                 })
                 .children(context_rows)
         });
@@ -470,7 +446,7 @@ impl Telar {
         // Provider quotas that are still current.
         let quotas: Vec<_> = quota_rows(self.agent_quotas(entry))
             .into_iter()
-            .map(|(label, remaining)| meter_row(label, remaining, None))
+            .map(|(label, remaining)| meter_row(label, remaining))
             .collect();
         // Claude only reports context and limits through its status line.
         let is_claude = tracker
@@ -508,9 +484,9 @@ impl Telar {
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap(px(theme::GAP))
                 .children(hook_notice)
-                .child(header)
+                .child(header.px(px(2.)).pb_2())
                 .when(can_resume, |d| {
                     d.child(
                         button(("resume-session", id as u64), "Resume recent session")
@@ -566,7 +542,6 @@ impl Telar {
                                     .items_center()
                                     .gap_2()
                                     .text_size(px(12.))
-                                    .child(sub_dot(sub.running))
                                     .child(
                                         div()
                                             .flex_1()
@@ -577,9 +552,8 @@ impl Telar {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.))
-                                            .text_color(c(ui::muted()))
-                                            .child(if sub.running { "running" } else { "done" }),
+                                            .flex_shrink_0()
+                                            .child(state_word(sub_state(sub.running))),
                                     )
                             }))
                             .when(tracker.omitted_subagents > 0, |d| {
@@ -696,43 +670,33 @@ struct AgentHoverCard(AgentSummary);
 impl Render for AgentHoverCard {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let s = &self.0;
-        let state_hex = state_color(s.state);
         div()
             .w(px(260.))
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(10.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(theme::glass(0.12))
-            // Same tint as the terminals, fully opaque: no blur bleeds through the text.
-            .bg(theme::overlay_surface())
+            .p_3()
+            .map(floating)
             .text_size(px(12.))
-            .text_color(c(ui::text()))
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_baseline()
                     .gap_2()
-                    .child(dot(c(s.color), 7.))
                     .child(
-                        div()
+                        card_title(s.name.clone())
                             .flex_1()
-                            .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(s.name.clone()),
+                            .text_size(px(13.))
+                            .text_color(c(s.color)),
                     )
+                    .child(state_word(s.state))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
+                            .flex_shrink_0()
                             .text_size(px(11.))
-                            .text_color(c(ui::text2()))
-                            .child(dot(c(state_hex), 6.))
-                            .child(format!("{} · {}", s.state.label(), s.since)),
+                            .text_color(c(ui::muted()))
+                            .child(s.since.clone()),
                     ),
             )
             .child(div().text_color(c(ui::text2())).child(s.activity.clone()))
@@ -745,51 +709,42 @@ impl Render for AgentHoverCard {
                     .text_size(px(10.5))
                     .text_color(c(ui::muted()))
                     .child(div().truncate().child(tree::tail_path(&s.path, 40)))
-                    .child(
-                        div().truncate().child(
-                            [s.branch.clone(), s.pid.map(|pid| format!("pid {pid}"))]
-                                .into_iter()
-                                .flatten()
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                        ),
+                    .children(
+                        [s.branch.clone(), s.pid.map(|pid| format!("pid {pid}"))]
+                            .into_iter()
+                            .flatten()
+                            .map(|line| div().truncate().child(line)),
                     ),
             )
-            .child(div().h(px(1.)).bg(theme::glass(0.08)))
+            .child(div().h(px(1.)).bg(ui::divider()))
             .child(match s.context {
-                Some(remaining) => meter_row("Context", remaining, None),
+                Some(remaining) => meter_row("Context", remaining),
                 None => kv("Context", "Not reported".into()),
             })
             .children(
                 s.quotas
                     .iter()
-                    .map(|(label, remaining)| meter_row(label, *remaining, None)),
+                    .map(|(label, remaining)| meter_row(label, *remaining)),
             )
             .when(s.quotas.is_empty(), |d| {
                 d.child(kv("Limits", "Not reported".into()))
             })
-            .when(!s.tokens.is_empty(), |d| {
-                d.child(kv(
-                    "Tokens",
-                    s.tokens
-                        .iter()
-                        .map(|(label, value)| format!("{label} {value}"))
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                ))
-            })
+            .children(
+                s.tokens
+                    .iter()
+                    .map(|(label, value)| kv(label, format!("{value} tokens"))),
+            )
             .when_some(s.cost, |d, cost| {
                 d.child(kv("Cost (est.)", format!("${cost:.2}")))
             })
             .when(!s.subs.is_empty(), |d| {
-                d.child(div().h(px(1.)).bg(theme::glass(0.08)))
+                d.child(div().h(px(1.)).bg(ui::divider()))
                     .children(s.subs.iter().map(|(label, running)| {
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
                             .text_size(px(11.5))
-                            .child(sub_dot(*running))
                             .child(
                                 div()
                                     .flex_1()
@@ -798,6 +753,7 @@ impl Render for AgentHoverCard {
                                     .text_color(c(ui::text2()))
                                     .child(label.clone()),
                             )
+                            .child(state_word(sub_state(*running)))
                     }))
             })
     }
@@ -815,22 +771,24 @@ fn format_tokens(v: Option<u64>) -> String {
     }
 }
 
-/// Grouped block of the detail panel. A darker backing keeps text legible over the blurred wallpaper.
+/// Group of the detail panel, apart from the others by its fill.
 fn panel_card(title: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(7.))
-        .pt(px(12.))
-        .border_t_1()
-        .border_color(ui::divider())
-        .child(
-            div()
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(c(ui::muted()))
-                .child(title),
-        )
+    block().gap(px(8.)).child(
+        div()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c(ui::muted()))
+            .child(title),
+    )
+}
+
+/// Sub-agents only report whether they are still at it.
+fn sub_state(running: bool) -> AgentState {
+    if running {
+        AgentState::Running
+    } else {
+        AgentState::Done
+    }
 }
 
 fn kv(label: &'static str, value: String) -> Div {
@@ -855,7 +813,7 @@ fn kv(label: &'static str, value: String) -> Div {
 }
 
 /// Label, "% left" and a thin bar of what remains.
-fn meter_row(label: &'static str, remaining: f64, note: Option<String>) -> Div {
+fn meter_row(label: &'static str, remaining: f64) -> Div {
     let color = c(remaining_color(remaining));
     div()
         .flex()
@@ -865,18 +823,9 @@ fn meter_row(label: &'static str, remaining: f64, note: Option<String>) -> Div {
             div()
                 .flex()
                 .gap_2()
-                .items_baseline()
+                .justify_between()
                 .text_size(px(12.))
                 .child(div().text_color(c(ui::text2())).child(label))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(10.5))
-                        .text_color(c(ui::muted()))
-                        .children(note),
-                )
                 .child(
                     div()
                         .flex_shrink_0()

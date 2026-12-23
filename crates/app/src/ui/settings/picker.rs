@@ -410,7 +410,7 @@ impl Telar {
             .gap_2()
             .h(px(ROW_HEIGHT))
             .px_3()
-            .rounded(px(8.))
+            .rounded(px(ITEM_RADIUS))
             .cursor_pointer()
             .when(highlighted, |d| d.bg(c(ui::blue()).opacity(0.18)))
             .hover(|d| d.bg(c(ui::blue()).opacity(0.10)))
@@ -512,10 +512,7 @@ impl Telar {
                     .max_w_full()
                     .flex()
                     .flex_col()
-                    .rounded(px(14.))
-                    .bg(theme::overlay_surface())
-                    .border_1()
-                    .border_color(theme::glass(0.16))
+                    .map(floating)
                     .overflow_hidden()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .capture_key_down(cx.listener(Self::picker_key))
@@ -565,15 +562,17 @@ impl Telar {
                                     .flex_1()
                                     .text_size(px(11.))
                                     .text_color(c(ui::muted()))
-                                    .child("↑↓ or Tab preview · Enter apply · Esc cancel"),
+                                    .child("↑↓ or Tab to preview"),
                             )
                             .child(
                                 settings_button("picker-cancel", "Cancel")
+                                    .child(button_key("Esc"))
                                     .activate(cx, |this, w, cx| this.cancel_picker(w, cx)),
                             )
                             .child(
-                                settings_button("picker-apply", "Apply")
-                                    .border_color(c(ui::blue()))
+                                button_primary("picker-apply", "Apply")
+                                    .tab_index(0)
+                                    .child(button_key("↵"))
                                     .activate(cx, |this, w, cx| this.commit_picker(w, cx)),
                             ),
                     ),
@@ -597,7 +596,7 @@ impl Telar {
                 .child("Blocks off: your shell prompt (Starship, Powerlevel10k…) is shown as is.")
                 .into_any_element(),
             PickerValue::Blocks(style) => div()
-                .rounded(px(8.))
+                .rounded(px(ITEM_RADIUS))
                 .px_2()
                 .py_1()
                 .bg(telarterm_term::colors::to_hsla(
