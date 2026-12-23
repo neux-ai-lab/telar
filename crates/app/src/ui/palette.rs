@@ -29,6 +29,7 @@ enum Cmd {
     GoToPort(PortInfo),
     InstallHooks,
     ToggleRawInput,
+    ToggleSimpleMode,
     ToggleShellIntegration,
     Onboarding,
 }
@@ -386,6 +387,16 @@ impl Telar {
                     "⌘⇧I",
                     Cmd::ToggleRawInput,
                 ),
+                e(
+                    if self.appearance.simple_mode {
+                        "Turn off simple mode"
+                    } else {
+                        "Turn on simple mode (hide files and changes)"
+                    },
+                    "View",
+                    "",
+                    Cmd::ToggleSimpleMode,
+                ),
             ]);
             for repo in self.ws_repos(ws) {
                 let repo_name = repo
@@ -605,6 +616,7 @@ impl Telar {
             }
             Cmd::InstallHooks => self.install_hooks(window, cx),
             Cmd::ToggleRawInput => self.toggle_raw_input(window, cx),
+            Cmd::ToggleSimpleMode => self.toggle_simple_mode(window, cx),
             Cmd::ToggleShellIntegration => {
                 let enable = self.store.get("shell_integration").as_deref() == Some("false");
                 let saved = self

@@ -51,6 +51,21 @@ impl Telar {
         self.refresh_appearance(window, cx);
     }
 
+    /// "Simple mode" of Settings. Only hides: open files, the panel's tab and the
+    /// other settings come back as they were when it is turned off.
+    pub(crate) fn toggle_simple_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut prefs = self.appearance.clone();
+        prefs.simple_mode = !prefs.simple_mode;
+        if self.save_appearance(prefs, cx) {
+            self.editor.full = false;
+            // Its field may hold the keyboard, and is about to be hidden.
+            self.files.finder = None;
+            self.rebuild_file_rows(cx);
+            self.refresh_changes(true, cx);
+            self.focus_active_pane(window, cx);
+        }
+    }
+
     fn refresh_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let effective = self
             .appearance

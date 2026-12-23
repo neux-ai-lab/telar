@@ -122,7 +122,9 @@ impl EditorUi {
 impl Telar {
     /// The viewer is on screen, beside the terminals.
     pub(crate) fn editor_open(&self) -> bool {
-        self.editor.state.open && !self.editor.state.files.is_empty()
+        self.editor.state.open
+            && !self.editor.state.files.is_empty()
+            && !self.appearance.simple_mode
     }
 
     /// The viewer covers the terminals and the composer.
@@ -132,7 +134,7 @@ impl Telar {
 
     /// Gives the file the whole middle of the window, or the terminals back.
     pub(crate) fn toggle_full_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.state.files.is_empty() {
+        if self.editor.state.files.is_empty() || self.appearance.simple_mode {
             return;
         }
         self.editor.full = !self.editor_full();
@@ -144,13 +146,16 @@ impl Telar {
     /// File the user is reading, which the lists highlight.
     pub(crate) fn viewed_file(&self) -> Option<&Path> {
         let file = self.editor.state.active_file();
-        file.filter(|_| self.editor.state.open)
+        file.filter(|_| self.editor_open())
             .map(|file| file.path.as_path())
     }
 
     /// Opens a file in the viewer. One that was already open is read again:
     /// an agent may have changed it since.
     pub(crate) fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.appearance.simple_mode {
+            return;
+        }
         self.editor.state.open(path);
         self.editor.scroll = None;
         self.reload_viewed_file(cx);
@@ -260,7 +265,7 @@ impl Telar {
 
     /// Hides or shows the viewer, keeping the open files.
     pub(crate) fn toggle_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.state.files.is_empty() {
+        if self.editor.state.files.is_empty() || self.appearance.simple_mode {
             return;
         }
         self.editor.state.open = !self.editor.state.open;

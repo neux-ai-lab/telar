@@ -264,7 +264,7 @@ impl Telar {
         line: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.appearance.show_changes {
+        if !self.lists_changes() {
             return None;
         }
         let changes = self

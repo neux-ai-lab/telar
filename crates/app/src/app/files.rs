@@ -429,14 +429,28 @@ impl Telar {
         cx.notify();
     }
 
+    /// The tab the right panel shows: only the agent's in simple mode.
+    pub(crate) fn shown_panel_tab(&self) -> PanelTab {
+        if self.appearance.simple_mode {
+            PanelTab::Agent
+        } else {
+            self.panel_tab
+        }
+    }
+
+    /// The sidebar lists what changed in each working copy.
+    pub(crate) fn lists_changes(&self) -> bool {
+        self.appearance.show_changes && !self.appearance.simple_mode
+    }
+
     /// The tree is on screen, so it is worth reading.
     fn files_visible(&self) -> bool {
-        self.show_inspector && self.panel_tab == PanelTab::Files && !self.home_open()
+        self.show_inspector && self.shown_panel_tab() == PanelTab::Files && !self.home_open()
     }
 
     /// Working copies whose changes the sidebar shows right now.
     fn changes_visible(&self) -> Vec<PathBuf> {
-        if !self.appearance.show_changes || !self.show_sidebar || self.home_open() {
+        if !self.lists_changes() || !self.show_sidebar || self.home_open() {
             return Vec::new();
         }
         let mut paths = self
@@ -580,7 +594,7 @@ impl Telar {
         cx.notify();
     }
 
-    fn rebuild_file_rows(&mut self, cx: &gpui::App) {
+    pub(crate) fn rebuild_file_rows(&mut self, cx: &gpui::App) {
         let query = self
             .files
             .finder

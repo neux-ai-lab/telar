@@ -468,21 +468,23 @@ impl Telar {
                             }),
                     )
             })
-            .child({
-                let on = self.appearance.show_changes;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_h(px(32.))
-                    .child(div().flex_1().child("Changed files in the sidebar"))
-                    .child(
-                        settings_button("show-changes", if on { "✓ On" } else { "Off" })
-                            .when(on, |d| {
-                                d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
-                            })
+            .child(
+                setting_label(
+                    "Simple mode",
+                    "Only terminals and agents: no files or changes",
+                )
+                .child(
+                    on_off("simple-mode", self.appearance.simple_mode)
+                        .activate(cx, |this, window, cx| this.toggle_simple_mode(window, cx)),
+                ),
+            )
+            .when(!self.appearance.simple_mode, |d| {
+                d.child(
+                    setting_label("Changed files in the sidebar", "").child(
+                        on_off("show-changes", self.appearance.show_changes)
                             .activate(cx, |this, _, cx| this.toggle_show_changes(cx)),
-                    )
+                    ),
+                )
             })
             .child(self.picker_row("Window blur", blur_value, PickerKind::Blur, cx))
             .child(
@@ -731,6 +733,31 @@ fn swatch(color: u32) -> Div {
         .border_1()
         .border_color(theme::glass(0.2))
         .bg(c(color))
+}
+
+/// A setting's name, and in a word what it does, before its control.
+fn setting_label(label: &'static str, detail: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_h(px(32.))
+        .child(div().flex_shrink_0().child(label))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(11.5))
+                .text_color(c(ui::muted()))
+                .child(detail),
+        )
+}
+
+fn on_off(id: &'static str, on: bool) -> Stateful<Div> {
+    settings_button(id, if on { "✓ On" } else { "Off" }).when(on, |d| {
+        d.bg(theme::glass(0.13)).font_weight(FontWeight::SEMIBOLD)
+    })
 }
 
 fn settings_button(id: impl Into<ElementId>, label: &str) -> Stateful<Div> {

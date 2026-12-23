@@ -227,10 +227,14 @@ mod tests {
         assert_eq!(size_at(Edge::Viewer, 1., 0., 1000.), 1. - VIEWER_MIN_SHARE);
     }
 
-    /// The real window: drag the sidebar's gap, reset it, and read a file full
-    /// size and back.
-    #[gpui::test]
-    fn drags_a_panel_and_opens_a_file_full_size(cx: &mut TestAppContext) {
+    /// A real Telar window over a throwaway data directory.
+    fn test_window(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::Entity<Telar>,
+        &mut gpui::VisualTestContext,
+    ) {
         let dir = tempfile::Builder::new()
             .prefix("telar-")
             .tempdir_in("/tmp")
@@ -253,6 +257,14 @@ mod tests {
             Telar::new(telarterm_config::Config::default(), startup, window, cx)
         });
         cx.simulate_resize(size(px(1440.), px(900.)));
+        (dir, telar, cx)
+    }
+
+    /// The real window: drag the sidebar's gap, reset it, and read a file full
+    /// size and back.
+    #[gpui::test]
+    fn drags_a_panel_and_opens_a_file_full_size(cx: &mut TestAppContext) {
+        let (dir, telar, cx) = test_window(cx);
 
         let handle = cx.debug_bounds("sidebar_width").unwrap();
         assert_eq!(handle.left(), px(theme::GAP + 272.));
@@ -285,5 +297,41 @@ mod tests {
         assert!(!telar.read_with(cx, |t, _| t.editor_full()));
         cx.simulate_keystrokes("cmd-shift-j escape");
         assert!(telar.read_with(cx, |t, _| t.editor_open() && !t.editor_full()));
+    }
+
+    #[gpui::test]
+    fn simple_mode_hides_files_and_brings_them_back(cx: &mut TestAppContext) {
+        let (dir, telar, cx) = test_window(cx);
+        let file = dir.path().join("a.md");
+        std::fs::write(&file, "# Hi\n").unwrap();
+        telar.update(cx, |t, cx| {
+            t.show_panel_tab(crate::app::files::PanelTab::Files, cx);
+            t.open_file(file.clone(), cx);
+        });
+        cx.simulate_keystrokes("cmd-shift-j");
+        let toggle = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| telar.update(cx, |t, cx| t.toggle_simple_mode(window, cx)));
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut gpui::VisualTestContext| {
+            telar.read_with(cx, |t, _| {
+                let files = t.shown_panel_tab() == crate::app::files::PanelTab::Files;
+                (t.editor_open(), files, t.lists_changes())
+            })
+        };
+        assert_eq!(shown(cx), (true, true, true));
+        toggle(cx);
+        assert_eq!(shown(cx), (false, false, false));
+        // Neither the shortcut nor a link to a file brings the viewer in.
+        cx.simulate_keystrokes("cmd-shift-j");
+        telar.update(cx, |t, cx| t.open_file(file, cx));
+        assert_eq!(shown(cx), (false, false, false));
+        let saved = telar.read_with(cx, |t, _| {
+            crate::settings::Preferences::load(&t.store).0.simple_mode
+        });
+        assert!(saved);
+        toggle(cx);
+        assert_eq!(shown(cx), (true, true, true));
+        assert!(!telar.read_with(cx, |t, _| t.editor_full()));
     }
 }

@@ -624,7 +624,8 @@ impl Telar {
         width: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let tab = self.panel_tab;
+        let tab = self.shown_panel_tab();
+        let simple = self.appearance.simple_mode;
         piece(theme::raised())
             .id("right-panel")
             .w(px(width))
@@ -633,25 +634,25 @@ impl Telar {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                div().flex_shrink_0().p_4().pb_3().child(
-                    segmented()
-                        .child(
-                            segment("panel-tab-agent", "Agent", tab == PanelTab::Agent).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.show_panel_tab(PanelTab::Agent, cx)
-                                }),
+            .when(!simple, |d| {
+                d.child(
+                    div().flex_shrink_0().p_4().pb_3().child(
+                        segmented()
+                            .child(
+                                segment("panel-tab-agent", "Agent", tab == PanelTab::Agent)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_panel_tab(PanelTab::Agent, cx)
+                                    })),
+                            )
+                            .child(
+                                segment("panel-tab-files", "Files", tab == PanelTab::Files)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_panel_tab(PanelTab::Files, cx)
+                                    })),
                             ),
-                        )
-                        .child(
-                            segment("panel-tab-files", "Files", tab == PanelTab::Files).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.show_panel_tab(PanelTab::Files, cx)
-                                }),
-                            ),
-                        ),
-                ),
-            )
+                    ),
+                )
+            })
             .child(match tab {
                 PanelTab::Files => self.render_files(cx).into_any_element(),
                 PanelTab::Agent => div()
@@ -661,6 +662,8 @@ impl Telar {
                     .overflow_y_scroll()
                     .px_4()
                     .pb_4()
+                    // The tabs above leave this room when they are there.
+                    .when(simple, |d| d.pt_4())
                     .map(|d| match self.render_inspector(cx) {
                         Some(agent) => d.child(agent),
                         None => d.child(
@@ -672,16 +675,18 @@ impl Telar {
                     })
                     .into_any_element(),
             })
-            .child(
-                div().flex_shrink_0().px_4().pt_3().pb_4().child(
-                    button("open-in-zed", "Open in Zed")
-                        .w_full()
-                        .h(px(34.))
-                        .text_color(c(ui::text()))
-                        .child(kbd("⌘⇧E"))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_active_in_zed(cx))),
-                ),
-            )
+            .when(!simple, |d| {
+                d.child(
+                    div().flex_shrink_0().px_4().pt_3().pb_4().child(
+                        button("open-in-zed", "Open in Zed")
+                            .w_full()
+                            .h(px(34.))
+                            .text_color(c(ui::text()))
+                            .child(kbd("⌘⇧E"))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_active_in_zed(cx))),
+                    ),
+                )
+            })
     }
 }
 
