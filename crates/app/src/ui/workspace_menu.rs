@@ -289,10 +289,7 @@ impl Telar {
             .flex_col()
             .gap(px(2.))
             .p_1p5()
-            .rounded(px(10.))
-            .bg(theme::overlay_surface())
-            .border_1()
-            .border_color(theme::glass(0.14));
+            .map(floating);
         let mut grid = div().flex().flex_wrap().gap(px(4.)).p_1();
         for (index, (command, name, enabled)) in self.menu_items(state).into_iter().enumerate() {
             let cell = matches!(command, Command::Color(_) | Command::Icon(Some(_)));
@@ -308,36 +305,23 @@ impl Telar {
                 Command::Notify(level) => self.attention.workspace(Some(state.workspace)) == level,
                 _ => false,
             };
-            let row = div()
-                .id(("workspace-command", index))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(5.))
-                .h(px(27.))
-                .px_2()
-                .text_size(px(12.))
-                .text_color(if enabled {
-                    c(ui::text())
-                } else {
-                    c(ui::muted())
-                })
-                .when(cell, |d| d.justify_center().px_0())
-                .when(selected || chosen, |d| {
-                    d.bg(c(ui::blue()).opacity(if selected { 0.28 } else { 0.14 }))
-                })
-                .when(enabled, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(c(ui::blue()).opacity(0.24)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.run_workspace_command(command, window, cx)
-                        }))
-                });
+            let row = menu_item(
+                ("workspace-command", index),
+                enabled,
+                selected || (cell && chosen),
+            )
+            .when(cell, |d| d.justify_center().px_0().py_0())
+            .when(enabled, |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_workspace_command(command, window, cx)
+                }))
+            });
             match command {
                 Command::Color(color) => {
                     let cell = row
                         .w(px(21.))
-                        .h(px(24.))
+                        .min_h(px(24.))
+                        .rounded(px(6.))
                         .tooltip(move |_, cx| menu_tooltip(name, cx));
                     grid = if let Some(hex) = color {
                         grid.child(cell.child(dot(c(hex), 14.)))
@@ -349,7 +333,7 @@ impl Telar {
                     if let Some(path) = workspace_icon_path(slug) {
                         grid = grid.child(
                             row.w(px(53.))
-                                .h(px(34.))
+                                .min_h(px(34.))
                                 .tooltip(move |_, cx| menu_tooltip(name, cx))
                                 .child(icon(path, 17., c(self.ws_color(state.workspace)))),
                         );
@@ -362,16 +346,13 @@ impl Telar {
                             | Command::Close
                             | Command::Notify(WorkspaceNotify::Inherit)
                     ) {
-                        panel =
-                            panel.child(div().h(px(1.)).flex_shrink_0().bg(ui::divider()).my_1());
+                        panel = panel.child(menu_divider());
                     }
-                    panel = panel.child(row.child(name).when(chosen, |d| d.child("✓")));
+                    panel = panel.child(row.child(div().flex_1().child(name)).child(check(chosen)));
                 }
             }
         }
-        panel = panel
-            .child(div().h(px(1.)).flex_shrink_0().bg(ui::divider()).my_1())
-            .child(grid);
+        panel = panel.child(menu_divider()).child(grid);
 
         Some(
             div()
@@ -418,13 +399,7 @@ struct MenuTooltip(SharedString);
 
 impl Render for MenuTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(theme::overlay_surface())
-            .text_color(c(ui::text()))
-            .child(self.0.clone())
+        tooltip_surface().child(self.0.clone())
     }
 }
 

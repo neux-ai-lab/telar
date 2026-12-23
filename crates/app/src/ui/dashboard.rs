@@ -256,30 +256,12 @@ fn home_relative(path: &Path) -> String {
 fn chip(text: impl Into<SharedString>) -> Div {
     div()
         .flex_shrink_0()
-        .px_1()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme::glass(0.12))
-        .text_size(px(10.))
+        .px(px(6.))
+        .rounded_full()
+        .bg(theme::glass(0.08))
+        .text_size(px(10.5))
         .text_color(c(ui::muted()))
         .child(text.into())
-}
-
-fn state_pill(state: AgentState, seconds: u64) -> Div {
-    let tone = c(state_color(state));
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .gap(px(5.))
-        .px(px(7.))
-        .py(px(2.))
-        .rounded_full()
-        .bg(tone.opacity(0.14))
-        .text_size(px(11.))
-        .text_color(c(ui::text2()))
-        .child(dot(tone, 6.))
-        .child(format!("{} · {}", state.label(), elapsed(seconds)))
 }
 
 impl Telar {
@@ -562,8 +544,8 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .child(dot(c(state_color(state)), 6.))
-                    .child(format!("{n} {}", state.label()))
+                    .child(n.to_string())
+                    .child(state_word(state).text_size(px(12.)))
             })
             .collect();
         div()
@@ -613,43 +595,13 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .children(StateFilter::ALL.map(|filter| {
-                                let on = d.filter == filter;
-                                div()
-                                    .id(SharedString::from(format!(
-                                        "dashboard-filter-{}",
-                                        filter.label()
-                                    )))
-                                    .px(px(10.))
-                                    .h(px(26.))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(7.))
-                                    .border_1()
-                                    .border_color(if on {
-                                        c(ui::blue()).opacity(0.5)
-                                    } else {
-                                        theme::glass(0.10)
-                                    })
-                                    .bg(if on {
-                                        c(ui::blue()).opacity(0.14)
-                                    } else {
-                                        theme::glass(0.04)
-                                    })
-                                    .text_size(px(12.))
-                                    .text_color(c(if on { ui::text() } else { ui::text2() }))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme::glass(0.08)))
-                                    .child(filter.label())
-                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        this.set_dashboard_filter(filter, cx)
-                                    }))
-                            })),
-                    )
+                    .child(segmented().children(StateFilter::ALL.map(|filter| {
+                        segment(filter.label(), filter.label(), d.filter == filter).on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.set_dashboard_filter(filter, cx)
+                            }),
+                        )
+                    })))
                     .child(div().flex_1())
                     .child(
                         div()
@@ -716,9 +668,6 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .pb(px(6.))
-                    .border_b_1()
-                    .border_color(ui::divider())
                     .child(self.workspace_marker(&ws.rec, 12.))
                     .child(
                         div()
@@ -833,30 +782,23 @@ impl Telar {
             (None, None) => "Terminal".to_owned(),
         };
         let state = tracker.state;
-        let tone = c(state_color(state));
         let is_selected = selected == Some(id);
-        let border = if is_selected {
-            c(ui::blue()).opacity(0.7)
-        } else if matches!(state, AgentState::Waiting | AgentState::Error) {
-            tone.opacity(0.45)
-        } else {
-            theme::glass(0.10)
-        };
         div()
             .id(("dashboard-agent", id as u64))
             .w(px(CARD_W))
             .flex()
             .flex_col()
-            .gap(px(7.))
-            .p(px(11.))
-            .rounded(px(10.))
+            .gap(px(8.))
+            .p_3()
+            .rounded(px(ITEM_RADIUS))
+            // Blue edge where the keyboard is, as on the focused pane.
             .border_1()
-            .border_color(border)
-            .bg(if is_selected {
-                c(ui::blue()).opacity(0.08)
+            .border_color(if is_selected {
+                c(ui::blue())
             } else {
-                theme::glass(0.04)
+                gpui::transparent_black()
             })
+            .bg(theme::glass(0.05))
             .cursor_pointer()
             .hover(|s| s.bg(theme::glass(0.08)))
             .child(
@@ -864,7 +806,6 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(dot(c(self.agent_color(entry)), 7.))
                     .child(
                         div()
                             .flex_1()
@@ -872,9 +813,17 @@ impl Telar {
                             .truncate()
                             .text_size(px(13.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(self.agent_color(entry)))
                             .child(name),
                     )
-                    .child(state_pill(state, tracker.since.elapsed().as_secs())),
+                    .child(state_word(state))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.))
+                            .text_color(c(ui::muted()))
+                            .child(elapsed(tracker.since.elapsed().as_secs())),
+                    ),
             )
             .child(
                 div()

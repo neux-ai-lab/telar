@@ -15,46 +15,35 @@ impl Telar {
             .max_w_full()
             .p_4()
             .gap_3()
-            .rounded(px(12.))
-            .bg(theme::overlay_surface())
-            .border_1()
-            .border_color(theme::glass(0.16))
+            .map(floating)
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
                     .justify_between()
                     .items_center()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Install Agent Hooks"),
-                    )
+                    .child(card_title("Agent hooks"))
                     .child(icon_button("close-agent-hooks", icons::X, 24.).on_click(
                         cx.listener(|this, _, window, cx| this.close_agent_hook_picker(window, cx)),
                     )),
             )
-            .child(
-                div()
-                    .text_color(c(ui::muted()))
-                    .child("Choose an agent to configure. Other agents are not changed."),
-            );
+            .child(card_text(
+                "Choose an agent to configure. Other agents are not changed.",
+            ));
         for (index, agent) in Agent::ALL.into_iter().enumerate() {
             let status = self.hooks_status.agents[index];
             let (label, action) = match status {
-                Status::NotInstalled => ("Not Installed", "Install"),
+                Status::NotInstalled => ("Not installed", "Install"),
                 Status::Installed => ("Installed", ""),
-                Status::UpdateAvailable => ("Update Available", "Update"),
+                Status::UpdateAvailable => ("Update available", "Update"),
             };
             panel = panel.child(
-                div()
-                    .flex()
+                block()
+                    .flex_row()
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .p_2()
-                    .rounded_md()
-                    .bg(theme::glass(0.05))
+                    .py_2()
                     .child(
                         div()
                             .flex()
@@ -82,9 +71,9 @@ impl Telar {
             Some(status) => button(
                 "claude-usage",
                 if status == Status::UpdateAvailable {
-                    "Update Usage Metrics"
+                    "Update usage metrics"
                 } else {
-                    "Enable Usage Metrics for Claude"
+                    "Enable usage metrics for Claude"
                 },
             )
             .when(self.installing_hook, |button| button.opacity(0.5))
@@ -107,7 +96,7 @@ impl Telar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::black().opacity(0.45))
+                .bg(theme::modal_scrim())
                 .on_click(
                     cx.listener(|this, _, window, cx| this.close_agent_hook_picker(window, cx)),
                 )

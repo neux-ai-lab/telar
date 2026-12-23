@@ -266,7 +266,7 @@ impl Telar {
         }
     }
 
-    pub(super) fn submit_modal(
+    pub(crate) fn submit_modal(
         &mut self,
         text: String,
         window: &mut Window,

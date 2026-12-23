@@ -163,25 +163,10 @@ impl Telar {
 
     fn render_awake_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |id: &'static str, label: &'static str, checked: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(6.))
+            menu_item(id, true, false)
                 .whitespace_nowrap()
-                .px(px(9.))
-                .py(px(6.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .hover(|s| s.bg(c(ui::blue()).opacity(0.16)))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(px(12.))
-                        .text_color(c(ui::orange()))
-                        .child(if checked { "✓" } else { "" }),
-                )
-                .child(label)
+                .child(div().flex_1().child(label))
+                .child(check(checked))
         };
         // Anchored to the control's bottom-right corner, opening leftwards.
         div().absolute().top(relative(1.)).right_0().child(
@@ -197,11 +182,8 @@ impl Telar {
                             .flex()
                             .flex_col()
                             .gap(px(2.))
-                            .p(px(4.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(theme::glass(0.14))
-                            .bg(theme::overlay_surface())
+                            .p(px(5.))
+                            .map(floating)
                             .text_size(px(12.5))
                             .text_color(c(ui::text()))
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {

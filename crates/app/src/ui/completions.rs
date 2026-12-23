@@ -82,8 +82,7 @@ fn key_hint(key: impl Into<SharedString>) -> Div {
         .flex_shrink_0()
         .px(px(4.))
         .rounded(px(4.))
-        .border_1()
-        .border_color(theme::glass(0.14))
+        .bg(theme::glass(0.08))
         .font_family(theme::mono())
         .text_size(px(10.5))
         .text_color(c(ui::text2()))
@@ -111,10 +110,10 @@ fn header(title: &str) -> Div {
         .px(px(8.))
         .pt(px(10.))
         .pb(px(4.))
-        .text_size(px(10.5))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
         .text_color(c(ui::muted()))
-        .child(title.to_uppercase())
+        .child(title.to_string())
 }
 
 /// The pointer: a small triangle that continues the menu's surface and border.
@@ -143,7 +142,7 @@ fn pointer(down: bool) -> gpui::Canvas<()> {
                 false,
             );
             if let Ok(path) = edge.build() {
-                window.paint_path(path, theme::glass(0.14));
+                window.paint_path(path, theme::hairline());
             }
         },
     )
@@ -165,10 +164,10 @@ impl Telar {
             .items_center()
             .gap(px(10.))
             .px(px(8.))
-            .rounded(px(7.))
+            .rounded(px(ITEM_RADIUS))
             .cursor_pointer()
             .text_color(c(if selected { ui::text() } else { ui::text2() }))
-            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
+            .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|d| d.bg(theme::glass(0.05))))
             .child(icon_box(glyph, color, m))
             .child(
@@ -226,10 +225,10 @@ impl Telar {
             .items_center()
             .gap(px(10.))
             .px(px(8.))
-            .rounded(px(7.))
+            .rounded(px(ITEM_RADIUS))
             .cursor_pointer()
             .text_color(c(if selected { ui::text() } else { ui::text2() }))
-            .when(selected, |d| d.bg(c(ui::blue()).opacity(0.16)))
+            .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|d| d.bg(theme::glass(0.05))))
             .child(icon_box(a.glyph, a.color, m))
             .child(
@@ -323,7 +322,6 @@ impl Telar {
             .flex_col()
             .gap(px(10.))
             .p(px(14.))
-            .bg(theme::overlay_surface())
             .border_l_1()
             .border_color(theme::glass(0.07))
             .text_size(px(12.))
@@ -379,13 +377,13 @@ impl Telar {
                     .child(
                         div()
                             .id("detail-primary")
-                            .px(px(10.))
+                            .px(px(12.))
                             .py(px(7.))
-                            .rounded(px(7.))
+                            .rounded_full()
                             .cursor_pointer()
                             .bg(c(ui::blue()))
                             .hover(|d| d.bg(c(ui::blue()).opacity(0.88)))
-                            .text_color(c(ui::glass()))
+                            .text_color(c(overlays::accent_foreground(ui::blue())))
                             .font_weight(FontWeight::MEDIUM)
                             .child(format!("↵ {primary}"))
                             .on_mouse_down(
@@ -399,13 +397,12 @@ impl Telar {
                     .children(alt.map(|alt| {
                         div()
                             .id("detail-secondary")
-                            .px(px(10.))
+                            .px(px(12.))
                             .py(px(7.))
-                            .rounded(px(7.))
+                            .rounded_full()
                             .cursor_pointer()
-                            .border_1()
-                            .border_color(theme::glass(0.10))
-                            .hover(|d| d.bg(theme::glass(0.05)))
+                            .bg(theme::glass(0.08))
+                            .hover(|d| d.bg(theme::glass(0.12)))
                             .text_color(c(ui::text2()))
                             .child(format!("⌥↵ {}", alt.label))
                             .on_mouse_down(
@@ -530,7 +527,8 @@ impl Telar {
         let token_abs = input_left + token_x;
         let mut left_abs = token_abs - 18.;
         left_abs = left_abs.min(viewport - width - EDGE).max(EDGE);
-        let pointer_x = (token_abs - left_abs - POINTER / 2.).clamp(10., width - POINTER - 10.);
+        let pointer_x = (token_abs - left_abs - POINTER / 2.)
+            .clamp(theme::PIECE_RADIUS, width - POINTER - theme::PIECE_RADIUS);
 
         let items = response.items.len();
         let list_children: Vec<AnyElement> = rows
@@ -567,7 +565,7 @@ impl Telar {
                         .child(if loading {
                             "Loading…"
                         } else if !state.engine.has_carapace() {
-                            "No completions · Carapace not installed"
+                            "No completions. Carapace is not installed"
                         } else {
                             "No completions"
                         }),
@@ -576,10 +574,7 @@ impl Telar {
         let body = div()
             .flex()
             .flex_col()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme::glass(0.14))
-            .bg(theme::overlay_surface())
+            .map(floating)
             .overflow_hidden()
             .child(
                 // Keep both columns on the same flex row so the shorter one

@@ -47,14 +47,8 @@ struct Drag(Row, String);
 
 impl Render for Drag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .bg(theme::overlay_surface())
-            .border_1()
+        tooltip_surface()
             .border_color(c(ui::blue()))
-            .text_color(c(ui::text()))
             .child(self.1.clone())
     }
 }

@@ -140,10 +140,7 @@ impl HistoryTip {
             .flex_col()
             .gap(px(8.))
             .p(px(12.))
-            .rounded(px(10.))
-            .bg(theme::overlay_surface())
-            .border_1()
-            .border_color(theme::glass(0.12))
+            .map(floating)
             .text_size(px(12.))
             .text_color(c(ui::text2()))
             .child(
@@ -235,7 +232,7 @@ impl Render for TipView {
 }
 
 /// Floating menu under its button, painted above the rest of Home.
-fn floating(panel: Div) -> Div {
+fn dropdown(panel: Div) -> Div {
     div().absolute().top(px(36.)).left_0().child(
         deferred(
             anchored()
@@ -254,26 +251,7 @@ fn menu_panel() -> Div {
         .flex_col()
         .p(px(6.))
         .gap(px(2.))
-        .rounded(px(10.))
-        .bg(theme::overlay_surface())
-        .border_1()
-        .border_color(theme::glass(0.12))
-}
-
-fn menu_row(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
-    div()
-        .id(id.into())
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .px(px(8.))
-        .py(px(6.))
-        .rounded(px(7.))
-        .text_size(px(13.))
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(theme::glass(0.07)))
-        })
-        .when(!enabled, |d| d.opacity(0.5))
+        .map(floating)
 }
 
 /// The composer's dropdown buttons.
@@ -285,14 +263,12 @@ fn selector(id: &'static str, open: bool) -> Stateful<Div> {
         .gap(px(7.))
         .h(px(30.))
         .px(px(10.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme::glass(if open { 0.22 } else { 0.10 }))
-        .bg(theme::glass(if open { 0.08 } else { 0.04 }))
+        .rounded_full()
+        .bg(theme::glass(if open { 0.12 } else { 0.06 }))
         .text_size(px(12.5))
         .text_color(c(ui::text2()))
         .cursor_pointer()
-        .hover(|s| s.bg(theme::glass(0.08)))
+        .hover(|s| s.bg(theme::glass(0.12)))
         // Keep Home's click-outside handler from closing the menu this opens.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
@@ -694,10 +670,8 @@ impl Telar {
                     .flex_col()
                     .gap(px(14.))
                     .p(px(14.))
-                    .rounded(px(14.))
-                    .border_1()
-                    .border_color(theme::glass(0.12))
-                    .bg(theme::glass(0.04))
+                    .rounded(px(theme::PIECE_RADIUS))
+                    .bg(theme::glass(0.06))
                     .child(
                         div()
                             .min_h(px(44.))
@@ -724,7 +698,7 @@ impl Telar {
                                     .size(px(32.))
                                     .rounded_full()
                                     .bg(if can_send {
-                                        c(ui::orange())
+                                        c(ui::blue())
                                     } else {
                                         theme::glass(0.10)
                                     })
@@ -735,7 +709,7 @@ impl Telar {
                                         icons::ARROW_UP,
                                         16.,
                                         if can_send {
-                                            gpui::black()
+                                            c(overlays::accent_foreground(ui::blue()))
                                         } else {
                                             c(ui::muted())
                                         },
@@ -795,7 +769,7 @@ impl Telar {
                         this.toggle_home_menu(HomeMenu::Workspace, cx)
                     })),
             )
-            .when(open, |d| d.child(floating(self.home_workspace_menu(cx))))
+            .when(open, |d| d.child(dropdown(self.home_workspace_menu(cx))))
     }
 
     /// Branch of the Git checkout that holds `dir`, if any.
@@ -810,12 +784,6 @@ impl Telar {
     }
 
     fn home_workspace_menu(&self, cx: &mut Context<Self>) -> Div {
-        let check = |on: bool| {
-            div()
-                .w(px(14.))
-                .flex_shrink_0()
-                .when(on, |d| d.child(icon(icons::CHECK, 13., c(ui::orange()))))
-        };
         let rows = self.workspaces.iter().enumerate().map(|(idx, ws)| {
             let id = ws.rec.id;
             let dir = self.workspace_dir(idx);
@@ -833,7 +801,7 @@ impl Telar {
                 1 => detail.push("1 active agent".into()),
                 n => detail.push(format!("{n} active agents")),
             }
-            menu_row(("home-target-ws", id as u64), true)
+            menu_item(("home-target-ws", id as u64), true, false)
                 .child(self.workspace_marker(&ws.rec, 10.))
                 .child(
                     div()
@@ -870,7 +838,7 @@ impl Telar {
         menu_panel()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .children(folder.map(|path| {
-                menu_row("home-target-folder", true)
+                menu_item("home-target-folder", true, false)
                     .child(icon(icons::FOLDER, 13., c(ui::muted())))
                     .child(
                         div()
@@ -884,9 +852,9 @@ impl Telar {
                     .child(check(true))
             }))
             .children(rows)
-            .child(div().my(px(4.)).h(px(1.)).bg(ui::divider()))
+            .child(menu_divider())
             .child(
-                menu_row("home-target-chat", true)
+                menu_item("home-target-chat", true, false)
                     .child(icon(icons::MESSAGE_SQUARE, 13., c(ui::muted())))
                     .child(
                         div()
@@ -910,7 +878,7 @@ impl Telar {
                     })),
             )
             .child(
-                menu_row("home-target-open", true)
+                menu_item("home-target-open", true, false)
                     .child(icon(icons::FOLDER, 13., c(ui::muted())))
                     .child(div().flex_1().child("Open folder…"))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1028,7 +996,7 @@ impl Telar {
                         this.toggle_home_menu(HomeMenu::Agent, cx)
                     })),
             )
-            .when(open, |d| d.child(floating(self.home_agent_menu(cx))))
+            .when(open, |d| d.child(dropdown(self.home_agent_menu(cx))))
     }
 
     fn home_agent_menu(&self, cx: &mut Context<Self>) -> Div {
@@ -1041,7 +1009,7 @@ impl Telar {
                 let ready = status == Some(Availability::Ready);
                 let id = agent.id.clone();
                 let on = selected.as_deref() == Some(agent.id.as_str());
-                menu_row(("home-agent-row", i), ready)
+                menu_item(("home-agent-row", i), ready, false)
                     .child(self.agent_mark(&agent.id))
                     .child(
                         div()
@@ -1059,10 +1027,7 @@ impl Telar {
                         Some(Availability::Install) => {
                             pill(Availability::Install.label(), ui::muted()).into_any_element()
                         }
-                        Some(Availability::Ready) => div()
-                            .w(px(14.))
-                            .when(on, |d| d.child(icon(icons::CHECK, 13., c(ui::orange()))))
-                            .into_any_element(),
+                        Some(Availability::Ready) => check(on).into_any_element(),
                     })
                     .when(ready, |d| {
                         d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1091,13 +1056,11 @@ impl Telar {
                     .flex()
                     .items_center()
                     .rounded_full()
-                    .border_1()
-                    .border_color(theme::glass(0.10))
-                    .bg(theme::glass(0.03))
+                    .bg(theme::glass(0.06))
                     .text_size(px(12.5))
                     .text_color(c(ui::text2()))
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme::glass(0.08)).text_color(c(ui::text())))
+                    .hover(|s| s.bg(theme::glass(0.12)).text_color(c(ui::text())))
                     .child(*label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.home.draft.update(cx, |input, cx| {
@@ -1215,10 +1178,8 @@ impl Telar {
             .flex_col()
             .gap(px(8.))
             .p(px(12.))
-            .rounded(px(11.))
-            .border_1()
-            .border_color(theme::glass(0.10))
-            .bg(theme::glass(0.04))
+            .rounded(px(ITEM_RADIUS))
+            .bg(theme::glass(0.05))
             .child(
                 div()
                     .flex()
@@ -1299,11 +1260,10 @@ impl Telar {
                             .id(("home-resume", index))
                             .flex()
                             .items_center()
-                            .px(px(10.))
+                            .px(px(12.))
                             .h(px(26.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(theme::glass(0.06))
+                            .rounded_full()
+                            .bg(theme::glass(0.03))
                             .text_size(px(12.))
                             .text_color(c(ui::faint()))
                             .child(action)

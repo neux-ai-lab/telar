@@ -27,16 +27,10 @@ struct RuntimeTooltip(Vec<String>);
 
 impl gpui::Render for RuntimeTooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        tooltip_surface()
             .flex()
             .flex_col()
             .gap(px(4.))
-            .px(px(9.))
-            .py(px(6.))
-            .rounded(px(6.))
-            .bg(theme::overlay_surface())
-            .text_color(c(ui::text()))
-            .text_size(px(11.))
             .children(self.0.iter().cloned())
     }
 }
@@ -371,10 +365,7 @@ impl Telar {
                         .overflow_y_scroll()
                         .track_scroll(&self.reorder.switcher)
                         .p(px(6.))
-                        .rounded(px(12.))
-                        .bg(theme::overlay_surface())
-                        .border_1()
-                        .border_color(theme::glass(0.14))
+                        .map(floating)
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(self.render_switcher(cx)),
                 )

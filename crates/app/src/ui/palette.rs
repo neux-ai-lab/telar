@@ -670,10 +670,10 @@ impl Telar {
                     .px_3()
                     .pt_2()
                     .pb_1()
-                    .text_size(px(10.))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(c(ui::muted()))
-                    .child(section.title.to_uppercase())
+                    .child(section.title.clone())
                     .into_any_element(),
             );
             let show_group = section.title == "Commands";
@@ -690,11 +690,11 @@ impl Telar {
                         .w_full()
                         .min_h(px(40.))
                         .px_3()
-                        .rounded(px(8.))
+                        .rounded(px(ITEM_RADIUS))
                         .cursor_pointer()
                         // Enter runs the highlighted match (↑/↓ move it).
-                        .when(i == selected_index, |d| d.bg(c(ui::blue()).opacity(0.16)))
-                        .hover(|s| s.bg(c(ui::blue()).opacity(0.16)))
+                        .when(i == selected_index, |d| d.bg(theme::selected()))
+                        .hover(|s| s.bg(theme::glass(0.08)))
                         .child(div().flex_1().min_w_0().truncate().child(entry.label))
                         .when_some(entry.detail, |row, detail| {
                             row.child(
@@ -741,10 +741,7 @@ impl Telar {
                         .w(px(580.))
                         .flex()
                         .flex_col()
-                        .rounded(px(14.))
-                        .bg(theme::overlay_surface())
-                        .border_1()
-                        .border_color(theme::glass(0.14))
+                        .map(floating)
                         .overflow_hidden()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .capture_key_down(cx.listener(|this, ev, _, cx| {
@@ -771,11 +768,11 @@ impl Telar {
                                 .child(
                                     div()
                                         .id("command-esc")
-                                        .px(px(6.))
+                                        .px(px(8.))
                                         .py(px(2.))
-                                        .rounded(px(5.))
-                                        .border_1()
-                                        .border_color(theme::glass(0.14))
+                                        .rounded_full()
+                                        .bg(theme::glass(0.08))
+                                        .hover(|s| s.bg(theme::glass(0.12)))
                                         .text_size(px(11.))
                                         .text_color(c(ui::muted()))
                                         .cursor_pointer()
@@ -789,9 +786,10 @@ impl Telar {
                             div()
                                 .px_4()
                                 .pb_2()
-                                .text_size(px(10.))
+                                .pt_2()
+                                .text_size(px(11.))
                                 .text_color(c(ui::muted()))
-                                .child("Search all workspaces · workspace:query to focus · > for commands"),
+                                .child("Type > for commands only, or workspace: to search in one."),
                         )
                         .child(
                             div()

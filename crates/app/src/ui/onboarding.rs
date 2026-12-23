@@ -501,10 +501,10 @@ impl Telar {
                     .gap_1()
                     .px_2()
                     .py(px(2.))
-                    .rounded(px(10.))
+                    .rounded(px(ITEM_RADIUS))
                     .cursor_pointer()
                     .text_size(px(11.))
-                    .when(s == step, |d| d.bg(c(ui::blue()).opacity(0.18)))
+                    .when(s == step, |d| d.bg(theme::selected()))
                     .text_color(if s == step {
                         c(ui::text())
                     } else {
@@ -546,10 +546,7 @@ impl Telar {
                         .flex_col()
                         .gap_3()
                         .p_5()
-                        .rounded(px(16.))
-                        .border_1()
-                        .border_color(theme::glass(0.16))
-                        .bg(theme::overlay_surface())
+                        .map(floating)
                         .child(
                             div()
                                 .flex()
@@ -557,9 +554,9 @@ impl Telar {
                                 .items_center()
                                 .child(div().text_size(px(11.)).text_color(c(ui::muted())).child(
                                     if tour.is_news() {
-                                        "NEW IN TELAR"
+                                        "New in Telar"
                                     } else {
-                                        "WELCOME TO TELAR"
+                                        "Welcome to Telar"
                                     },
                                 ))
                                 .when(!single, |d| d.child(progress)),
@@ -590,26 +587,25 @@ impl Telar {
                                 .items_center()
                                 .gap_2()
                                 .pt_2()
-                                .border_t_1()
-                                .border_color(theme::glass(0.08))
                                 .child(
                                     div()
                                         .flex_1()
                                         .text_size(px(11.))
                                         .text_color(c(ui::muted()))
-                                        .child(match step {
-                                            _ if single => "←→ or Tab change · Enter done",
-                                            Step::Theme | Step::Blocks | Step::Mode => {
-                                                "←→ or Tab change · Enter next · Esc skip"
-                                            }
-                                            _ => "Enter next · Esc skip",
-                                        }),
+                                        .when(
+                                            matches!(step, Step::Theme | Step::Blocks | Step::Mode),
+                                            |d| d.child("←→ or Tab to change"),
+                                        ),
                                 )
                                 // One choice, already applied: nothing to skip.
                                 .when(!single, |d| {
-                                    d.child(button("tour-skip", "Skip").on_click(cx.listener(
-                                        |this, _, window, cx| this.close_onboarding(window, cx),
-                                    )))
+                                    d.child(
+                                        button("tour-skip", "Skip")
+                                            .child(button_key("Esc"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_onboarding(window, cx)
+                                            })),
+                                    )
                                 })
                                 .when(at > 0, |d| {
                                     d.child(button("tour-back", "Back").on_click(
@@ -617,7 +613,7 @@ impl Telar {
                                     ))
                                 })
                                 .child(
-                                    button(
+                                    button_primary(
                                         "tour-next",
                                         match (single, last) {
                                             (true, _) => "Done",
@@ -625,7 +621,7 @@ impl Telar {
                                             _ => "Next",
                                         },
                                     )
-                                    .border_color(c(ui::blue()))
+                                    .child(button_key("↵"))
                                     .on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.next_step(window, cx)
@@ -655,13 +651,8 @@ impl Telar {
                         .flex_col()
                         .gap_2()
                         .p_2()
-                        .rounded(px(10.))
-                        .border_1()
-                        .border_color(if active {
-                            c(ui::blue())
-                        } else {
-                            theme::glass(0.10)
-                        })
+                        .rounded(px(ITEM_RADIUS))
+                        .map(|d| option_edge(d, active))
                         .cursor_pointer()
                         .hover(|d| d.bg(theme::glass(0.06)))
                         .child(
@@ -733,7 +724,7 @@ impl Telar {
                 div()
                     .px_3()
                     .py_2()
-                    .rounded(px(8.))
+                    .rounded(px(ITEM_RADIUS))
                     .bg(telarterm_term::colors::to_hsla(
                         self.style.palette.background(),
                     ))
@@ -750,22 +741,14 @@ impl Telar {
                             .id(style.label())
                             .px_2()
                             .py_1()
-                            .rounded(px(7.))
-                            .border_1()
-                            .border_color(if active {
-                                c(ui::blue())
-                            } else {
-                                theme::glass(0.10)
-                            })
-                            .when(active, |d| {
-                                d.bg(c(ui::blue()).opacity(0.16))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                            })
+                            .rounded(px(ITEM_RADIUS))
+                            .map(|d| option_edge(d, active))
+                            .when(active, |d| d.font_weight(FontWeight::MEDIUM))
                             .cursor_pointer()
                             .hover(|d| d.bg(theme::glass(0.08)))
                             .text_sm()
                             .child(if style.nerd_font() {
-                                format!("{} ·NF", style.label())
+                                format!("{} (NF)", style.label())
                             } else {
                                 style.label().to_string()
                             })
@@ -783,17 +766,9 @@ impl Telar {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if on {
-                        c(ui::blue())
-                    } else {
-                        theme::glass(0.10)
-                    })
-                    .when(on, |d| {
-                        d.bg(c(ui::blue()).opacity(0.16))
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
+                    .rounded(px(ITEM_RADIUS))
+                    .map(|d| option_edge(d, on))
+                    .when(on, |d| d.font_weight(FontWeight::MEDIUM))
                     .cursor_pointer()
                     .hover(|d| d.bg(theme::glass(0.08)))
                     .text_sm()
@@ -809,7 +784,7 @@ impl Telar {
                 div()
                     .text_xs()
                     .text_color(c(ui::muted()))
-                    .child("·NF styles use Nerd Font icons."),
+                    .child("NF styles use Nerd Font icons."),
             )
             .into_any_element()
     }
@@ -826,14 +801,8 @@ impl Telar {
                 .flex_col()
                 .gap_2()
                 .p_3()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(if on {
-                    c(ui::blue())
-                } else {
-                    theme::glass(0.10)
-                })
-                .when(on, |d| d.bg(c(ui::blue()).opacity(0.16)))
+                .rounded(px(ITEM_RADIUS))
+                .map(|d| option_edge(d, on))
                 .cursor_pointer()
                 .hover(|d| d.bg(theme::glass(0.08)))
                 .child(view_preview::view_preview(focus))
@@ -878,7 +847,7 @@ impl Telar {
         if tour.agents.is_empty() {
             return div()
                 .p_3()
-                .rounded(px(8.))
+                .rounded(px(ITEM_RADIUS))
                 .bg(theme::glass(0.05))
                 .text_sm()
                 .text_color(c(ui::muted()))
@@ -917,7 +886,7 @@ impl Telar {
                     .items_center()
                     .gap_3()
                     .p_2()
-                    .rounded(px(8.))
+                    .rounded(px(ITEM_RADIUS))
                     .bg(theme::glass(0.05))
                     .child(div().size(px(10.)).rounded_full().bg(c(current)))
                     .child(
@@ -988,7 +957,7 @@ impl Telar {
                             .items_center()
                             .gap_2()
                             .p_2()
-                            .rounded(px(8.))
+                            .rounded(px(ITEM_RADIUS))
                             .bg(theme::glass(0.05))
                             .when(!on_disk, |d| d.opacity(0.55))
                             .child(
@@ -1015,11 +984,10 @@ impl Telar {
             .when(pending.len() > 1, |d| {
                 d.child(
                     div().flex().justify_end().child(
-                        button(
+                        button_primary(
                             "tour-install-all",
                             if busy { "Working…" } else { all_label },
                         )
-                        .border_color(c(ui::blue()))
                         .when(busy, |b| b.opacity(0.5))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.install_plugins(pending.clone(), cx)
@@ -1029,6 +997,18 @@ impl Telar {
             })
             .into_any_element()
     }
+}
+
+/// Fill of a choice, with a blue edge around the chosen one.
+fn option_edge<E: Styled>(element: E, on: bool) -> E {
+    element
+        .bg(theme::glass(0.05))
+        .border_1()
+        .border_color(if on {
+            c(ui::blue())
+        } else {
+            gpui::transparent_black()
+        })
 }
 
 #[cfg(test)]
