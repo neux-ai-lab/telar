@@ -137,6 +137,19 @@ fn last_message(ev: &Value) -> Option<String> {
     Some(short)
 }
 
+/// Whether a Claude notification is a question. Claude also sends one after a
+/// minute at an idle prompt, and others that only inform.
+fn asks_user(ev: &Value) -> bool {
+    match ev["notification_type"].as_str() {
+        Some(kind) => !matches!(
+            kind,
+            "idle_prompt" | "auth_success" | "elicitation_complete" | "elicitation_response"
+        ),
+        // Older versions send only the text.
+        None => ev["message"].as_str() != Some("Claude is waiting for your input"),
+    }
+}
+
 fn valid_label(value: &str, max: usize) -> bool {
     !value.is_empty() && value.len() <= max && !value.chars().any(char::is_control)
 }
@@ -166,6 +179,8 @@ pub struct AgentTracker {
     pub agent_id: Option<String>,
     pub pid: Option<u32>,
     pub state: AgentState,
+    /// The user went to this agent since it got into `state`.
+    pub seen: bool,
     /// Short context: current tool, notification text...
     pub detail: Option<String>,
     pub reported_cwd: Option<std::path::PathBuf>,
@@ -194,6 +209,7 @@ impl Default for AgentTracker {
             agent_id: None,
             pid: None,
             state: AgentState::Idle,
+            seen: false,
             detail: None,
             reported_cwd: None,
             activity: None,
@@ -220,6 +236,7 @@ impl AgentTracker {
     fn set_state(&mut self, s: AgentState) -> bool {
         if self.state != s {
             self.state = s;
+            self.seen = false;
             self.since = Instant::now();
             true
         } else {
@@ -558,6 +575,13 @@ impl AgentTracker {
                 self.detail = ev["error"].as_str().map(Into::into);
                 self.set_state(AgentState::Error);
             }
+            "Notification" if !asks_user(ev) => {
+                // Idle at its prompt after an interrupted turn, which sends no
+                // `Stop`. A finished turn stays finished.
+                if self.state == AgentState::Running {
+                    self.set_state(AgentState::Idle);
+                }
+            }
             "Notification" => {
                 self.detail = ev["message"].as_str().map(Into::into);
                 self.set_state(AgentState::Waiting);
@@ -666,6 +690,11 @@ impl AgentTracker {
     /// Screen-based fallback for agents without hooks (or before the first hook).
     pub fn on_screen(&mut self, def: &AgentDef, tail: &[String], since_output: Duration) -> bool {
         let completion_only = def.hook.as_deref() == Some("codex");
+        // The turn is over and the next one starts with a hook. What is left on
+        // screen is the answer, which may well say "Approve".
+        if completion_only && self.last_hook.as_deref() == Some("Stop") {
+            return false;
+        }
         if self.hooks_active
             && (!completion_only
                 || self
@@ -700,6 +729,7 @@ impl AgentTracker {
 
     /// The user looked at / typed into the terminal.
     pub fn acknowledge(&mut self) -> bool {
+        self.seen = true;
         if self.state == AgentState::Done {
             self.set_state(AgentState::Idle)
         } else {
@@ -998,6 +1028,64 @@ mod tests {
         assert!(t.acknowledge());
         assert_eq!(t.state, AgentState::Idle);
         assert_eq!(t.visible_subagents().count(), 1);
+    }
+
+    #[test]
+    fn an_idle_claude_is_not_a_question() {
+        let idle = [
+            json!({"hook_event_name":"Notification","message":"Claude is waiting for your input"}),
+            json!({"hook_event_name":"Notification","notification_type":"idle_prompt","message":"x"}),
+        ];
+        for idle in idle {
+            let mut t = AgentTracker::default();
+            t.on_hook("claude", &json!({"hook_event_name":"UserPromptSubmit"}));
+            t.on_hook(
+                "claude",
+                &json!({"hook_event_name":"Stop","last_assistant_message":"All good"}),
+            );
+            t.on_hook("claude", &idle);
+            assert_eq!(t.state, AgentState::Done);
+            assert_eq!(t.detail.as_deref(), Some("All good"));
+            t.acknowledge();
+            t.on_hook("claude", &idle);
+            assert_eq!(t.state, AgentState::Idle);
+            // Interrupted with Esc: no `Stop` arrives.
+            t.on_hook("claude", &json!({"hook_event_name":"UserPromptSubmit"}));
+            t.on_hook("claude", &idle);
+            assert_eq!(t.state, AgentState::Idle);
+        }
+        let mut t = AgentTracker::default();
+        t.on_hook(
+            "claude",
+            &json!({"hook_event_name":"Notification","notification_type":"permission_prompt"}),
+        );
+        assert_eq!(t.state, AgentState::Waiting);
+    }
+
+    #[test]
+    fn a_finished_codex_answer_is_not_read_as_a_question() {
+        let reg = Registry::builtin();
+        let def = reg.get("codex").unwrap();
+        let mut t = AgentTracker::default();
+        t.on_detect(Some(("codex", 1)));
+        t.on_hook("codex", &json!({"hook_event_name":"UserPromptSubmit"}));
+        t.on_hook("codex", &json!({"hook_event_name":"Stop"}));
+        // Codex redraws after the hook.
+        assert!(!t.on_screen(def, &["Approve the PR when ready".into()], Duration::ZERO));
+        assert_eq!(t.state, AgentState::Done);
+    }
+
+    #[test]
+    fn seen_lasts_until_the_state_changes() {
+        let ask = json!({"hook_event_name":"PermissionRequest","tool_name":"Bash"});
+        let mut t = AgentTracker::default();
+        t.on_hook("claude", &ask);
+        assert!(!t.seen);
+        t.acknowledge();
+        assert!(t.seen && t.state == AgentState::Waiting);
+        t.on_hook("claude", &json!({"hook_event_name":"PostToolUse"}));
+        t.on_hook("claude", &ask);
+        assert!(!t.seen);
     }
 
     #[test]

@@ -61,6 +61,11 @@ impl Telar {
                 ws.restore_layout();
             }
         }
+        for id in &self.workspaces[idx].terminals {
+            if let Some(entry) = self.terms.get_mut(id) {
+                entry.tracker.seen = true;
+            }
+        }
         self.editor.full = false;
         self.focus_active_pane(window, cx);
         cx.notify();

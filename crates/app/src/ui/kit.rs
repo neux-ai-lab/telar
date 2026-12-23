@@ -375,4 +375,33 @@ mod tests {
             });
         }
     }
+
+    #[gpui::test]
+    fn going_to_a_workspace_clears_its_tab_message(cx: &mut TestAppContext) {
+        let (_dir, telar, cx) = test_window::toured(cx);
+        cx.executor().allow_parking();
+        draw(&telar, cx, |t, window, cx| {
+            t.add_workspace("one", window, cx);
+            let id = t.active_ws().unwrap().terminals[0];
+            t.add_workspace("two", window, cx);
+            let ask = serde_json::json!({"hook_event_name":"PermissionRequest"});
+            t.terms
+                .get_mut(&id)
+                .unwrap()
+                .tracker
+                .on_hook("claude", &ask);
+        });
+        let one = |t: &Telar| {
+            t.workspaces
+                .iter()
+                .position(|w| w.rec.name == "one")
+                .unwrap()
+        };
+        let state = |t: &Telar| t.ws_attention_state(&t.workspaces[one(t)]);
+        telar.read_with(cx, |t, _| assert_eq!(state(t), Some(AgentState::Waiting)));
+        draw(&telar, cx, |t, window, cx| {
+            t.activate_workspace(one(t), window, cx)
+        });
+        telar.read_with(cx, |t, _| assert_eq!(state(t), None));
+    }
 }
