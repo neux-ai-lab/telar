@@ -214,9 +214,18 @@ impl Telar {
             ))
     }
 
-    pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_toolbar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ws = self.active_ws();
-        let grouped = self.tabs_grouped;
+        let fit = self.tab_fit(window);
+        // Tabs that do not fit give way to the selector until there is room;
+        // the user's choice between both stays as it was.
+        let crowded = !self.tabs_grouped && fit.name_max.is_none();
+        let grouped = self.tabs_grouped || crowded;
+        let name_max = fit.name_max.unwrap_or_default();
         let split = ws.is_some_and(|w| w.panes.len() > 1);
         let tabs: Vec<AnyElement> = if grouped {
             ws.map(|ws| self.render_ws_selector(ws, cx).into_any_element())
@@ -226,7 +235,7 @@ impl Telar {
             self.workspaces
                 .iter()
                 .enumerate()
-                .map(|(i, ws)| self.render_ws_tab(i, ws, cx).into_any_element())
+                .map(|(i, ws)| self.render_ws_tab(i, ws, name_max, cx).into_any_element())
                 .collect()
         };
         div()
@@ -244,15 +253,17 @@ impl Telar {
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .child(
-                Self::tab_mode_toggle(grouped).on_click(
+            // Nothing to switch to while the tabs do not fit.
+            .when(!crowded, |d| {
+                d.child(Self::tab_mode_toggle(grouped).on_click(
                     cx.listener(move |this, _, _, cx| this.set_tabs_grouped(!grouped, cx)),
-                ),
-            )
+                ))
+            })
             .child(self.render_home_tab(cx))
             .child(
                 div()
                     .id("ws-tabs")
+                    .debug_selector(|| "ws-tabs".into())
                     .flex()
                     .items_center()
                     .gap_1()
@@ -261,11 +272,11 @@ impl Telar {
                     .track_scroll(&self.reorder.tabs)
                     .children(tabs)
                     .child(
-                        icon_button("toolbar-new-workspace", icons::PLUS, 30.).on_click(
-                            cx.listener(|this, _, window, cx| {
+                        icon_button("toolbar-new-workspace", icons::PLUS, 30.)
+                            .debug_selector(|| "new-workspace".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_workspace_dialog(window, cx)
-                            }),
-                        ),
+                            })),
                     ),
             )
             .child(
@@ -313,15 +324,22 @@ impl Telar {
             .child(
                 button("commands", "")
                     .flex_shrink_0()
-                    .px(px(14.))
                     .bg(theme::pane())
                     .child(icon(icons::SEARCH, 14., c(ui::text2())))
-                    .child("Commands")
-                    .child(kbd("⌘⇧P"))
+                    .map(|d| {
+                        if fit.compact {
+                            d.w(px(30.))
+                                .px_0()
+                                .tooltip(|_, cx| workspace_menu::menu_tooltip("Commands  ⌘⇧P", cx))
+                        } else {
+                            d.px(px(14.)).child("Commands").child(kbd("⌘⇧P"))
+                        }
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
             )
             .child(
                 icon_button("commands-settings", icons::SETTINGS, 30.)
+                    .debug_selector(|| "toolbar-settings".into())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
             )
     }

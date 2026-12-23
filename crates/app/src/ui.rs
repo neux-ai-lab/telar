@@ -11,6 +11,7 @@ pub(crate) mod reorder;
 pub(crate) mod resize;
 pub(crate) mod settings;
 mod sidebar;
+mod tab_fit;
 #[cfg(test)]
 mod test_window;
 mod toasts;
@@ -151,13 +152,6 @@ fn segment(id: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
 
 /// What an agent is doing, in one or two words: rows show this, not a colored dot.
 fn state_word(state: AgentState) -> Div {
-    let word = match state {
-        AgentState::Idle => "idle",
-        AgentState::Running => "working",
-        AgentState::Waiting => "needs you",
-        AgentState::Done => "done",
-        AgentState::Error => "failed",
-    };
     div()
         .flex_shrink_0()
         .text_size(px(11.))
@@ -165,7 +159,17 @@ fn state_word(state: AgentState) -> Div {
             AgentState::Idle => ui::muted(),
             state => state_color(state),
         }))
-        .child(word)
+        .child(state_text(state))
+}
+
+fn state_text(state: AgentState) -> &'static str {
+    match state {
+        AgentState::Idle => "idle",
+        AgentState::Running => "working",
+        AgentState::Waiting => "needs you",
+        AgentState::Done => "done",
+        AgentState::Error => "failed",
+    }
 }
 
 /// Rounded-square color swatch of a workspace.
@@ -318,11 +322,18 @@ impl Telar {
     /// Shown on a workspace tab only when one of its agents is stuck: it waits
     /// for the user, or it failed.
     fn ws_attention(&self, ws: &WorkspaceState) -> Option<Div> {
+        self.ws_attention_state(ws).map(state_word)
+    }
+
+    fn ws_attention_word(&self, ws: &WorkspaceState) -> Option<&'static str> {
+        self.ws_attention_state(ws).map(state_text)
+    }
+
+    fn ws_attention_state(&self, ws: &WorkspaceState) -> Option<AgentState> {
         let agents = self.ws_agents(ws);
         [AgentState::Waiting, AgentState::Error]
             .into_iter()
             .find(|state| agents.iter().any(|(_, e)| e.tracker.state == *state))
-            .map(state_word)
     }
 
     /// Listening ports that belong to a workspace, and the unowned rest.
@@ -596,7 +607,7 @@ impl Render for Telar {
                     this.toggle_raw_input(window, cx);
                 }
             }))
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window, cx))
             .children(self.render_home(window, cx))
             .when_some(main, |d, main| {
                 let left = self.panel_width(Edge::Sidebar, window);

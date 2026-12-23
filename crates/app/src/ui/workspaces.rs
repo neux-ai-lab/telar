@@ -160,6 +160,7 @@ impl Telar {
         &self,
         i: usize,
         ws: &WorkspaceState,
+        name_max: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // While Home is open it is the selected tab.
@@ -167,6 +168,11 @@ impl Telar {
         let id = ws.rec.id;
         let row = div()
             .id(("ws-tab", id as u64))
+            // Names may be cut: the whole one is a hover away.
+            .when(tab_fit::may_cut(&ws.rec.name, name_max), |d| {
+                let name = ws.rec.name.clone();
+                d.tooltip(move |_, cx| workspace_menu::menu_tooltip(name.clone(), cx))
+            })
             .relative()
             .flex()
             .flex_shrink_0()
@@ -185,7 +191,12 @@ impl Telar {
                     .hover(|s| s.bg(theme::glass(0.06)))
             })
             .child(self.workspace_marker(&ws.rec, 10.))
-            .child(div().whitespace_nowrap().child(ws.rec.name.clone()))
+            .child(
+                div()
+                    .max_w(px(name_max))
+                    .truncate()
+                    .child(ws.rec.name.clone()),
+            )
             .children(self.ws_attention(ws))
             .child(
                 // Over the tab's end, not beside the name: the tab is as wide as
@@ -275,7 +286,7 @@ impl Telar {
                         .pl_1()
                         .text_size(px(11.))
                         .text_color(c(ui::muted()))
-                        .child(format!("+{hidden} hidden")),
+                        .child(format!("+{hidden}")),
                 )
             })
             .child(icon(icons::CHEVRON_DOWN, 13., c(ui::muted())))

@@ -84,6 +84,7 @@ New users see it as part of the tour. Everyone else gets a **New in Telar** scre
 
 - **Focus mode:** Settings → Focus mode, or the command palette, leaves only terminals and agents: no file viewer, Files tab, changed files or Open in Zed button. It only hides them; turning it off brings back the files and settings as they were.
 - **Sizes:** drag the gap next to a sidebar, or the one between the terminals and the file viewer, to resize it; double-click restores the default. Sizes persist across restarts.
+- **Crowded top bar:** when the workspace tabs do not fit, Commands shrinks to its icon, long names are cut, and past that the grouped selector stands in until there is room.
 - **Top bar:** workspace picker with attention indicators and access to closed workspaces, new workspace, single/split layout, sidebar/inspector toggles, and a command menu. Single-pane mode hides other panes without stopping their terminal processes.
 - **Left sidebar:** repository/worktree tree with the active branch highlighted, live ports, and clickable agent cards with real state, PID and subagent events. Clicking a worktree activates an existing terminal there or opens a new one.
 - **Center:** compact terminal tabs with branch context, native live PTY panes, and a command composer. Enter sends the text directly to the active terminal's foreground program; this is not a separate AI chat. Drafts clear when switching terminals or workspaces.
