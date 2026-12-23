@@ -336,7 +336,8 @@ impl Telar {
     }
 
     /// Shown on a workspace tab only when one of its agents is stuck: it waits
-    /// for the user, or it failed.
+    /// for the user, or it failed. Going to the workspace clears it; the agent's
+    /// own row keeps the state.
     fn ws_attention(&self, ws: &WorkspaceState) -> Option<Div> {
         self.ws_attention_state(ws).map(state_word)
     }
@@ -349,7 +350,11 @@ impl Telar {
         let agents = self.ws_agents(ws);
         [AgentState::Waiting, AgentState::Error]
             .into_iter()
-            .find(|state| agents.iter().any(|(_, e)| e.tracker.state == *state))
+            .find(|state| {
+                agents
+                    .iter()
+                    .any(|(_, e)| e.tracker.state == *state && !e.tracker.seen)
+            })
     }
 
     /// Listening ports that belong to a workspace, and the unowned rest.
