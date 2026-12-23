@@ -508,12 +508,14 @@ impl Telar {
                 // Between the top bar and the status bar, over sidebar, panes and panel.
                 .top(px(46.))
                 .bottom(px(28.))
-                .left_0()
-                .right_0()
+                .left(px(theme::GAP))
+                .right(px(theme::GAP))
+                .rounded(px(theme::PIECE_RADIUS))
+                .overflow_hidden()
                 .occlude()
                 .flex()
                 .flex_col()
-                .bg(theme::overlay_surface())
+                .bg(c(ui::glass()))
                 .on_key_down(cx.listener(Self::dashboard_key))
                 // ⌘W leaves the dashboard, like Settings.
                 .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| {
@@ -862,7 +864,7 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(glow_dot(c(self.agent_color(entry)), 7.))
+                    .child(dot(c(self.agent_color(entry)), 7.))
                     .child(
                         div()
                             .flex_1()

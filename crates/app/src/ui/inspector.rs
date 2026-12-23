@@ -1,6 +1,7 @@
 //! Agents section (left) and agent detail panel (right).
 use super::*;
 use crate::app::agent_usage::AccountQuotas;
+use crate::app::files::PanelTab;
 use telarterm_hooks::install;
 
 fn sub_dot(running: bool) -> Div {
@@ -37,7 +38,7 @@ fn mini_meter(remaining: f64) -> Div {
         .h(px(3.))
         .w(px(22.))
         .rounded_full()
-        .bg(theme::glass(0.12))
+        .bg(theme::well())
         .child(
             div()
                 .h_full()
@@ -165,21 +166,10 @@ impl Telar {
                     .w_full()
                     .h(px(30.))
                     .px(px(8.))
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(if on {
-                        purple.opacity(0.30)
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .bg(if on {
-                        purple.opacity(0.08)
-                    } else {
-                        gpui::transparent_black()
-                    })
+                    .rounded(px(9.))
+                    .when(on, |d| d.bg(theme::selected()))
                     .cursor_pointer()
                     .when(!on, |d| d.hover(|s| s.bg(theme::glass(0.05))))
-                    .child(glow_dot(c(color), 7.))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -196,7 +186,10 @@ impl Telar {
                             .min_w_0()
                             .truncate()
                             .text_size(px(11.5))
-                            .text_color(c(ui::muted()))
+                            .text_color(c(match tracker.state {
+                                AgentState::Idle => ui::muted(),
+                                state => state_color(state),
+                            }))
                             .child(activity),
                     )
                     .when(running_subs > 0, |d| {
@@ -236,7 +229,7 @@ impl Telar {
                     .tooltip(move |_, cx| cx.new(|_| AgentHoverCard(summary.clone())).into())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.set_inspector(true, cx);
-                        this.show_inbox(false, cx);
+                        this.show_panel_tab(PanelTab::Agent, cx);
                         this.show_terminal(id, window, cx)
                     }));
                 self.reorder_row(
@@ -308,7 +301,7 @@ impl Telar {
         }
     }
 
-    /// Right panel for the inspected agent; `None` (panel hidden) when the workspace runs none.
+    /// The inspected agent's details; `None` when the workspace runs none.
     pub(super) fn render_inspector(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let ws = self.active_ws()?;
         let id = self.inspected_agent(ws)?;
@@ -378,13 +371,12 @@ impl Telar {
             .agent_name(&self.registry)
             .map(str::to_string)
             .unwrap_or_else(|| self.display_name(id, cx));
-        let state_hex = state_color(tracker.state);
         let detail = tracker
             .detail
             .clone()
             .filter(|d| !d.eq_ignore_ascii_case(tracker.state.label()));
 
-        // Header: name, live state pill and what it is doing.
+        // Header: name, live state and what it is doing.
         let header = div()
             .flex()
             .flex_col()
@@ -394,7 +386,6 @@ impl Telar {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(glow_dot(c(self.agent_color(entry)), 8.))
                     .child(
                         div()
                             .flex_1()
@@ -407,19 +398,14 @@ impl Telar {
                     )
                     .child(
                         div()
-                            .flex()
                             .flex_shrink_0()
-                            .items_center()
-                            .gap(px(5.))
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded_full()
-                            .bg(c(state_hex).opacity(0.14))
-                            .text_size(px(11.))
-                            .text_color(c(ui::text2()))
-                            .child(dot(c(state_hex), 6.))
+                            .text_size(px(12.))
+                            .text_color(c(match tracker.state {
+                                AgentState::Idle => ui::muted(),
+                                state => state_color(state),
+                            }))
                             .child(format!(
-                                "{} · {}",
+                                "{} {}",
                                 tracker.state.label(),
                                 elapsed(tracker.since.elapsed().as_secs())
                             )),
@@ -628,31 +614,79 @@ impl Telar {
                     )
                 });
 
-        Some(
-            div()
-                .id("inspector")
-                .w(px(280.))
-                .flex_shrink_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .p_4()
-                .overflow_y_scroll()
-                .bg(theme::panel_surface())
-                .border_l_1()
-                .border_color(ui::divider())
-                .child(self.render_panel_tabs(cx))
-                .child(body)
-                .child(div().flex_1())
-                .child(
-                    button("open-in-zed", "Open in Zed")
-                        .h(px(34.))
-                        .text_color(c(ui::text()))
-                        .child(kbd("⌘⇧E"))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_active_in_zed(cx))),
-                ),
-        )
+        Some(body)
+    }
+
+    /// Right panel: its tabs and the way out to Zed stay put, and only what is
+    /// between them scrolls.
+    pub(super) fn render_right_panel(
+        &self,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tab = self.shown_panel_tab();
+        let focus_mode = self.appearance.focus_mode;
+        piece(theme::raised())
+            .id("right-panel")
+            .w(px(width))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when(!focus_mode, |d| {
+                d.child(
+                    div().flex_shrink_0().p_4().pb_3().child(
+                        segmented()
+                            .child(
+                                segment("panel-tab-agent", "Agent", tab == PanelTab::Agent)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_panel_tab(PanelTab::Agent, cx)
+                                    })),
+                            )
+                            .child(
+                                segment("panel-tab-files", "Files", tab == PanelTab::Files)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_panel_tab(PanelTab::Files, cx)
+                                    })),
+                            ),
+                    ),
+                )
+            })
+            .child(match tab {
+                PanelTab::Files => self.render_files(cx).into_any_element(),
+                PanelTab::Agent => div()
+                    .id("inspector")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pb_4()
+                    // The tabs above leave this room when they are there.
+                    .when(focus_mode, |d| d.pt_4())
+                    .map(|d| match self.render_inspector(cx) {
+                        Some(agent) => d.child(agent),
+                        None => d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c(ui::muted()))
+                                .child("No agent is running in this workspace."),
+                        ),
+                    })
+                    .into_any_element(),
+            })
+            .when(!focus_mode, |d| {
+                d.child(
+                    div().flex_shrink_0().px_4().pt_3().pb_4().child(
+                        button("open-in-zed", "Open in Zed")
+                            .w_full()
+                            .h(px(34.))
+                            .text_color(c(ui::text()))
+                            .child(kbd("⌘⇧E"))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_active_in_zed(cx))),
+                    ),
+                )
+            })
     }
 }
 
@@ -673,7 +707,7 @@ impl Render for AgentHoverCard {
             .border_1()
             .border_color(theme::glass(0.12))
             // Same tint as the terminals, fully opaque: no blur bleeds through the text.
-            .bg(c(ui::glass()))
+            .bg(theme::overlay_surface())
             .text_size(px(12.))
             .text_color(c(ui::text()))
             .child(
@@ -681,7 +715,7 @@ impl Render for AgentHoverCard {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(glow_dot(c(s.color), 7.))
+                    .child(dot(c(s.color), 7.))
                     .child(
                         div()
                             .flex_1()
@@ -787,17 +821,15 @@ fn panel_card(title: &'static str) -> Div {
         .flex()
         .flex_col()
         .gap(px(7.))
-        .p(px(10.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(theme::glass(0.08))
-        .bg(c(ui::panel()).opacity(0.45))
+        .pt(px(12.))
+        .border_t_1()
+        .border_color(ui::divider())
         .child(
             div()
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(c(ui::muted()))
-                .child(title.to_uppercase()),
+                .child(title),
         )
 }
 
@@ -854,10 +886,10 @@ fn meter_row(label: &'static str, remaining: f64, note: Option<String>) -> Div {
         )
         .child(
             div()
-                .h(px(3.))
+                .h(px(6.))
                 .w_full()
                 .rounded_full()
-                .bg(theme::glass(0.10))
+                .bg(theme::well())
                 .child(
                     div()
                         .h_full()

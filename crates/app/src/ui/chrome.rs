@@ -5,15 +5,12 @@ use super::*;
 use telarterm_complete::runtimes::{Runtime, RuntimeBadge};
 use telarterm_workspace::Worktree;
 
-fn context_badge(icon_path: &'static str, label: String, foreground: u32, bg: Hsla) -> Div {
+fn context_badge(icon_path: &'static str, label: String, foreground: u32) -> Div {
     div()
         .flex()
         .items_center()
         .min_w_0()
         .gap(px(5.))
-        .px(px(7.))
-        .rounded(px(6.))
-        .bg(bg)
         .text_color(c(foreground))
         .child(icon(icon_path, 12., c(foreground)))
         .child(div().min_w_0().truncate().child(label))
@@ -60,13 +57,7 @@ fn runtime_context(badges: &[RuntimeBadge]) -> Div {
                 Runtime::Python => ui::purple(),
                 Runtime::Go => ui::blue(),
             };
-            context_badge(
-                icons::TERMINAL,
-                runtime_label(badge),
-                color,
-                c(color).opacity(0.09),
-            )
-            .h_full()
+            context_badge(icons::TERMINAL, runtime_label(badge), color).h_full()
         }))
         .when(badges.len() > VISIBLE, |d| {
             let hidden: Vec<_> = badges[VISIBLE..].iter().map(runtime_label).collect();
@@ -100,7 +91,7 @@ impl Telar {
         self.set_inspector(!self.show_inspector, cx);
     }
 
-    pub(super) fn set_inspector(&mut self, show: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_inspector(&mut self, show: bool, cx: &mut Context<Self>) {
         if show == self.show_inspector {
             return;
         }
@@ -190,12 +181,9 @@ impl Telar {
             .items_center()
             .justify_center()
             .size(px(30.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme::glass(0.10))
-            .bg(theme::glass(0.05))
+            .rounded_full()
             .cursor_pointer()
-            .hover(|s| s.bg(theme::glass(0.10)))
+            .hover(|s| s.bg(theme::glass(0.08)))
             .child(icon(
                 if grouped {
                     icons::CHEVRONS_UP_DOWN
@@ -203,11 +191,11 @@ impl Telar {
                     icons::LAYOUT_GRID
                 },
                 16.,
-                c(ui::text()),
+                c(ui::text2()),
             ))
     }
 
-    fn toolbar_toggle(id: &'static str, path: &'static str, on: bool) -> Stateful<Div> {
+    pub(super) fn toolbar_toggle(id: &'static str, path: &'static str, on: bool) -> Stateful<Div> {
         div()
             .id(id)
             .flex()
@@ -216,20 +204,28 @@ impl Telar {
             .justify_center()
             .w(px(32.))
             .h(px(30.))
-            .rounded(px(8.))
+            .rounded_full()
             .cursor_pointer()
-            .when(on, |d| d.bg(theme::glass(0.12)))
             .hover(|s| s.bg(theme::glass(0.08)))
             .child(icon(
                 path,
-                17.,
-                c(if on { ui::text() } else { ui::text2() }),
+                16.,
+                c(if on { ui::blue() } else { ui::muted() }),
             ))
     }
 
-    pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_toolbar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let ws = self.active_ws();
-        let grouped = self.tabs_grouped;
+        let fit = self.tab_fit(window);
+        // Tabs that do not fit give way to the selector until there is room;
+        // the user's choice between both stays as it was.
+        let crowded = !self.tabs_grouped && fit.name_max.is_none();
+        let grouped = self.tabs_grouped || crowded;
+        let name_max = fit.name_max.unwrap_or_default();
         let split = ws.is_some_and(|w| w.panes.len() > 1);
         let tabs: Vec<AnyElement> = if grouped {
             ws.map(|ws| self.render_ws_selector(ws, cx).into_any_element())
@@ -239,19 +235,16 @@ impl Telar {
             self.workspaces
                 .iter()
                 .enumerate()
-                .map(|(i, ws)| self.render_ws_tab(i, ws, cx).into_any_element())
+                .map(|(i, ws)| self.render_ws_tab(i, ws, name_max, cx).into_any_element())
                 .collect()
         };
         div()
             .h(px(46.))
-            .bg(theme::surface(ui::glass()))
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap(px(12.))
-            .pr(px(14.))
-            .border_b_1()
-            .border_color(ui::divider())
+            .pr(px(theme::GAP))
             // Native macOS traffic lights sit here; the tab-mode toggle starts at 84px (72 + gap).
             .child(
                 div()
@@ -260,15 +253,17 @@ impl Telar {
                     .flex_shrink_0()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move()),
             )
-            .child(
-                Self::tab_mode_toggle(grouped).on_click(
+            // Nothing to switch to while the tabs do not fit.
+            .when(!crowded, |d| {
+                d.child(Self::tab_mode_toggle(grouped).on_click(
                     cx.listener(move |this, _, _, cx| this.set_tabs_grouped(!grouped, cx)),
-                ),
-            )
+                ))
+            })
             .child(self.render_home_tab(cx))
             .child(
                 div()
                     .id("ws-tabs")
+                    .debug_selector(|| "ws-tabs".into())
                     .flex()
                     .items_center()
                     .gap_1()
@@ -277,11 +272,11 @@ impl Telar {
                     .track_scroll(&self.reorder.tabs)
                     .children(tabs)
                     .child(
-                        icon_button("toolbar-new-workspace", icons::PLUS, 30.).on_click(
-                            cx.listener(|this, _, window, cx| {
+                        icon_button("toolbar-new-workspace", icons::PLUS, 30.)
+                            .debug_selector(|| "new-workspace".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.new_workspace_dialog(window, cx)
-                            }),
-                        ),
+                            })),
                     ),
             )
             .child(
@@ -297,35 +292,54 @@ impl Telar {
                     }),
             )
             .child(
-                Self::toolbar_toggle("toggle-split", icons::COLUMNS_2, split)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_split(window, cx))),
-            )
-            .child(
-                Self::toolbar_toggle("toggle-agent-panel", icons::BOT, self.show_inspector)
-                    .relative()
-                    .children(self.render_inbox_badge(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
-            )
-            .child(self.render_keep_awake(cx))
-            .child(
-                Self::toolbar_toggle(
-                    "toggle-agent-dashboard",
-                    icons::LAYOUT_DASHBOARD,
-                    self.dashboard_open(),
-                )
-                .tooltip(|_, cx| workspace_menu::menu_tooltip("Agent dashboard  ⌘⌥A", cx))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_dashboard(window, cx))),
+                piece(theme::pane())
+                    .rounded_full()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .px(px(3.))
+                    .child(
+                        Self::toolbar_toggle("toggle-split", icons::COLUMNS_2, split).on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_split(window, cx)),
+                        ),
+                    )
+                    .child(
+                        Self::toolbar_toggle("toggle-agent-panel", icons::BOT, self.show_inspector)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
+                    )
+                    .child(self.render_inbox_button(cx))
+                    .child(self.render_keep_awake(cx))
+                    .child(
+                        Self::toolbar_toggle(
+                            "toggle-agent-dashboard",
+                            icons::LAYOUT_DASHBOARD,
+                            self.dashboard_open(),
+                        )
+                        .tooltip(|_, cx| workspace_menu::menu_tooltip("Agent dashboard  ⌘⌥A", cx))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_dashboard(window, cx)),
+                        ),
+                    ),
             )
             .child(
                 button("commands", "")
                     .flex_shrink_0()
+                    .bg(theme::pane())
                     .child(icon(icons::SEARCH, 14., c(ui::text2())))
-                    .child("Commands")
-                    .child(kbd("⌘⇧P"))
+                    .map(|d| {
+                        if fit.compact {
+                            d.w(px(30.))
+                                .px_0()
+                                .tooltip(|_, cx| workspace_menu::menu_tooltip("Commands  ⌘⇧P", cx))
+                        } else {
+                            d.px(px(14.)).child("Commands").child(kbd("⌘⇧P"))
+                        }
+                    })
                     .on_click(cx.listener(|this, _, window, cx| this.open_commands(window, cx))),
             )
             .child(
                 icon_button("commands-settings", icons::SETTINGS, 30.)
+                    .debug_selector(|| "toolbar-settings".into())
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx))),
             )
     }
@@ -361,7 +375,6 @@ impl Telar {
                         .bg(theme::overlay_surface())
                         .border_1()
                         .border_color(theme::glass(0.14))
-                        .shadow_lg()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(self.render_switcher(cx)),
                 )
@@ -391,11 +404,8 @@ impl Telar {
         let focused = self.command_input.read(cx).is_focused(window);
         let focus_color = c(if ai { ui::purple() } else { ui::blue() });
 
-        attachments::file_drop_target(div(), id, cx)
+        attachments::file_drop_target(piece(theme::raised()), id, cx)
             .flex_shrink_0()
-            .px(px(14.))
-            .pt(px(8.))
-            .pb(px(12.))
             .child(
                 div()
                     .id("composer")
@@ -408,16 +418,16 @@ impl Telar {
                     .flex()
                     .flex_col()
                     .gap(px(ROW_GAP))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(6.))
-                    .border_b_1()
+                    .px(px(14.))
+                    .py(px(10.))
+                    .rounded(px(theme::PIECE_RADIUS))
+                    // Always there, so gaining focus does not move the text.
+                    .border(px(1.5))
                     .border_color(if focused {
-                        focus_color.opacity(0.40)
+                        focus_color.opacity(0.60)
                     } else {
-                        theme::glass(0.07)
+                        gpui::transparent_black()
                     })
-                    .bg(theme::glass(0.03))
                     .when_some(context, |d, (cwd, worktree)| {
                         d.child(
                             div()
@@ -425,26 +435,17 @@ impl Telar {
                                 .items_center()
                                 .h(px(CONTEXT_LINE))
                                 .min_w_0()
-                                .gap(px(6.))
+                                .gap(px(14.))
                                 .font_family(theme::mono())
                                 .text_size(px(12.))
                                 .line_height(px(CONTEXT_LINE))
-                                .child(
-                                    context_badge(
-                                        icons::FOLDER,
-                                        cwd,
-                                        ui::blue(),
-                                        c(ui::blue()).opacity(0.12),
-                                    )
-                                    .h_full(),
-                                )
+                                .child(context_badge(icons::FOLDER, cwd, ui::text2()).h_full())
                                 .when_some(worktree, |d, worktree| {
                                     d.child(
                                         context_badge(
                                             icons::GIT_BRANCH,
                                             worktree.label(),
                                             ui::text2(),
-                                            c(ui::purple()).opacity(0.10),
                                         )
                                         .h_full()
                                         .max_w(gpui::relative(0.45)),
@@ -457,7 +458,6 @@ impl Telar {
                                                     icons::GIT_FORK,
                                                     "Worktree".into(),
                                                     ui::muted(),
-                                                    theme::glass(0.05),
                                                 )
                                                 .h_full()
                                                 .flex_shrink_0()
@@ -507,7 +507,7 @@ impl Telar {
                                         .flex_shrink_0()
                                         .items_center()
                                         .justify_center()
-                                        .rounded(px(5.))
+                                        .rounded_full()
                                         .cursor_pointer()
                                         .text_color(c(if ai { ui::purple() } else { ui::muted() }))
                                         .when(ai, |d| d.bg(c(ui::purple()).opacity(0.12)))
@@ -559,54 +559,31 @@ impl Telar {
             .map(|file| (file.cursor + 1, file.language, file.lossy));
         div()
             .h(px(28.))
-            .bg(theme::surface(ui::glass()))
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap_4()
             .px(px(14.))
-            .border_t_1()
-            .border_color(ui::divider())
             .font_family(theme::mono())
             .text_size(px(11.))
             .text_color(c(ui::muted()))
             .whitespace_nowrap()
             .overflow_hidden()
             .when_some(ws, |d, ws| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(swatch(self.ws_color(ws.rec.id), 10.))
-                        .child(div().max_w(px(170.)).truncate().child(ws.rec.name.clone())),
-                )
+                d.child(div().max_w(px(170.)).truncate().child(ws.rec.name.clone()))
             })
             .when_some(branch, |d, branch| {
-                d.child(
-                    div()
-                        .max_w(px(210.))
-                        .truncate()
-                        .child(format!("⎇ {branch}")),
-                )
+                d.child(div().max_w(px(210.)).truncate().child(branch))
             })
             .when(raw, |d| {
                 d.child(
                     div()
                         .text_color(c(ui::orange()))
-                        .child("raw shell input · ⌘⇧I"),
+                        .child("raw shell input  ⌘⇧I"),
                 )
             })
-            .child(
-                div()
-                    .text_color(c(ui::green()))
-                    .child(format!("● {ports} ports")),
-            )
-            .child(
-                div()
-                    .text_color(c(ui::purple()))
-                    .child(format!("● {agents} agents")),
-            )
+            .child(count_label(ports, "port"))
+            .child(count_label(agents, "agent"))
             .child(div().flex_1())
             .when_some(ws, |d, ws| {
                 d.child(format!(
@@ -627,14 +604,24 @@ impl Telar {
                     .child(language)
                     .child(if lossy { "UTF-8 (lossy)" } else { "UTF-8" })
             })
-            .child("GPUI · Metal")
             .child(env!("CARGO_PKG_VERSION"))
     }
 }
 
+fn count_label(n: usize, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::elapsed;
+    use super::{count_label, elapsed};
+
+    #[test]
+    fn counts_agree_in_number() {
+        assert_eq!(count_label(0, "port"), "0 ports");
+        assert_eq!(count_label(1, "agent"), "1 agent");
+        assert_eq!(count_label(2, "agent"), "2 agents");
+    }
 
     #[test]
     fn duration_labels() {

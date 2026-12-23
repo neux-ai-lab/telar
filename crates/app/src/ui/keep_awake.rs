@@ -4,9 +4,9 @@ use super::*;
 use crate::keep_awake::KeepAwake;
 use gpui::{Corner, anchored, deferred, relative};
 
-/// A click that closed the menu from outside is this recent when it reaches
-/// the chevron, which must then not reopen it.
-const REOPEN_GUARD: std::time::Duration = std::time::Duration::from_millis(300);
+/// A click that closed a menu from outside is this recent when it reaches
+/// the menu's own button, which must then not reopen it.
+pub(super) const REOPEN_GUARD: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl Telar {
     pub(super) fn toggle_keep_awake(&mut self, cx: &mut Context<Self>) {
@@ -121,28 +121,21 @@ impl Telar {
             .flex_shrink_0()
             .items_center()
             .h(px(30.))
-            .rounded(px(8.))
-            .border_1()
-            .map(|d| {
-                if on {
-                    d.border_color(amber.opacity(0.45)).bg(amber.opacity(0.18))
-                } else {
-                    d.border_color(gpui::transparent_black())
-                }
-            })
+            .rounded_full()
+            .when(on, |d| d.bg(amber.opacity(0.18)))
             .child(
                 part("toggle-keep-awake")
                     .w(px(30.))
-                    .rounded_l(px(7.))
+                    .rounded_l(px(15.))
                     .child(icon(
                         icons::COFFEE,
-                        17.,
-                        if on { amber } else { c(ui::text2()) },
+                        16.,
+                        if on { amber } else { c(ui::muted()) },
                     ))
                     .tooltip(move |_, cx| {
                         workspace_menu::menu_tooltip(
                             if on {
-                                "Keeping screen awake · click to allow sleep"
+                                "Keeping screen awake. Click to allow sleep"
                             } else {
                                 "Keep screen awake"
                             },
@@ -154,7 +147,7 @@ impl Telar {
             .child(
                 part("keep-awake-options")
                     .w(px(16.))
-                    .rounded_r(px(7.))
+                    .rounded_r(px(15.))
                     .child(icon(
                         icons::CHEVRON_DOWN,
                         11.,
@@ -209,7 +202,6 @@ impl Telar {
                             .border_1()
                             .border_color(theme::glass(0.14))
                             .bg(theme::overlay_surface())
-                            .shadow_lg()
                             .text_size(px(12.5))
                             .text_color(c(ui::text()))
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {

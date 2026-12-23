@@ -61,6 +61,7 @@ impl Telar {
                 ws.restore_layout();
             }
         }
+        self.editor.full = false;
         self.focus_active_pane(window, cx);
         cx.notify();
     }

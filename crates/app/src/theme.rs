@@ -17,6 +17,99 @@ struct Appearance {
     tokens: [u32; 12],
     composer: ComposerColors,
     overlay: u32,
+    tones: Tones,
+}
+
+/// The shell's three depths: `ground` is the window, the others are the pieces
+/// on it (terminals; side panels and composer), told apart by tone alone.
+#[derive(Clone, Copy)]
+struct Tones {
+    ground: Rgb,
+    pane: Rgb,
+    raised: Rgb,
+    /// Alpha pieces are painted with: the smallest that can turn an opaque
+    /// ground into either tone.
+    lift: f32,
+}
+
+impl Tones {
+    fn new(ground: Rgb, pane: Rgb, raised: Rgb) -> Self {
+        let lift = [pane, raised]
+            .into_iter()
+            .flat_map(|tone| channels(ground, tone))
+            .map(|(from, to)| {
+                if to > from {
+                    (to - from) / (255. - from)
+                } else if to < from {
+                    (from - to) / from
+                } else {
+                    0.
+                }
+            })
+            .fold(0., f32::max);
+        Self {
+            ground,
+            pane,
+            raised,
+            lift,
+        }
+    }
+
+    /// Pieces lie over the ground, so both add up. The ground gives way for
+    /// the sum to be exactly the window opacity the user chose.
+    fn ground_alpha(&self, opacity: f32) -> f32 {
+        if self.lift >= 1. {
+            return if opacity >= 1. { 1. } else { 0. };
+        }
+        ((opacity - self.lift) / (1. - self.lift)).clamp(0., 1.)
+    }
+
+    /// Overlay that, over the ground, shows `tone` at the window opacity.
+    fn over_ground(&self, tone: Rgb, opacity: f32) -> Hsla {
+        if self.lift == 0. {
+            return c(tone.hex()).opacity(0.);
+        }
+        if opacity <= self.lift {
+            return c(tone.hex()).opacity(opacity);
+        }
+        let [r, g, b] = channels(self.ground, tone).map(|(from, to)| {
+            (from + (to - from) * opacity / self.lift)
+                .round()
+                .clamp(0., 255.) as u8
+        });
+        c(Rgb(r, g, b).hex()).opacity(self.lift)
+    }
+
+    fn telar() -> Self {
+        Self::new(
+            rgb_components(ui::PANEL_DEFAULT),
+            rgb_components(ui::GLASS_DEFAULT),
+            rgb_components(0x1f222b),
+        )
+    }
+
+    /// Derived from a terminal theme. The terminals keep the theme's own
+    /// background, except near black, where nothing darker is left for the ground.
+    fn of(cfg: &Config) -> Self {
+        let (bg, fg) = (cfg.background, cfg.foreground);
+        let black = Rgb(0, 0, 0);
+        if !cfg.is_dark() {
+            Self::new(bg.mix(black, 0.10), bg, bg.mix(black, 0.04))
+        } else if bg.0.max(bg.1).max(bg.2) < 0x10 {
+            Self::new(bg, bg.mix(fg, 0.05), bg.mix(fg, 0.10))
+        } else {
+            Self::new(bg.mix(black, 0.5), bg, bg.mix(fg, 0.05))
+        }
+    }
+
+    fn current() -> Self {
+        APPEARANCE.with(|state| {
+            state
+                .borrow()
+                .as_ref()
+                .map_or_else(Self::telar, |a| a.tones)
+        })
+    }
 }
 
 pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
@@ -98,6 +191,11 @@ pub fn set(cfg: &Config, is_default: bool, accent: Option<u32>) {
             } else {
                 0
             },
+            tones: if is_default {
+                Tones::telar()
+            } else {
+                Tones::of(cfg)
+            },
         })
     });
 }
@@ -108,6 +206,20 @@ pub fn set_opacity(opacity: f32) {
             appearance.palette.opacity = opacity;
         }
     });
+}
+
+fn opacity() -> f32 {
+    APPEARANCE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .map_or(1., |appearance| appearance.palette.opacity)
+    })
+}
+
+fn channels(from: Rgb, to: Rgb) -> [(f32, f32); 3] {
+    [(from.0, to.0), (from.1, to.1), (from.2, to.2)]
+        .map(|(from, to)| (f32::from(from), f32::from(to)))
 }
 
 fn rgb_components(color: u32) -> Rgb {
@@ -233,22 +345,47 @@ pub fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-/// Large background surfaces honor `background-opacity`.
-pub fn surface(hex: u32) -> Hsla {
-    c(hex).opacity(p().opacity)
+/// Corner radius of the pieces that make up the window.
+pub const PIECE_RADIUS: f32 = 14.;
+/// Space between pieces, and between them and the window edge.
+pub const GAP: f32 = 8.;
+
+/// The window behind every piece. Painted once, at the root.
+pub fn ground() -> Hsla {
+    let tones = Tones::current();
+    c(tones.ground.hex()).opacity(tones.ground_alpha(opacity()))
 }
 
-/// Side panels use a pre-mixed tint at the full window opacity. They are
-/// siblings of the terminal surface; no background underneath adds alpha.
-pub fn panel_surface() -> Hsla {
-    let from_hex = |hex: u32| Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
-    let tint = from_hex(ui::glass()).mix(from_hex(ui::panel()), 0.20);
-    surface(tint.hex())
+/// Terminals and other content, over the ground.
+pub fn pane() -> Hsla {
+    let tones = Tones::current();
+    tones.over_ground(tones.pane, opacity())
 }
 
-/// Floating palettes, popovers and dialogs use the same opaque surface as completions.
+/// Side panels and the composer, over the ground.
+pub fn raised() -> Hsla {
+    let tones = Tones::current();
+    tones.over_ground(tones.raised, opacity())
+}
+
+/// Opaque `raised`, for controls that must cover the text under them.
+pub fn raised_solid() -> Hsla {
+    c(Tones::current().raised.hex())
+}
+
+/// Recessed track of segmented controls and meters, over a raised piece.
+pub fn well() -> Hsla {
+    c(Tones::current().ground.hex()).opacity(0.8)
+}
+
+/// Selected row or tab: a flat fill, no border.
+pub fn selected() -> Hsla {
+    glass(0.10)
+}
+
+/// Floating palettes, popovers and dialogs are opaque and lighter than the terminals under them.
 pub fn overlay_surface() -> Hsla {
-    c(ui::glass())
+    raised_solid()
 }
 
 pub fn modal_scrim() -> Hsla {
@@ -262,7 +399,7 @@ pub fn glass(opacity: f32) -> Hsla {
 
 /// Design tokens of the Telar shell (glass chrome, text tiers, status accents).
 pub mod ui {
-    use gpui::{BoxShadow, Hsla, point, px};
+    use gpui::Hsla;
 
     /// Window glass tint: rgba(22,24,32, opacity).
     pub(super) const GLASS_DEFAULT: u32 = 0x161820;
@@ -332,22 +469,32 @@ pub mod ui {
     pub fn divider() -> Hsla {
         super::glass(0.07)
     }
-
-    /// Soft colored glow used on status dots.
-    pub fn glow(color: Hsla, radius: f32) -> Vec<BoxShadow> {
-        vec![BoxShadow {
-            color,
-            offset: point(px(0.), px(0.)),
-            blur_radius: px(radius),
-            spread_radius: px(0.),
-        }]
-    }
 }
 
 /// Lucide icon paths (served by `crate::assets::Assets`).
 pub mod svg {
+    pub const DATABASE: &str = "icons/database.svg";
+    pub const BRACES: &str = "icons/braces.svg";
+    pub const FILE_CODE: &str = "icons/file-code.svg";
+    pub const FILE_TEXT: &str = "icons/file-text.svg";
+    pub const FOLDER_OPEN: &str = "icons/folder-open.svg";
+    pub const LOCK: &str = "icons/lock.svg";
+    pub const MAXIMIZE_2: &str = "icons/maximize-2.svg";
+    pub const MINIMIZE_2: &str = "icons/minimize-2.svg";
+    pub const LANG_CSS: &str = "icons/lang-css.svg";
+    pub const LANG_DOCKER: &str = "icons/lang-docker.svg";
+    pub const LANG_GO: &str = "icons/lang-go.svg";
+    pub const LANG_HTML: &str = "icons/lang-html.svg";
+    pub const LANG_JAVASCRIPT: &str = "icons/lang-javascript.svg";
+    pub const LANG_MARKDOWN: &str = "icons/lang-markdown.svg";
+    pub const LANG_PYTHON: &str = "icons/lang-python.svg";
+    pub const LANG_REACT: &str = "icons/lang-react.svg";
+    pub const LANG_RUST: &str = "icons/lang-rust.svg";
+    pub const LANG_TYPESCRIPT: &str = "icons/lang-typescript.svg";
     pub const PLUS: &str = "icons/plus.svg";
     pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
+    pub const INBOX: &str = "icons/inbox.svg";
+    pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
     pub const LAYOUT_GRID: &str = "icons/layout-grid.svg";
     pub const LAYOUT_DASHBOARD: &str = "icons/layout-dashboard.svg";
     pub const CHEVRONS_UP_DOWN: &str = "icons/chevrons-up-down.svg";
@@ -403,16 +550,46 @@ mod opacity_tests {
     }
 
     #[test]
+    fn pieces_show_their_tone_at_the_window_opacity() {
+        let premultiplied = |color: Hsla| {
+            let color = gpui::Rgba::from(color);
+            ([color.r, color.g, color.b].map(|v| v * color.a), color.a)
+        };
+        let (dark, light) = (Rgb(10, 11, 16), Rgb(225, 220, 213));
+        for (ground, tone, other) in [
+            (dark, Rgb(22, 24, 32), Rgb(31, 34, 43)),
+            (dark, Rgb(31, 34, 43), Rgb(22, 24, 32)),
+            (light, Rgb(250, 244, 237), Rgb(240, 234, 228)),
+            (light, Rgb(255, 255, 255), Rgb(245, 245, 245)),
+            (Rgb(0, 0, 0), Rgb(0, 0, 0), Rgb(0, 0, 0)),
+        ] {
+            let tones = Tones::new(ground, tone, other);
+            for opacity in [1.0, 0.82, 0.4, 0.05] {
+                let base = c(ground.hex()).opacity(tones.ground_alpha(opacity));
+                let (under, under_a) = premultiplied(base);
+                let (over, over_a) = premultiplied(tones.over_ground(tone, opacity));
+                assert!((over_a + under_a * (1. - over_a) - opacity).abs() < 0.001);
+                for (i, want) in [tone.0, tone.1, tone.2].into_iter().enumerate() {
+                    let got = over[i] + under[i] * (1. - over_a);
+                    let want = f32::from(want) / 255. * opacity;
+                    assert!((got - want).abs() < 0.006, "{tone:?} at {opacity}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_chrome_background_tracks_window_opacity() {
         set(&Config::default(), true, None);
         for alpha in [1.0, 0.82, 0.4, 0.01] {
             set_opacity(alpha);
-            assert_eq!(surface(ui::glass()).a, alpha);
-            assert_eq!(
-                panel_surface().a,
-                alpha,
-                "sidebars and terminal must have the same backdrop exposure"
-            );
+            for piece in [pane(), raised()] {
+                let total = ground().a + piece.a * (1. - ground().a);
+                assert!(
+                    (total - alpha).abs() < 0.001,
+                    "every piece must have exactly the opacity set by the user"
+                );
+            }
             assert_eq!(overlay_surface().a, 1.0);
             assert_eq!(modal_scrim().a, 0.28 * alpha);
             assert_eq!(c(ui::text()).a, 1.0);

@@ -52,8 +52,7 @@ impl Telar {
             .border_1()
             .border_color(theme::glass(0.14))
             // Opaque like the completion menu and hover cards.
-            .bg(c(ui::glass()))
-            .shadow_lg()
+            .bg(theme::overlay_surface())
             .text_size(px(12.))
             .text_color(c(ui::text()))
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {

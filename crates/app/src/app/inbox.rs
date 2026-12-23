@@ -275,8 +275,11 @@ impl Inbox {
 /// Inbox model plus whether the right panel shows it.
 pub struct InboxState {
     pub inbox: Inbox,
-    /// Right panel shows the inbox instead of the agent inspector.
-    pub open: bool,
+    /// The inbox menu under its toolbar button is showing.
+    pub menu_open: bool,
+    /// When a click outside last closed the menu: that same click may land on
+    /// the button, which must then not reopen it.
+    pub menu_closed_at: Option<std::time::Instant>,
 }
 
 impl InboxState {
@@ -292,7 +295,11 @@ impl InboxState {
             })
             .unwrap_or_default();
         inbox.prune(now_ms());
-        Self { inbox, open: false }
+        Self {
+            inbox,
+            menu_open: false,
+            menu_closed_at: None,
+        }
     }
 }
 
@@ -467,12 +474,6 @@ impl Telar {
         if self.inbox.inbox.mark_all_handled() {
             self.save_inbox();
         }
-        cx.notify();
-    }
-
-    /// Shows the inbox (or the agent inspector) in the right panel.
-    pub(crate) fn show_inbox(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.inbox.open = open;
         cx.notify();
     }
 }

@@ -53,7 +53,6 @@ impl Telar {
                             .h(px(28.))
                             .px_2()
                             .gap_1p5()
-                            .rounded(px(7.))
                             .bg(gpui::transparent_black())
                             .text_size(px(12.))
                             .when(self.show_color_menu, |d| d.bg(theme::glass(0.06)))
@@ -73,9 +72,7 @@ impl Telar {
                         .gap_2()
                         .p(px(10.))
                         .rounded(px(10.))
-                        .bg(theme::glass(0.04))
-                        .border_1()
-                        .border_color(theme::glass(0.08))
+                        .bg(theme::well())
                         .children(ui::WS_COLORS.iter().enumerate().map(|(i, (hex, _label))| {
                             let hex = *hex;
                             div()
@@ -100,10 +97,10 @@ impl Telar {
             })
     }
 
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let panel = div()
+    pub(super) fn render_sidebar(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = piece(theme::raised())
             .id("sidebar")
-            .w(px(272.))
+            .w(px(width))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -111,14 +108,8 @@ impl Telar {
             .gap_4()
             .px_2()
             .py_3()
-            // In Files mode the virtualized list scrolls itself, and it needs a
-            // bounded height to do it: a scrolling parent would give it none.
-            .when(!self.files.open, |d| {
-                d.overflow_y_scroll().track_scroll(&self.reorder.sidebar)
-            })
-            .bg(theme::panel_surface())
-            .border_r_1()
-            .border_color(ui::divider());
+            .overflow_y_scroll()
+            .track_scroll(&self.reorder.sidebar);
         let Some(ws) = self.active_ws() else {
             return panel.child(
                 div()
@@ -130,12 +121,9 @@ impl Telar {
         };
         panel
             .child(self.render_ws_header(ws, cx))
-            .child(self.render_sidebar_tabs(cx))
-            .when(self.files.open, |d| d.child(self.render_files(cx)))
-            .when(!self.files.open, |d| {
-                // Agents and ports stay pinned to the bottom of the panel.
-                d.child(self.render_tree(ws, cx)).child(div().flex_1())
-            })
+            .child(self.render_tree(ws, cx))
+            // Agents and ports stay pinned to the bottom of the panel.
+            .child(div().flex_1())
             .child(self.render_agents(ws, cx))
             .child(self.render_ports(ws, cx))
     }

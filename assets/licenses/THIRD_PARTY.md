@@ -14,3 +14,6 @@ licenses are compatible with distributing Telar under Apache-2.0.
 | [unicode-segmentation](https://crates.io/crates/unicode-segmentation) | Grapheme-aware cursor movement | MIT / Apache-2.0 | |
 | [rusqlite](https://github.com/rusqlite/rusqlite) (bundled SQLite) | Command history persistence | MIT (SQLite: public domain) | |
 | [Lucide](https://lucide.dev) icons | UI icons | ISC | See `assets/icons/LICENSE-lucide`. |
+| [Simple Icons](https://simpleicons.org) 13.0.0 | Language logos of the file lists (`assets/icons/lang-*.svg`) | CC0-1.0 | The logos remain trademarks of their owners. |
+| [tree-sitter-md](https://github.com/tree-sitter-grammars/tree-sitter-markdown) | Markdown colours in the file viewer | MIT | |
+| [tree-sitter-toml-ng](https://crates.io/crates/tree-sitter-toml-ng), [-yaml](https://crates.io/crates/tree-sitter-yaml), [-html](https://crates.io/crates/tree-sitter-html), [-css](https://crates.io/crates/tree-sitter-css), [-go](https://crates.io/crates/tree-sitter-go) | TOML, YAML, HTML, CSS and Go colours in the file viewer | MIT | |

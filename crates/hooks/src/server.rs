@@ -30,7 +30,7 @@ pub struct HookServer {
     worker: Option<JoinHandle<()>>,
     path: PathBuf,
     identity: (u64, u64),
-    _lock: std::fs::File,
+    _lock: InstanceLock,
 }
 
 impl Drop for HookServer {
@@ -44,6 +44,19 @@ impl Drop for HookServer {
         {
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+}
+
+/// The instance's exclusive lock, released on drop. Closing the file is not
+/// enough: a child being spawned holds a copy of it until it execs, and the
+/// lock would live on in that copy.
+#[derive(Debug)]
+struct InstanceLock(std::fs::File);
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        // SAFETY: flock borrows an owned live FD.
+        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
     }
 }
 
@@ -71,6 +84,7 @@ pub fn serve(path: &Path) -> Result<(HookServer, Receiver<HookMessage>)> {
         unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
         "another Telar instance owns this data directory"
     );
+    let lock = InstanceLock(lock);
     if let Ok(metadata) = std::fs::symlink_metadata(path) {
         anyhow::ensure!(
             metadata.file_type().is_socket() && metadata.uid() == unsafe { libc::geteuid() },
@@ -213,6 +227,18 @@ mod tests {
         drop(server);
         assert!(!path.exists());
         assert!(futures::executor::block_on(rx.next()).is_none());
+    }
+
+    /// A copy of the descriptor is what a child holds between fork and exec.
+    #[test]
+    fn dropping_the_server_frees_the_lock_despite_inherited_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.sock");
+        let (server, _rx) = serve(&path).unwrap();
+        let _inherited = server._lock.0.try_clone().unwrap();
+        assert!(serve(&path).is_err(), "still owned");
+        drop(server);
+        assert!(serve(&path).is_ok());
     }
 
     #[test]

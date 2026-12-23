@@ -33,8 +33,7 @@ impl Telar {
                     .rounded(px(10.))
                     .border_1()
                     .border_color(theme::glass(0.18))
-                    .bg(c(ui::glass()))
-                    .shadow_lg()
+                    .bg(theme::overlay_surface())
                     .child(
                         div()
                             .text_size(px(13.))
@@ -113,8 +112,7 @@ impl Telar {
                     .rounded(px(10.))
                     .border_1()
                     .border_color(theme::glass(0.18))
-                    .bg(c(ui::glass()))
-                    .shadow_lg()
+                    .bg(theme::overlay_surface())
                     .child(
                         div()
                             .text_size(px(13.))
@@ -205,10 +203,9 @@ impl Telar {
                             .border_1()
                             .border_color(theme::glass(0.14))
                             // Opaque, like the other popovers: readable over any wallpaper.
-                            .bg(c(ui::glass()))
-                            .shadow_lg()
+                            .bg(theme::overlay_surface())
                             .cursor_pointer()
-                            .child(div().pt(px(4.)).child(glow_dot(tone, 7.)))
+                            .child(div().pt(px(4.)).child(dot(tone, 7.)))
                             .child(
                                 div()
                                     .flex_1()

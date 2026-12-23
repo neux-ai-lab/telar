@@ -29,6 +29,7 @@ enum Cmd {
     GoToPort(PortInfo),
     InstallHooks,
     ToggleRawInput,
+    ToggleFocusMode,
     ToggleShellIntegration,
     Onboarding,
 }
@@ -386,6 +387,16 @@ impl Telar {
                     "⌘⇧I",
                     Cmd::ToggleRawInput,
                 ),
+                e(
+                    if self.appearance.focus_mode {
+                        "Turn off focus mode"
+                    } else {
+                        "Turn on focus mode (hide files and Git changes)"
+                    },
+                    "View",
+                    "",
+                    Cmd::ToggleFocusMode,
+                ),
             ]);
             for repo in self.ws_repos(ws) {
                 let repo_name = repo
@@ -539,7 +550,7 @@ impl Telar {
             Cmd::TabsGrouped => self.set_tabs_grouped(true, cx),
             Cmd::ToggleSidebar => self.toggle_sidebar(cx),
             Cmd::ToggleAgentPanel => self.toggle_inspector(cx),
-            Cmd::OpenInbox => self.open_inbox(window, cx),
+            Cmd::OpenInbox => self.open_inbox(cx),
             Cmd::ToggleDashboard => self.toggle_dashboard(window, cx),
             Cmd::OpenHome => self.open_home(window, cx),
             Cmd::MoveTerminal(dest) => {
@@ -605,6 +616,7 @@ impl Telar {
             }
             Cmd::InstallHooks => self.install_hooks(window, cx),
             Cmd::ToggleRawInput => self.toggle_raw_input(window, cx),
+            Cmd::ToggleFocusMode => self.toggle_focus_mode(window, cx),
             Cmd::ToggleShellIntegration => {
                 let enable = self.store.get("shell_integration").as_deref() == Some("false");
                 let saved = self
@@ -733,7 +745,6 @@ impl Telar {
                         .bg(theme::overlay_surface())
                         .border_1()
                         .border_color(theme::glass(0.14))
-                        .shadow_lg()
                         .overflow_hidden()
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .capture_key_down(cx.listener(|this, ev, _, cx| {

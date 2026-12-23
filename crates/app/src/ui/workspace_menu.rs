@@ -292,8 +292,7 @@ impl Telar {
             .rounded(px(10.))
             .bg(theme::overlay_surface())
             .border_1()
-            .border_color(theme::glass(0.14))
-            .shadow_lg();
+            .border_color(theme::glass(0.14));
         let mut grid = div().flex().flex_wrap().gap(px(4.)).p_1();
         for (index, (command, name, enabled)) in self.menu_items(state).into_iter().enumerate() {
             let cell = matches!(command, Command::Color(_) | Command::Icon(Some(_)));

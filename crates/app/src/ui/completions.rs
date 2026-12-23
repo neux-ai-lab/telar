@@ -135,7 +135,7 @@ fn pointer(down: bool) -> gpui::Canvas<()> {
                 true,
             );
             if let Ok(path) = fill.build() {
-                window.paint_path(path, c(ui::glass()));
+                window.paint_path(path, theme::overlay_surface());
             }
             let mut edge = PathBuilder::stroke(px(1.));
             edge.add_polygon(
@@ -323,7 +323,7 @@ impl Telar {
             .flex_col()
             .gap(px(10.))
             .p(px(14.))
-            .bg(c(ui::glass()))
+            .bg(theme::overlay_surface())
             .border_l_1()
             .border_color(theme::glass(0.07))
             .text_size(px(12.))
@@ -579,13 +579,7 @@ impl Telar {
             .rounded(px(10.))
             .border_1()
             .border_color(theme::glass(0.14))
-            .bg(c(ui::glass()))
-            .shadow(vec![gpui::BoxShadow {
-                color: c(0x000000).opacity(0.45),
-                offset: point(px(0.), px(18.)),
-                blur_radius: px(44.),
-                spread_radius: px(0.),
-            }])
+            .bg(theme::overlay_surface())
             .overflow_hidden()
             .child(
                 // Keep both columns on the same flex row so the shorter one
