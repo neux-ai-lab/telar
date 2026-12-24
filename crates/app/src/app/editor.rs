@@ -4,8 +4,8 @@ use gpui::UniformListScrollHandle;
 use telarterm_syntax::Lang;
 
 use crate::editor::{
-    Change, Diff, DiffRow, EditorState, MAX_BYTES, MAX_LINES, Mode, OpenFile, language_of,
-    parse_unified_diff, split_lines, widest,
+    Change, Diff, DiffRow, EditorState, MAX_BYTES, MAX_LINES, Mode, OpenFile, Pos, Selection,
+    language_of, parse_unified_diff, split_lines, widest, word_at,
 };
 
 use super::*;
@@ -57,6 +57,7 @@ fn read_file(path: PathBuf) -> OpenFile {
         diff: None,
         diffing: false,
         cursor: 0,
+        selection: None,
         loading: false,
     }
 }
@@ -109,6 +110,10 @@ pub struct EditorUi {
     pub scroll: Option<UniformListScrollHandle>,
     /// The file takes the place of the terminals instead of sitting beside them.
     pub full: bool,
+    /// Where the pointer is while it drags a selection.
+    pub drag: Option<gpui::Point<gpui::Pixels>>,
+    /// Scrolls while a drag is held above or below the code.
+    drag_scroll: Option<gpui::Task<()>>,
 }
 
 impl EditorUi {
@@ -209,6 +214,7 @@ impl Telar {
             return;
         }
         file.mode = mode;
+        file.selection = None;
         self.editor.scroll = None;
         if mode == Mode::Diff {
             self.read_viewed_diff(cx);
@@ -280,10 +286,132 @@ impl Telar {
         }
     }
 
-    /// Puts the cursor on a line of the active file, for the status bar.
-    pub(crate) fn place_cursor(&mut self, line: usize, cx: &mut Context<Self>) {
+    /// A press on the code: puts the cursor there and starts a selection. Two
+    /// clicks take the word, three the line, and ⇧ extends what is selected.
+    pub(crate) fn press_code(
+        &mut self,
+        event: &gpui::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The keyboard follows, so ⌘C reaches the viewer and not a terminal.
+        window.focus(&self.focus);
+        let Some(pos) = self.code_position(event.position, window) else {
+            return;
+        };
+        let Some(file) = self.editor.state.active_file_mut() else {
+            return;
+        };
+        if file.mode == Mode::File {
+            file.cursor = pos.row;
+        }
+        let text = file.code_at(pos.row).map_or("", |line| line.text.as_str());
+        let range = match event.click_count {
+            1 => pos.byte..pos.byte,
+            2 => word_at(text, pos.byte),
+            _ => 0..text.len(),
+        };
+        let at = |byte| Pos { row: pos.row, byte };
+        let anchor = match file.selection {
+            Some(selection) if event.modifiers.shift => selection.anchor,
+            _ => at(range.start),
+        };
+        file.selection = Some(Selection {
+            anchor,
+            head: at(range.end),
+        });
+        // A small move after a double click must not undo the word it took.
+        if event.click_count == 1 {
+            self.editor.drag = Some(event.position);
+            self.editor.drag_scroll = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(30))
+                        .await;
+                    let dragging =
+                        this.update_in(cx, |this, window, cx| this.scroll_with_drag(window, cx));
+                    if !matches!(dragging, Ok(true)) {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Takes the selection to the pointer.
+    pub(crate) fn drag_code(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.drag = Some(position);
+        let Some(head) = self.code_position(position, window) else {
+            return;
+        };
+        if let Some(selection) = self
+            .editor
+            .state
+            .active_file_mut()
+            .and_then(|file| file.selection.as_mut())
+            && selection.head != head
+        {
+            selection.head = head;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn release_code(&mut self) {
+        self.editor.drag = None;
+        self.editor.drag_scroll = None;
+    }
+
+    /// Moves the code under a drag held past its top or bottom edge, faster the
+    /// further away it is. Returns whether the drag goes on.
+    fn scroll_with_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(position) = self.editor.drag else {
+            return false;
+        };
+        let handle = self.editor.scroll().0.borrow().base_handle.clone();
+        let bounds = handle.bounds();
+        let past = if position.y < bounds.top() {
+            position.y - bounds.top()
+        } else if position.y > bounds.bottom() {
+            position.y - bounds.bottom()
+        } else {
+            return true;
+        };
+        let mut offset = handle.offset();
+        // The list itself stops at its last row.
+        offset.y = (offset.y - past * 0.5).min(gpui::px(0.));
+        handle.set_offset(offset);
+        self.drag_code(position, window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Copies the selected code. Returns whether there was any.
+    pub(crate) fn copy_code(&self, cx: &mut Context<Self>) -> bool {
+        let text = self
+            .editor
+            .state
+            .active_file()
+            .filter(|_| self.editor_open())
+            .and_then(OpenFile::selected_text);
+        let Some(text) = text else {
+            return false;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        true
+    }
+
+    pub(crate) fn select_all_code(&mut self, cx: &mut Context<Self>) {
+        if !self.editor_open() {
+            return;
+        }
         if let Some(file) = self.editor.state.active_file_mut() {
-            file.cursor = line;
+            file.select_all();
             cx.notify();
         }
     }

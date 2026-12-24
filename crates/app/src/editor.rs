@@ -113,6 +113,69 @@ pub fn widest<'a>(texts: impl Iterator<Item = &'a String>) -> usize {
         .map_or(0, |(i, _)| i)
 }
 
+/// A place in the text on screen: a row of the current mode and a byte in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Pos {
+    pub row: usize,
+    pub byte: usize,
+}
+
+/// Selected text, from where the user started to where the pointer is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: Pos,
+    pub head: Pos,
+}
+
+impl Selection {
+    fn ordered(self) -> (Pos, Pos) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+
+    /// The part of `text`, shown at `row`, that is selected, and whether the
+    /// selection goes on past its end.
+    pub fn on_row(self, row: usize, text: &str) -> Option<(Range<usize>, bool)> {
+        let (from, to) = self.ordered();
+        if from == to || row < from.row || row > to.row {
+            return None;
+        }
+        let start = if row == from.row { from.byte } else { 0 };
+        let end = if row == to.row { to.byte } else { text.len() };
+        let start = floor_boundary(text, start);
+        Some((start..floor_boundary(text, end).max(start), row < to.row))
+    }
+}
+
+/// `byte`, moved back to the nearest place where `text` can be cut.
+fn floor_boundary(text: &str, byte: usize) -> usize {
+    let mut byte = byte.min(text.len());
+    while !text.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    byte
+}
+
+/// The word around `byte`, or the single character there if it is not in one.
+pub fn word_at(text: &str, byte: usize) -> Range<usize> {
+    let byte = floor_boundary(text, byte);
+    let in_word = |ch: &char| ch.is_alphanumeric() || *ch == '_';
+    let before: usize = text[..byte]
+        .chars()
+        .rev()
+        .take_while(in_word)
+        .map(char::len_utf8)
+        .sum();
+    let after: usize = text[byte..]
+        .chars()
+        .take_while(in_word)
+        .map(char::len_utf8)
+        .sum();
+    if before + after > 0 {
+        return byte - before..byte + after;
+    }
+    byte..byte + text[byte..].chars().next().map_or(0, char::len_utf8)
+}
+
 /// One file in the viewer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenFile {
@@ -135,6 +198,8 @@ pub struct OpenFile {
     pub diffing: bool,
     /// Line the user picked, zero-based, for the status bar.
     pub cursor: usize,
+    /// Selected text, in the rows of the current mode.
+    pub selection: Option<Selection>,
     /// Still being read in the background.
     pub loading: bool,
     /// Line with the longest text: it sets how far the view scrolls sideways.
@@ -155,9 +220,55 @@ impl OpenFile {
             diff: None,
             diffing: false,
             cursor: 0,
+            selection: None,
             loading: true,
             widest: 0,
         }
+    }
+
+    /// Rows on screen in the current mode.
+    pub fn row_count(&self) -> usize {
+        match self.mode {
+            Mode::File => self.lines.len(),
+            Mode::Diff => self.diff.as_ref().map_or(0, |diff| diff.rows.len()),
+        }
+    }
+
+    /// The code at `row` in the current mode; a hunk header has none.
+    pub fn code_at(&self, row: usize) -> Option<&Line> {
+        match self.mode {
+            Mode::File => self.lines.get(row),
+            Mode::Diff => match self.diff.as_ref()?.rows.get(row)? {
+                DiffRow::Line { line, .. } => Some(line),
+                DiffRow::Hunk(_) => None,
+            },
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        let Some(row) = self.row_count().checked_sub(1) else {
+            return;
+        };
+        let byte = self.code_at(row).map_or(0, |line| line.text.len());
+        self.selection = Some(Selection {
+            anchor: Pos::default(),
+            head: Pos { row, byte },
+        });
+    }
+
+    /// The selected code, without line numbers, diff signs or hunk headers.
+    pub fn selected_text(&self) -> Option<String> {
+        let selection = self.selection?;
+        let (from, to) = selection.ordered();
+        let rows: Vec<&str> = (from.row..=to.row.min(self.row_count().checked_sub(1)?))
+            .filter_map(|row| {
+                let text = &self.code_at(row)?.text;
+                let (range, _) = selection.on_row(row, text)?;
+                Some(&text[range])
+            })
+            .collect();
+        let text = rows.join("\n");
+        (!text.is_empty()).then_some(text)
     }
 
     pub fn name(&self) -> String {
@@ -354,12 +465,17 @@ impl EditorState {
             let kept = &self.files[index];
             let (mode, diffing) = (kept.mode, kept.diffing);
             let cursor = kept.cursor.min(file.lines.len().saturating_sub(1));
+            // A selection points into the text it was made on.
+            let selection = kept
+                .selection
+                .filter(|_| mode == Mode::Diff || kept.lines == file.lines);
             let diff = self.files[index].diff.take();
             self.files[index] = OpenFile {
                 mode,
                 diff,
                 diffing,
                 cursor,
+                selection,
                 ..file
             };
         }
@@ -368,8 +484,13 @@ impl EditorState {
     /// Stores a diff that finished reading, if its file is still open.
     pub fn diffed(&mut self, path: &Path, diff: Diff) {
         if let Some(index) = self.index_of(path) {
-            self.files[index].diff = Some(diff);
-            self.files[index].diffing = false;
+            let file = &mut self.files[index];
+            let same = file.diff.as_ref().is_some_and(|old| old.rows == diff.rows);
+            if file.mode == Mode::Diff && !same {
+                file.selection = None;
+            }
+            file.diff = Some(diff);
+            file.diffing = false;
         }
     }
 
@@ -495,6 +616,63 @@ mod tests {
         // A diff for a file nobody has open is dropped.
         state.diffed(Path::new("/repo/gone.rs"), Diff::default());
         assert_eq!(state.files.len(), 1);
+    }
+
+    #[test]
+    fn a_selection_copies_its_text_in_either_direction() {
+        let mut file = loaded("/repo/a.txt", &["año uno", "", "→ tres"]);
+        let at = |row, byte| Pos { row, byte };
+        assert_eq!(file.selected_text(), None);
+        for (anchor, head) in [(at(0, 5), at(2, 3)), (at(2, 3), at(0, 5))] {
+            file.selection = Some(Selection { anchor, head });
+            assert_eq!(file.selected_text().as_deref(), Some("uno\n\n→"));
+        }
+        // A byte inside a character never splits it.
+        file.selection = Some(Selection {
+            anchor: at(0, 0),
+            head: at(0, 2),
+        });
+        assert_eq!(file.selected_text().as_deref(), Some("a"));
+        // A click selects nothing.
+        file.selection = Some(Selection {
+            anchor: at(1, 0),
+            head: at(1, 0),
+        });
+        assert_eq!(file.selected_text(), None);
+        file.select_all();
+        assert_eq!(file.selected_text().as_deref(), Some("año uno\n\n→ tres"));
+    }
+
+    #[test]
+    fn a_diff_selection_copies_only_code() {
+        let mut file = loaded("/repo/a.txt", &["unused"]);
+        file.mode = Mode::Diff;
+        file.diff = Some(parse_unified_diff(
+            "@@ -1,1 +1,1 @@\n-old\n+new\n@@ -9,1 +9,1 @@\n ctx\n",
+            None,
+        ));
+        file.select_all();
+        assert_eq!(file.selected_text().as_deref(), Some("old\nnew\nctx"));
+    }
+
+    #[test]
+    fn a_selection_lasts_only_while_its_text_does() {
+        let mut state = EditorState::default();
+        state.open(PathBuf::from("/repo/a.txt"));
+        state.loaded(loaded("/repo/a.txt", &["one"]));
+        state.active_file_mut().unwrap().select_all();
+        state.loaded(loaded("/repo/a.txt", &["one"]));
+        assert!(state.active_file().unwrap().selection.is_some());
+        state.loaded(loaded("/repo/a.txt", &["changed"]));
+        assert!(state.active_file().unwrap().selection.is_none());
+    }
+
+    #[test]
+    fn words_include_accents_and_underscores() {
+        assert_eq!(word_at("let año_1 = 2", 6), 4..10);
+        assert_eq!(word_at("let año_1 = 2", 10), 4..10);
+        assert_eq!(word_at("a == b", 3), 3..4);
+        assert_eq!(word_at("", 0), 0..0);
     }
 
     #[test]

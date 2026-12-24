@@ -1,12 +1,16 @@
 //! The file viewer, beside the terminals: the file's name, its contents — as
 //! they are on disk or as Git sees them changed — and tabs once several files
 //! are open. Read-only throughout.
+use std::ops::Range;
 use std::path::Path;
 
-use gpui::{ListHorizontalSizingBehavior, uniform_list};
+use gpui::{
+    Font, FontStyle, ListHorizontalSizingBehavior, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, StyledText, TextRun, canvas, font, uniform_list,
+};
 use telarterm_syntax::Kind;
 
-use crate::editor::{Change, DiffRow, Line, Mode, OpenFile};
+use crate::editor::{Change, DiffRow, Line, Mode, OpenFile, Pos};
 
 use super::*;
 
@@ -14,6 +18,9 @@ use super::*;
 const LINE_H: f32 = 19.;
 /// Width of the line-number gutter, enough for five digits.
 const GUTTER_W: f32 = 52.;
+/// Width of the column with a diff line's sign.
+const SIGN_W: f32 = 14.;
+const CODE_SIZE: f32 = 12.5;
 
 /// Colour of a painted run of code.
 fn kind_color(kind: Kind) -> u32 {
@@ -33,25 +40,91 @@ fn kind_color(kind: Kind) -> u32 {
     }
 }
 
-/// One line of code as its painted runs, laid out as a single row of text.
-fn painted(line: &Line) -> Div {
+/// The coloured runs of a line, with the selected part of it marked. Drawing and
+/// finding the character under the pointer share them, so the two agree.
+fn text_runs(line: &Line, font: &Font, selected: Option<&Range<usize>>) -> Vec<TextRun> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for (text, kind) in line.runs() {
+        let mut font = font.clone();
+        if matches!(kind, Some(Kind::Title | Kind::Strong)) {
+            font.weight = FontWeight::BOLD;
+        }
+        if kind == Some(Kind::Emphasis) {
+            font.style = FontStyle::Italic;
+        }
+        let end = at + text.len();
+        let (from, to) = selected.map_or((end, end), |range| {
+            (range.start.clamp(at, end), range.end.clamp(at, end))
+        });
+        for (len, marked) in [(from - at, false), (to - from, true), (end - to, false)] {
+            if len > 0 {
+                out.push(TextRun {
+                    len,
+                    font: font.clone(),
+                    color: c(kind.map_or(ui::text2(), kind_color)),
+                    background_color: marked.then(selection_color),
+                    underline: None,
+                    strikethrough: None,
+                });
+            }
+        }
+        at = end;
+    }
+    out
+}
+
+fn selection_color() -> Hsla {
+    c(ui::blue()).opacity(0.3)
+}
+
+/// One line of code, painted. A selection that goes on to the next line shows
+/// a little past the end of this one, so empty lines show it too.
+fn painted(line: &Line, font: &Font, selected: Option<(Range<usize>, bool)>) -> Div {
+    let continues = selected.as_ref().is_some_and(|(_, continues)| *continues);
+    let runs = text_runs(line, font, selected.as_ref().map(|(range, _)| range));
     div()
         .flex()
         .items_center()
         .flex_shrink_0()
-        .children(line.runs().into_iter().map(|(text, kind)| {
-            div()
-                .whitespace_nowrap()
-                .text_color(c(kind.map_or(ui::text2(), kind_color)))
-                .when(matches!(kind, Some(Kind::Title | Kind::Strong)), |d| {
-                    d.font_weight(FontWeight::BOLD)
-                })
-                .when(kind == Some(Kind::Emphasis), |d| d.italic())
-                .child(text.to_string())
-        }))
+        .whitespace_nowrap()
+        .when(!line.text.is_empty(), |d| {
+            d.child(StyledText::new(line.text.clone()).with_runs(runs))
+        })
+        .when(continues, |d| {
+            d.child(div().w(px(6.)).h(px(LINE_H)).bg(selection_color()))
+        })
 }
 
 impl Telar {
+    /// The place in the code nearest to a point of the window.
+    pub(crate) fn code_position(&mut self, at: Point<Pixels>, window: &Window) -> Option<Pos> {
+        let handle = self.editor.scroll().0.borrow().base_handle.clone();
+        let origin = handle.bounds().origin + handle.offset();
+        let file = self.editor.state.active_file()?;
+        let last = file.row_count().checked_sub(1)?;
+        let row = (((at.y - origin.y) / px(LINE_H)).max(0.) as usize).min(last);
+        let gutter = match file.mode {
+            Mode::File => GUTTER_W,
+            Mode::Diff => GUTTER_W * 2. + SIGN_W,
+        };
+        let byte = file
+            .code_at(row)
+            .filter(|line| !line.text.is_empty())
+            .map_or(0, |line| {
+                window
+                    .text_system()
+                    .shape_line(
+                        line.text.clone().into(),
+                        px(CODE_SIZE),
+                        &text_runs(line, &font(theme::mono()), None),
+                        None,
+                    )
+                    .closest_index_for_x(at.x - origin.x - px(gutter))
+            });
+        Some(Pos { row, byte })
+    }
+
     /// The viewer's piece, next to the terminals.
     pub(super) fn render_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(file) = self.editor.state.active_file() else {
@@ -301,19 +374,26 @@ impl Telar {
         } else {
             (file.lines.len(), file.widest)
         };
-        uniform_list(
+        let list = uniform_list(
             ("code", active as u64 * 2 + u64::from(diff)),
             count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |this, range: Range<usize>, _, _| {
                 let Some(file) = this.editor.state.active_file() else {
                     return Vec::new();
                 };
+                let font = font(theme::mono());
                 range
                     .filter_map(|i| {
+                        let selected = file
+                            .selection
+                            .zip(file.code_at(i))
+                            .and_then(|(selection, line)| selection.on_row(i, &line.text));
                         if diff {
-                            Some(diff_line(i, file.diff.as_ref()?.rows.get(i)?))
+                            let row = file.diff.as_ref()?.rows.get(i)?;
+                            Some(diff_line(i, row, &font, selected))
                         } else {
-                            Some(code_line(i, file.lines.get(i)?, file.cursor == i, cx))
+                            let line = file.lines.get(i)?;
+                            Some(code_line(i, line, file.cursor == i, &font, selected))
                         }
                     })
                     .collect::<Vec<_>>()
@@ -322,9 +402,56 @@ impl Telar {
         .with_width_from_item(Some(widest))
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .track_scroll(self.editor.scroll())
-        .flex_1()
-        .min_h_0()
-        .into_any_element()
+        .size_full();
+        let telar = cx.entity();
+        let dragging = self.editor.drag.is_some();
+        div()
+            .debug_selector(|| "code".into())
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    this.press_code(event, window, cx);
+                }),
+            )
+            .child(list)
+            // A drag goes on outside the code, so it listens to the whole window.
+            .when(dragging, |d| {
+                d.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, window, _| {
+                            let moved = telar.clone();
+                            window.on_mouse_event(
+                                move |event: &MouseMoveEvent, phase, window, cx| {
+                                    if !phase.bubble() {
+                                        return;
+                                    }
+                                    moved.update(cx, |this, cx| {
+                                        if event.pressed_button == Some(MouseButton::Left) {
+                                            this.drag_code(event.position, window, cx);
+                                        } else {
+                                            // Released outside the window.
+                                            this.release_code();
+                                        }
+                                    });
+                                },
+                            );
+                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                                if phase.capture() {
+                                    telar.update(cx, |this, _| this.release_code());
+                                }
+                            });
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+            })
+            .into_any_element()
     }
 }
 
@@ -340,18 +467,28 @@ fn gutter(number: Option<usize>, width: f32, dim: bool) -> Div {
 }
 
 /// One line of the file: its number, then its painted text.
-fn code_line(index: usize, line: &Line, on: bool, cx: &mut Context<Telar>) -> AnyElement {
+fn code_line(
+    index: usize,
+    line: &Line,
+    on: bool,
+    font: &Font,
+    selected: Option<(Range<usize>, bool)>,
+) -> AnyElement {
     code_row()
         .id(("code-line", index as u64))
         .when(on, |d| d.bg(theme::glass(0.06)))
         .child(gutter(Some(index), GUTTER_W, !on))
-        .child(painted(line))
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.place_cursor(index, cx)))
+        .child(painted(line, font, selected))
         .into_any_element()
 }
 
 /// One row of the diff: both line numbers, the sign, then the painted text.
-fn diff_line(index: usize, row: &DiffRow) -> AnyElement {
+fn diff_line(
+    index: usize,
+    row: &DiffRow,
+    font: &Font,
+    selected: Option<(Range<usize>, bool)>,
+) -> AnyElement {
     let DiffRow::Line {
         old,
         new,
@@ -382,11 +519,11 @@ fn diff_line(index: usize, row: &DiffRow) -> AnyElement {
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(14.))
+                .w(px(SIGN_W))
                 .text_color(c(tint.unwrap_or(ui::faint())))
                 .child(sign),
         )
-        .child(painted(line))
+        .child(painted(line, font, selected))
         .into_any_element()
 }
 
@@ -400,7 +537,9 @@ fn code_row() -> Stateful<Div> {
         .min_w_full()
         .pr(px(14.))
         .font_family(theme::mono())
-        .text_size(px(12.5))
+        .text_size(px(CODE_SIZE))
+        // As tall as the row, so a selection has no seams between lines.
+        .line_height(px(LINE_H))
 }
 
 /// A one-line remark above the code, for what the reader has to know.
@@ -412,4 +551,46 @@ fn editor_note(text: &'static str) -> Div {
         .text_size(px(11.5))
         .text_color(c(ui::muted()))
         .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Modifiers, TestAppContext, point};
+
+    use super::*;
+
+    #[gpui::test]
+    fn dragging_over_a_file_selects_text_that_copies(cx: &mut TestAppContext) {
+        let (dir, telar, cx) = test_window::toured(cx);
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, "año uno\n\n→ tres\n").unwrap();
+        telar.update(cx, |t, cx| t.open_file(path, cx));
+        cx.run_until_parked();
+        let copied = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+
+        let code = cx.debug_bounds("code").unwrap();
+        let at = |x: f32, row: f32| code.origin + point(px(x), px((row + 0.5) * LINE_H));
+        // From the start of the first line to past the end of the third, and
+        // released outside the code.
+        cx.simulate_mouse_down(at(GUTTER_W, 0.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(at(400., 2.), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(point(px(1.), px(1.)), MouseButton::Left, Modifiers::none());
+        assert!(telar.read_with(cx, |t, _| t.editor.drag.is_none()));
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(copied(cx).as_deref(), Some("año uno\n\n→ tres"));
+
+        // With nothing selected the clipboard is left alone.
+        cx.simulate_click(at(GUTTER_W, 1.), Modifiers::none());
+        assert_eq!(
+            telar.read_with(cx, |t, _| t.editor.state.active_file().unwrap().cursor),
+            1
+        );
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(copied(cx).as_deref(), Some("año uno\n\n→ tres"));
+
+        cx.simulate_keystrokes("cmd-a cmd-c");
+        assert_eq!(copied(cx).as_deref(), Some("año uno\n\n→ tres\n"));
+    }
 }

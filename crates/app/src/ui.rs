@@ -531,6 +531,13 @@ impl Render for Telar {
                 {
                     this.toggle_full_editor(window, cx);
                     cx.stop_propagation();
+                } else if event.keystroke.modifiers.platform && this.focus.is_focused(window) {
+                    // The viewer has no focus of its own: a click on it lands here.
+                    match event.keystroke.key.as_str() {
+                        "c" if this.copy_code(cx) => cx.stop_propagation(),
+                        "a" => this.select_all_code(cx),
+                        _ => {}
+                    }
                 }
             }))
             .on_action(

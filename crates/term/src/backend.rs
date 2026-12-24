@@ -32,6 +32,17 @@ impl Dimensions for GridSize {
     }
 }
 
+/// Locale given to terminals when Telar itself was started without one.
+const FALLBACK_LANG: &str = "en_US.UTF-8";
+
+/// Whether any variable that decides the character encoding is set. An empty
+/// one counts as missing, as it does for `setlocale`.
+fn has_locale(var: impl Fn(&str) -> Option<String>) -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .any(|name| var(name).is_some_and(|value| !value.is_empty()))
+}
+
 pub struct SpawnOptions {
     pub cwd: PathBuf,
     pub env: HashMap<String, String>,
@@ -67,6 +78,11 @@ impl Backend {
         // their own wrapping cuts across rows.
         env.entry("FORCE_HYPERLINK".into())
             .or_insert_with(|| "1".into());
+        // An app opened from Finder or the Dock inherits no locale. Programs then
+        // assume a legacy encoding: `pbcopy` alone turns "ñ" into "√±".
+        if !has_locale(|name| env.get(name).cloned().or_else(|| std::env::var(name).ok())) {
+            env.insert("LANG".into(), FALLBACK_LANG.into());
+        }
 
         // alacritty's default macOS spawn (no program) also goes through login.
         let via_login = opts
@@ -250,6 +266,18 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn only_a_missing_or_empty_locale_needs_the_fallback() {
+        let with = |name: &'static str, value: &'static str| {
+            has_locale(move |asked| (asked == name).then(|| value.to_string()))
+        };
+        assert!(!has_locale(|_| None));
+        assert!(!with("LANG", ""));
+        assert!(with("LANG", "es_ES.UTF-8"));
+        assert!(with("LC_CTYPE", "UTF-8"));
+        assert!(with("LC_ALL", "C"), "an explicit choice is respected");
     }
 
     /// The default spawn goes through `/usr/bin/login`, which may fork the shell
